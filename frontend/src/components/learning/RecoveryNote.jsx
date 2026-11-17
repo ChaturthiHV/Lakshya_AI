@@ -8,7 +8,11 @@ export default function RecoveryNote({ note }) {
       <Icon name="bulb" className="mt-0.5 h-5 w-5 shrink-0 text-brand" />
       <div>
         <p>{note.message}</p>
-        {note.source && <p className="mt-1 text-[10.5px] text-ink/45">{note.source === 'gemini' ? 'Written by Gemini' : 'Standard message'}</p>}
+        {note.source && (
+          <p className="mt-1 text-[10.5px] text-ink/45">
+            {note.source === 'gemini' ? 'Written by Gemini' : 'Standard message'}
+          </p>
+        )}
       </div>
     </aside>
   )

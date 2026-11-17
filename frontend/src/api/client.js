@@ -62,7 +62,11 @@ async function request(method, path, { body, params, form } = {}) {
   if (res.status === 204) return null
   const data = await res.json().catch(() => null)
   if (!res.ok) {
-    throw new ApiError(res.status, messageFrom(data?.detail, `Request failed (${res.status})`), data?.detail?.code)
+    throw new ApiError(
+      res.status,
+      messageFrom(data?.detail, `Request failed (${res.status})`),
+      data?.detail?.code,
+    )
   }
   return data
 }

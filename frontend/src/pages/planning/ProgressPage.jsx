@@ -10,7 +10,8 @@ export default function ProgressPage() {
   const progress = useAsync(getProgress, [])
   const risk = useAsync(getRisk, [])
   if (progress.loading || risk.loading) return <Spinner />
-  if (progress.error || risk.error) return <Alert tone="error">{(progress.error || risk.error).message}</Alert>
+  if (progress.error || risk.error)
+    return <Alert tone="error">{(progress.error || risk.error).message}</Alert>
   const p = progress.data || {}
   const r = risk.data || {}
   return (
@@ -19,10 +20,23 @@ export default function ProgressPage() {
       <div className="grid gap-4 md:grid-cols-3">
         <Card title="Risk status">
           <RiskBadge status={r.status} />
-          {r.reasons?.length > 0 && <ul className="mt-3 list-disc space-y-1 pl-5 text-[12.5px] text-ink/70">{r.reasons.map((x) => (<li key={x}>{x}</li>))}</ul>}
+          {r.reasons?.length > 0 && (
+            <ul className="mt-3 list-disc space-y-1 pl-5 text-[12.5px] text-ink/70">
+              {r.reasons.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          )}
         </Card>
-        <Card title="Completion rate"><p className="text-3xl font-bold text-navy">{p.completion_rate != null ? `${Math.round(p.completion_rate * 100)}%` : '—'}</p></Card>
-        <Card title="Velocity"><p className="text-3xl font-bold text-navy">{p.velocity != null ? p.velocity : '—'}</p><p className="mt-1 text-[11.5px] text-ink/55">tasks completed per day (recent average)</p></Card>
+        <Card title="Completion rate">
+          <p className="text-3xl font-bold text-navy">
+            {p.completion_rate != null ? `${Math.round(p.completion_rate * 100)}%` : '—'}
+          </p>
+        </Card>
+        <Card title="Velocity">
+          <p className="text-3xl font-bold text-navy">{p.velocity != null ? p.velocity : '—'}</p>
+          <p className="mt-1 text-[11.5px] text-ink/55">tasks completed per day (recent average)</p>
+        </Card>
       </div>
       <VelocityChart snapshots={p.snapshots} />
     </div>

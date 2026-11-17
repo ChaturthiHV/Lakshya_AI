@@ -4,44 +4,51 @@ const FEATURES = [
   {
     icon: 'calendar',
     title: 'Exam-aware Planning',
-    text: 'Automatically adjusts your schedule around exams, internals and attendance.',
+    text: 'Automatically adjust your study plan around exams and internals.',
+    tint: 'bg-[#DCE7FD] text-[#2F66E0]',
   },
   {
     icon: 'refresh',
     title: 'Automatic Rescheduling',
-    text: 'Missed tasks? We re-plan for you with buffer time and a minimum plan mode.',
+    text: 'Missed tasks? We re-plan for you with buffer time.',
+    tint: 'bg-[#E9E2FB] text-[#6D4AE0]',
   },
   {
-    icon: 'target',
+    icon: 'chart',
     title: 'Skill-gap Analysis',
-    text: 'Find your skill gaps and get a personalised learning path based on VTU subjects.',
+    text: 'Find your skill gaps and get a personalised learning path.',
+    tint: 'bg-[#D7F2E4] text-[#16A06A]',
   },
   {
-    icon: 'trend',
+    icon: 'briefcase',
     title: 'Career Roadmaps',
-    text: 'Get role-based skill mapping, job insights and a clear path to your dream career.',
+    text: 'Get role-based skill mapping and clear career guidance.',
+    tint: 'bg-[#FFE8CC] text-[#F28A12]',
   },
 ]
 
 export default function FeatureStrip() {
   return (
-    <section id="features" className="mx-auto max-w-[1240px] scroll-mt-20 px-5 md:px-8 lg:px-7">
-      <div className="grid gap-6 rounded-2xl border border-brand-100 bg-gradient-to-r from-brand-50 to-mist px-6 py-6 sm:grid-cols-2 lg:grid-cols-4 lg:gap-0 lg:px-4">
-        {FEATURES.map((f, i) => (
-          <div
+    <section
+      id="features"
+      className="relative z-10 mx-auto -mt-6 max-w-[1560px] scroll-mt-20 px-5 md:px-8 lg:px-12"
+    >
+      <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {FEATURES.map((f) => (
+          <li
             key={f.title}
-            className={`flex items-start gap-4 lg:px-5 ${i > 0 ? 'lg:border-l lg:border-brand-100' : ''}`}
+            className="flex items-center gap-4 rounded-2xl border border-white bg-white/90 p-5 shadow-tile"
           >
-            <span className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#16B27F] to-[#0B8A5F] text-white shadow-soft">
-              <Icon name={f.icon} className="h-7 w-7" strokeWidth={1.9} />
+            <span className={`grid h-[72px] w-[72px] shrink-0 place-items-center rounded-full ${f.tint}`}>
+              <Icon name={f.icon} className="h-9 w-9" strokeWidth={1.7} />
             </span>
             <div>
-              <h3 className="text-[14px] font-semibold text-navy">{f.title}</h3>
-              <p className="mt-1.5 text-[12px] leading-relaxed text-ink/65">{f.text}</p>
+              <h3 className="font-serif text-[19px] font-bold leading-tight text-lk-navy">{f.title}</h3>
+              <p className="mt-1.5 text-[13.5px] leading-snug text-lk-navy/70">{f.text}</p>
             </div>
-          </div>
+          </li>
         ))}
-      </div>
+      </ul>
     </section>
   )
 }

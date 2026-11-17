@@ -13,14 +13,34 @@ export default function SubjectsPage() {
   return (
     <div className="space-y-5">
       <h1 className="text-2xl font-bold text-navy">Your subjects</h1>
-      <p className="text-[13px] text-ink/65">Loaded from the VTU scheme for your branch and semester. Add difficulty, scores and dates so the planner can work around your exams.</p>
+      <p className="text-[13px] text-ink/65">
+        Loaded from the VTU scheme for your branch and semester. Add difficulty, scores and dates so the
+        planner can work around your exams.
+      </p>
       {!data?.length ? (
-        <EmptyState icon="book" title="No subjects found" action={<Button to="/app/profile" size="sm">Set branch and semester</Button>}>
+        <EmptyState
+          icon="book"
+          title="No subjects found"
+          action={
+            <Button to="/app/profile" size="sm">
+              Set branch and semester
+            </Button>
+          }
+        >
           Subjects appear once your branch and semester are set and the scheme data has been imported.
         </EmptyState>
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
-          {data.map((s) => (<SubjectCard key={s.subject_id} subject={s} onSave={async (body) => { await saveSubjectInputs(s.subject_id, body); reload() }} />))}
+          {data.map((s) => (
+            <SubjectCard
+              key={s.subject_id}
+              subject={s}
+              onSave={async (body) => {
+                await saveSubjectInputs(s.subject_id, body)
+                reload()
+              }}
+            />
+          ))}
         </div>
       )}
     </div>

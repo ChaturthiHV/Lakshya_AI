@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 
 const VARIANTS = {
-  primary: 'bg-brand text-white shadow-soft hover:bg-brand-600',
+  primary: 'bg-lk-btn text-white shadow-soft hover:bg-lk-deep',
   outline: 'border-2 border-navy text-navy hover:bg-navy hover:text-white',
   ghost: 'text-navy hover:bg-brand-50',
   danger: 'bg-red-600 text-white hover:bg-red-700',

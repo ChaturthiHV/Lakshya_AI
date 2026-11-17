@@ -42,7 +42,9 @@ export default function DashboardPage() {
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold text-navy">Hello{user?.name ? `, ${user.name.split(' ')[0]}` : ''}</h1>
+        <h1 className="text-2xl font-bold text-navy">
+          Hello{user?.name ? `, ${user.name.split(' ')[0]}` : ''}
+        </h1>
         <div className="flex items-center gap-3">
           <span className="text-[12px] text-ink/60">Plan status</span>
           <RiskBadge status={d.risk?.status} />
@@ -52,27 +54,62 @@ export default function DashboardPage() {
       {err && <Alert tone="error">{err}</Alert>}
 
       <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
-        <Card title="Today's plan" action={<Button to="/app/roadmap" variant="ghost" size="sm">Full roadmap</Button>}>
+        <Card
+          title="Today's plan"
+          action={
+            <Button to="/app/roadmap" variant="ghost" size="sm">
+              Full roadmap
+            </Button>
+          }
+        >
           {d.today?.tasks?.length ? (
             <DayPlan day={d.today} onCheckin={onCheckin} busyId={busyId} />
           ) : (
-            <EmptyState icon="calendar" title="No plan yet" action={<Button to="/app/roadmap" size="sm">Open roadmap</Button>}>
+            <EmptyState
+              icon="calendar"
+              title="No plan yet"
+              action={
+                <Button to="/app/roadmap" size="sm">
+                  Open roadmap
+                </Button>
+              }
+            >
               Set your profile and career goal, then generate a plan.
             </EmptyState>
           )}
         </Card>
 
         <div className="space-y-5">
-          <Card title="Attendance alerts" action={<Button to="/app/attendance" variant="ghost" size="sm">Details</Button>}>
+          <Card
+            title="Attendance alerts"
+            action={
+              <Button to="/app/attendance" variant="ghost" size="sm">
+                Details
+              </Button>
+            }
+          >
             {d.attendance_alerts?.length ? (
-              <div className="space-y-3">{d.attendance_alerts.map((a) => (<AttendanceBar key={a.subject_code || a.subject_name} item={a} />))}</div>
+              <div className="space-y-3">
+                {d.attendance_alerts.map((a) => (
+                  <AttendanceBar key={a.subject_code || a.subject_name} item={a} />
+                ))}
+              </div>
             ) : (
               <p className="text-[13px] text-ink/60">No attendance alerts.</p>
             )}
           </Card>
-          <Card title="Progress" action={<Button to="/app/progress" variant="ghost" size="sm">See more</Button>}>
+          <Card
+            title="Progress"
+            action={
+              <Button to="/app/progress" variant="ghost" size="sm">
+                See more
+              </Button>
+            }
+          >
             {d.progress?.completion_rate != null ? (
-              <p className="text-[13px] text-ink/80">Completion rate: <b className="text-navy">{Math.round(d.progress.completion_rate * 100)}%</b></p>
+              <p className="text-[13px] text-ink/80">
+                Completion rate: <b className="text-navy">{Math.round(d.progress.completion_rate * 100)}%</b>
+              </p>
             ) : (
               <p className="text-[13px] text-ink/60">Progress appears after your first check-ins.</p>
             )}
@@ -81,11 +118,21 @@ export default function DashboardPage() {
       </div>
 
       <Card title="Reminders">
-        {rem.loading ? <Spinner /> : rem.error ? <Alert tone="error">{rem.error.message}</Alert> : (
+        {rem.loading ? (
+          <Spinner />
+        ) : rem.error ? (
+          <Alert tone="error">{rem.error.message}</Alert>
+        ) : (
           <ReminderList
             items={rem.data}
-            onRead={async (id) => { await markReminderRead(id); rem.reload() }}
-            onReadAll={async () => { await markAllRead(); rem.reload() }}
+            onRead={async (id) => {
+              await markReminderRead(id)
+              rem.reload()
+            }}
+            onReadAll={async () => {
+              await markAllRead()
+              rem.reload()
+            }}
           />
         )}
       </Card>

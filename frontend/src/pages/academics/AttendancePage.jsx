@@ -32,9 +32,27 @@ function Row({ item, onSaved }) {
     <div className="space-y-2">
       <AttendanceBar item={item} />
       <div className="flex flex-wrap items-end gap-3 px-1">
-        <Field id={`h-${item.subject_id}`} type="number" min="0" label="Classes held" value={held} onChange={(e) => setHeld(e.target.value)} className="w-32" />
-        <Field id={`a-${item.subject_id}`} type="number" min="0" label="Attended" value={attended} onChange={(e) => setAttended(e.target.value)} className="w-32" />
-        <Button size="sm" disabled={busy || invalid} onClick={save}>{busy ? 'Saving…' : 'Update'}</Button>
+        <Field
+          id={`h-${item.subject_id}`}
+          type="number"
+          min="0"
+          label="Classes held"
+          value={held}
+          onChange={(e) => setHeld(e.target.value)}
+          className="w-32"
+        />
+        <Field
+          id={`a-${item.subject_id}`}
+          type="number"
+          min="0"
+          label="Attended"
+          value={attended}
+          onChange={(e) => setAttended(e.target.value)}
+          className="w-32"
+        />
+        <Button size="sm" disabled={busy || invalid} onClick={save}>
+          {busy ? 'Saving…' : 'Update'}
+        </Button>
         {invalid && <span className="text-[12px] text-red-600">Attended cannot exceed held.</span>}
         {err && <span className="text-[12px] text-red-600">{err}</span>}
       </div>
@@ -50,9 +68,15 @@ export default function AttendancePage() {
     <div className="space-y-5">
       <h1 className="text-2xl font-bold text-navy">Attendance</h1>
       {!data?.length ? (
-        <EmptyState icon="calendar" title="No subjects to track yet">Set your branch and semester in your profile first.</EmptyState>
+        <EmptyState icon="calendar" title="No subjects to track yet">
+          Set your branch and semester in your profile first.
+        </EmptyState>
       ) : (
-        <div className="space-y-6">{data.map((i) => (<Row key={i.subject_id} item={i} onSaved={reload} />))}</div>
+        <div className="space-y-6">
+          {data.map((i) => (
+            <Row key={i.subject_id} item={i} onSaved={reload} />
+          ))}
+        </div>
       )}
     </div>
   )

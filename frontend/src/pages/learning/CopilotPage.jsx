@@ -12,7 +12,9 @@ export default function CopilotPage() {
   const [error, setError] = useState(null)
   const [optedOut, setOptedOut] = useState(false)
 
-  useEffect(() => { if (history.data) setMessages(history.data) }, [history.data])
+  useEffect(() => {
+    if (history.data) setMessages(history.data)
+  }, [history.data])
 
   async function onSend(text) {
     setMessages((m) => [...m, { role: 'user', content: text }])
@@ -33,9 +35,21 @@ export default function CopilotPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-bold text-navy">AI study copilot</h1>
-      <Alert tone="info">The copilot only sees your skills, levels and task progress under a pseudonymous id. It never sees your name, email or USN.</Alert>
-      <ChatWindow messages={messages} onSend={onSend} busy={busy} error={error}
-        disabledReason={optedOut ? 'You have opted out of Gemini, so the copilot is switched off. You can turn it on again in your profile.' : null} />
+      <Alert tone="info">
+        The copilot only sees your skills, levels and task progress under a pseudonymous id. It never sees
+        your name, email or USN.
+      </Alert>
+      <ChatWindow
+        messages={messages}
+        onSend={onSend}
+        busy={busy}
+        error={error}
+        disabledReason={
+          optedOut
+            ? 'You have opted out of Gemini, so the copilot is switched off. You can turn it on again in your profile.'
+            : null
+        }
+      />
     </div>
   )
 }

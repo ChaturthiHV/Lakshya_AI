@@ -9,7 +9,10 @@ export default function Modal({ title, onClose, dismissible = true, children }) 
   }, [dismissible, onClose])
 
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center bg-navy-900/50 p-4" onClick={dismissible ? onClose : undefined}>
+    <div
+      className="fixed inset-0 z-[60] grid place-items-center bg-navy-900/50 p-4"
+      onClick={dismissible ? onClose : undefined}
+    >
       <div
         role="dialog"
         aria-modal="true"

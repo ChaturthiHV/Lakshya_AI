@@ -11,7 +11,11 @@ export default function DayPlan({ day, onCheckin, onWhy, busyId, compact = false
   const tasks = day?.tasks || []
   return (
     <div>
-      {day?.date && <h3 className="mb-2 text-[13px] font-semibold text-navy">{format(new Date(day.date), 'EEE, d MMM')}</h3>}
+      {day?.date && (
+        <h3 className="mb-2 text-[13px] font-semibold text-navy">
+          {format(new Date(day.date), 'EEE, d MMM')}
+        </h3>
+      )}
       {tasks.length === 0 ? (
         <EmptyState icon="calendar" title="No tasks for this day" />
       ) : (
@@ -22,16 +26,32 @@ export default function DayPlan({ day, onCheckin, onWhy, busyId, compact = false
               <li key={t.task_id} className="rounded-xl border border-slate-100 bg-white p-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <p className={`text-[13px] font-semibold ${t.status === 'done' ? 'text-ink/50 line-through' : 'text-ink'}`}>{t.title}</p>
-                    <p className="text-[11.5px] text-ink/60">{[t.subject_name, t.minutes != null && `${t.minutes} min`].filter(Boolean).join(' · ')}</p>
+                    <p
+                      className={`text-[13px] font-semibold ${t.status === 'done' ? 'text-ink/50 line-through' : 'text-ink'}`}
+                    >
+                      {t.title}
+                    </p>
+                    <p className="text-[11.5px] text-ink/60">
+                      {[t.subject_name, t.minutes != null && `${t.minutes} min`].filter(Boolean).join(' · ')}
+                    </p>
                   </div>
                   <Badge tone={tone}>{label}</Badge>
                 </div>
-                {!compact && t.link && <div className="mt-2"><TaskLinkChip link={t.link} /></div>}
+                {!compact && t.link && (
+                  <div className="mt-2">
+                    <TaskLinkChip link={t.link} />
+                  </div>
+                )}
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                  {onCheckin && t.kind !== 'buffer' && <CheckinButtons task={t} onCheckin={onCheckin} busy={busyId === t.task_id} />}
+                  {onCheckin && t.kind !== 'buffer' && (
+                    <CheckinButtons task={t} onCheckin={onCheckin} busy={busyId === t.task_id} />
+                  )}
                   {onWhy && (
-                    <button type="button" onClick={() => onWhy(t)} className="text-[12px] font-medium text-brand-600 hover:underline">
+                    <button
+                      type="button"
+                      onClick={() => onWhy(t)}
+                      className="text-[12px] font-medium text-brand-600 hover:underline"
+                    >
                       Why this task?
                     </button>
                   )}

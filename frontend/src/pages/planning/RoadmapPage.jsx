@@ -50,17 +50,34 @@ export default function RoadmapPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-navy">Weekly roadmap</h1>
         <div className="flex flex-wrap gap-2">
-          <Button variant={w?.min_plan ? 'primary' : 'outline'} size="sm" disabled={working} onClick={() => run(() => setMinimumPlan(!w?.min_plan))}>
+          <Button
+            variant={w?.min_plan ? 'primary' : 'outline'}
+            size="sm"
+            disabled={working}
+            onClick={() => run(() => setMinimumPlan(!w?.min_plan))}
+          >
             {w?.min_plan ? 'Minimum plan: on' : 'Busy week? Minimum plan'}
           </Button>
-          <Button variant="outline" size="sm" disabled={working} onClick={() => run(regeneratePlan)}>Regenerate plan</Button>
+          <Button variant="outline" size="sm" disabled={working} onClick={() => run(regeneratePlan)}>
+            Regenerate plan
+          </Button>
         </div>
       </div>
       {err && <Alert tone="error">{err}</Alert>}
-      {w?.min_plan && <Alert tone="info">Minimum plan is on: only the highest-priority tasks are kept this week.</Alert>}
+      {w?.min_plan && (
+        <Alert tone="info">Minimum plan is on: only the highest-priority tasks are kept this week.</Alert>
+      )}
       <RecoveryNote note={recovery.data} />
       {!w?.days?.length ? (
-        <EmptyState icon="route" title="No plan yet" action={<Button size="sm" disabled={working} onClick={() => run(regeneratePlan)}>Generate my plan</Button>}>
+        <EmptyState
+          icon="route"
+          title="No plan yet"
+          action={
+            <Button size="sm" disabled={working} onClick={() => run(regeneratePlan)}>
+              Generate my plan
+            </Button>
+          }
+        >
           A plan needs your branch, semester, career goal and weekly study hours.
         </EmptyState>
       ) : (

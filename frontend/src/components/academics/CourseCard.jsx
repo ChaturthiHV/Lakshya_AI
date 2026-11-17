@@ -13,8 +13,15 @@ export default function CourseCard({ course }) {
         {course.language && <Badge>{course.language}</Badge>}
       </div>
       <div className="mt-auto flex items-center justify-between pt-4">
-        <span className="text-[10.5px] text-ink/45">{course.date_checked ? `Checked ${course.date_checked}` : ''}</span>
-        <a href={course.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-brand-600 hover:underline">
+        <span className="text-[10.5px] text-ink/45">
+          {course.date_checked ? `Checked ${course.date_checked}` : ''}
+        </span>
+        <a
+          href={course.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-brand-600 hover:underline"
+        >
           Open <Icon name="external" className="h-3.5 w-3.5" />
         </a>
       </div>

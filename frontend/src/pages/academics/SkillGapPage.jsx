@@ -38,21 +38,50 @@ export default function SkillGapPage() {
     <div className="space-y-5">
       <h1 className="text-2xl font-bold text-navy">Skill-gap analysis</h1>
       {!items?.length ? (
-        <EmptyState icon="target" title="No gap analysis yet" action={<Button to="/app/assessment" size="sm">Take the assessment</Button>}>
+        <EmptyState
+          icon="target"
+          title="No gap analysis yet"
+          action={
+            <Button to="/app/assessment" size="sm">
+              Take the assessment
+            </Button>
+          }
+        >
           Choose a career goal and complete the baseline assessment to see your gaps.
         </EmptyState>
       ) : (
         <>
-          <p className="text-[13px] text-ink/65">Goal: <b className="text-navy">{gap.data.goal_name}</b>. Skills are listed in prerequisite order.</p>
+          <p className="text-[13px] text-ink/65">
+            Goal: <b className="text-navy">{gap.data.goal_name}</b>. Skills are listed in prerequisite order.
+          </p>
           <GapTable items={items} />
-          <div className="flex justify-end"><Button to="/app/courses" variant="outline" size="sm">Find courses for these gaps</Button></div>
+          <div className="flex justify-end">
+            <Button to="/app/courses" variant="outline" size="sm">
+              Find courses for these gaps
+            </Button>
+          </div>
           <Card title="Is my target date realistic?">
             <form onSubmit={check} className="flex flex-wrap items-end gap-3">
-              <Field id="target" type="date" label="Target date" required value={date} onChange={(e) => setDate(e.target.value)} />
-              <Button type="submit" disabled={busy || !date}>{busy ? 'Checking…' : 'Check feasibility'}</Button>
+              <Field
+                id="target"
+                type="date"
+                label="Target date"
+                required
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+              />
+              <Button type="submit" disabled={busy || !date}>
+                {busy ? 'Checking…' : 'Check feasibility'}
+              </Button>
             </form>
-            {err && <Alert tone="error" className="mt-3">{err}</Alert>}
-            <div className="mt-3"><FeasibilityNotice result={result} /></div>
+            {err && (
+              <Alert tone="error" className="mt-3">
+                {err}
+              </Alert>
+            )}
+            <div className="mt-3">
+              <FeasibilityNotice result={result} />
+            </div>
           </Card>
         </>
       )}

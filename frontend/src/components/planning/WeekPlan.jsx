@@ -7,7 +7,9 @@ export default function WeekPlan({ week, onCheckin, onWhy, busyId }) {
   return (
     <div>
       {week.buffer_minutes != null && (
-        <p className="mb-3 text-[12px] text-ink/60">Buffer kept this week for overruns: {week.buffer_minutes} min</p>
+        <p className="mb-3 text-[12px] text-ink/60">
+          Buffer kept this week for overruns: {week.buffer_minutes} min
+        </p>
       )}
       <div className="grid gap-4 md:grid-cols-2">
         {week.days.map((d) => (

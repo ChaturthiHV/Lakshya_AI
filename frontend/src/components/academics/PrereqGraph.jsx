@@ -43,7 +43,12 @@ export default function PrereqGraph({ graph }) {
           style: {
             background: goal ? '#0B2F6B' : lv.bg,
             color: goal ? '#fff' : lv.fg,
-            border: n.type === 'subject' ? '2px solid #0B2F6B' : n.locked ? '2px dashed #94A3B8' : '2px solid transparent',
+            border:
+              n.type === 'subject'
+                ? '2px solid #0B2F6B'
+                : n.locked
+                  ? '2px dashed #94A3B8'
+                  : '2px solid transparent',
             borderRadius: goal ? 999 : 12,
             padding: '10px 14px',
             fontSize: 12,
@@ -68,7 +73,14 @@ export default function PrereqGraph({ graph }) {
   return (
     <>
       <div className="h-[540px] overflow-hidden rounded-2xl border border-brand-100 bg-mist shadow-card">
-        <ReactFlow nodes={nodes} edges={edges} fitView fitViewOptions={{ padding: 0.15 }} nodesConnectable={false} proOptions={{ hideAttribution: true }}>
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          fitView
+          fitViewOptions={{ padding: 0.15 }}
+          nodesConnectable={false}
+          proOptions={{ hideAttribution: true }}
+        >
           <Background color="#CFE9DD" gap={22} />
           <Controls showInteractive={false} />
         </ReactFlow>
@@ -76,7 +88,10 @@ export default function PrereqGraph({ graph }) {
       <ul className="mt-4 flex flex-wrap gap-3 text-[11.5px]">
         {Object.values(LEVELS).map((l) => (
           <li key={l.label} className="flex items-center gap-2 rounded-full bg-white px-3 py-1.5 shadow-soft">
-            <span className="h-3 w-3 rounded-full" style={{ background: l.bg, outline: `1px solid ${l.fg}` }} />
+            <span
+              className="h-3 w-3 rounded-full"
+              style={{ background: l.bg, outline: `1px solid ${l.fg}` }}
+            />
             {l.label}
           </li>
         ))}

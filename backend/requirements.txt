@@ -1,0 +1,2 @@
+# Everything the backend needs, plus test tools. Module teams add their own file under requirements/.
+-r requirements/dev.txt

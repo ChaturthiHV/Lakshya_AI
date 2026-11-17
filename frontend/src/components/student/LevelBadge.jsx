@@ -10,7 +10,9 @@ const ORDER = Object.keys(LEVELS)
 
 export function levelKey(level) {
   if (typeof level === 'number') return ORDER[level] || 'none'
-  const k = String(level || '').toLowerCase().replace(/\s+/g, '')
+  const k = String(level || '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
   if (k === 'notstarted') return 'none'
   return LEVELS[k] ? k : 'none'
 }

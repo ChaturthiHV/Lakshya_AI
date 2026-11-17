@@ -4,7 +4,12 @@ import EmptyState from '../ui/EmptyState'
 
 // snapshots: [{ date, planned, completed }] from the daily progress snapshots (feature 49)
 export default function VelocityChart({ snapshots }) {
-  if (!snapshots?.length) return <EmptyState icon="chart" title="No progress snapshots yet">Snapshots are saved daily once you have a plan.</EmptyState>
+  if (!snapshots?.length)
+    return (
+      <EmptyState icon="chart" title="No progress snapshots yet">
+        Snapshots are saved daily once you have a plan.
+      </EmptyState>
+    )
   const data = snapshots.map((s) => ({ ...s, day: format(new Date(s.date), 'd MMM') }))
   return (
     <div className="h-72 rounded-2xl border border-brand-100 bg-white p-4 shadow-soft">

@@ -45,7 +45,7 @@ Errors: FastAPI default `{"detail": "text"}` or `{"detail": {"code": "...", "mes
 ### student
 | Method and path | Request | Response |
 |---|---|---|
-| POST `/auth/register` | `{name, email, usn, password}` | 201 |
+| POST `/auth/register` | `{name, email, password}` (the form also asks to verify email and confirm password; those two are checked in the browser only; `usn` is optional) | 201 |
 | POST `/auth/login` | `{email, password}` | `{access_token}` (429 when rate limited) |
 | POST `/auth/logout` | | 204 |
 | GET `/auth/me` | | `{id, name, email, role, consent_answered}` |
@@ -103,3 +103,19 @@ Errors: FastAPI default `{"detail": "text"}` or `{"detail": {"code": "...", "mes
 | POST `/copilot/chat` | body `{message}` -> `{reply}` |
 | GET `/copilot/history` | `[{role, content}]` |
 | GET `/copilot/recovery` | `{message, source: gemini/template}` |
+
+## 5. Landing page restyle (blue design)
+
+Home page, public nav and logo now follow `Lakshya__Study_Smarter__Build_Your_Future.png`. Hero art (`hero-student.webp`) and the
+banner photo (`banner-students.webp`) are crops of that design. `DashboardPreview`, `HeroIllustration` and `StudentIllustration`
+were deleted; the "Honest by design" card was dropped because the design has no such block. New tokens: `lk-*` colours, `font-serif`
+(Source Serif 4) and `font-ui` (Inter) in `tailwind.config.js`. The rest of the app keeps its green theme for now.
+
+## 6. Backend status
+
+`backend/` now has login, sign-up, logout, `/auth/me` and `/consent`. See `backend/README.md`. Contract decisions 1-4 in section 3 are implemented as written.
+
+
+## 5. Redesign update
+
+Theme moved to the blue design (tokens `brand`, `navy`, `ink`, `mist` remapped in `tailwind.config.js`; headings use Playfair Display). Logo is now an SVG mortarboard plus the "Lakshya" wordmark. The fixed footer bar is gone; a static slim footer shows on login and register only. Login = Email, Password. Register = Name, Email, Verify email, Password, Confirm password. New student-owned file: `components/ui/AuthCard.jsx`. Backend: `usn` is now optional in `RegisterIn` and the duplicate-USN check runs only when one is sent.

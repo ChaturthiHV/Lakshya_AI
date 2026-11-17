@@ -28,7 +28,8 @@ export default function CareerGoalPage() {
   }
 
   if (profile.loading || branches.loading) return <Spinner />
-  if (profile.error || branches.error) return <Alert tone="error">{(profile.error || branches.error).message}</Alert>
+  if (profile.error || branches.error)
+    return <Alert tone="error">{(profile.error || branches.error).message}</Alert>
 
   return (
     <div className="space-y-5">
@@ -36,21 +37,47 @@ export default function CareerGoalPage() {
       {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Branch">
         {branches.data?.map((b) => (
-          <button key={b.code} role="tab" aria-selected={active === b.code} disabled={b.supported === false} onClick={() => setBranch(b.code)}
-            className={`rounded-full px-5 py-2 text-[13px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${active === b.code ? 'bg-brand text-white shadow-soft' : 'border border-brand-100 bg-white text-navy hover:bg-brand-50'}`}>
+          <button
+            key={b.code}
+            role="tab"
+            aria-selected={active === b.code}
+            disabled={b.supported === false}
+            onClick={() => setBranch(b.code)}
+            className={`rounded-full px-5 py-2 text-[13px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${active === b.code ? 'bg-brand text-white shadow-soft' : 'border border-brand-100 bg-white text-navy hover:bg-brand-50'}`}
+          >
             {b.code}
           </button>
         ))}
       </div>
-      {goals.loading ? <Spinner /> : !active ? (
-        <EmptyState icon="target" title="Pick a branch">Career goals are listed per branch.</EmptyState>
+      {goals.loading ? (
+        <Spinner />
+      ) : !active ? (
+        <EmptyState icon="target" title="Pick a branch">
+          Career goals are listed per branch.
+        </EmptyState>
       ) : !goals.data?.length ? (
-        <EmptyState icon="target" title="No career goals for this branch yet">Goals come from curated data. They appear after an admin imports them.</EmptyState>
+        <EmptyState icon="target" title="No career goals for this branch yet">
+          Goals come from curated data. They appear after an admin imports them.
+        </EmptyState>
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
           {goals.data.map((g) => (
-            <Card key={g.goal_id} title={g.name} action={profile.data?.career_goal_id === g.goal_id ? <span className="text-[12px] font-semibold text-brand-600">Selected</span> : <Button size="sm" onClick={() => pick(g.goal_id)}>Choose</Button>}>
-              <p className="text-[12.5px] text-ink/65">{g.description || `Target skills for ${g.name} come from reviewed job and role data.`}</p>
+            <Card
+              key={g.goal_id}
+              title={g.name}
+              action={
+                profile.data?.career_goal_id === g.goal_id ? (
+                  <span className="text-[12px] font-semibold text-brand-600">Selected</span>
+                ) : (
+                  <Button size="sm" onClick={() => pick(g.goal_id)}>
+                    Choose
+                  </Button>
+                )
+              }
+            >
+              <p className="text-[12.5px] text-ink/65">
+                {g.description || `Target skills for ${g.name} come from reviewed job and role data.`}
+              </p>
             </Card>
           ))}
         </div>
