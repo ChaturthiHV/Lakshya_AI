@@ -1,8 +1,9 @@
 """Database engine and session. Works with Neon (pooled URL) and SQLite for local tests."""
 from collections.abc import Iterator
+from datetime import date
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy import Date, String, create_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.config import settings
@@ -10,6 +11,14 @@ from app.core.config import settings
 
 class Base(DeclarativeBase):
     pass
+
+
+class SourceMixin:
+    """Every curated row carries where it came from and when it was checked (plan rule: no made-up data)."""
+
+    source_url: Mapped[str] = mapped_column(String(500), default="")
+    source_name: Mapped[str] = mapped_column(String(200), default="")
+    date_checked: Mapped[date | None] = mapped_column(Date, nullable=True)
 
 
 def make_engine(url: str):

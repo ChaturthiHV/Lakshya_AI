@@ -1,0 +1,15 @@
+<mxfile host="app.diagrams.net"><diagram name="Lakshya AI architecture"><mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" page="1" pageWidth="1100" pageHeight="700"><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+<mxCell id="b" value="Browser: React + Vite&#10;(Vercel Hobby)" style="rounded=1;whiteSpace=wrap;fillColor=#dae8fc;" vertex="1" parent="1"><mxGeometry x="40" y="80" width="200" height="70" as="geometry"/></mxCell>
+<mxCell id="a" value="FastAPI backend&#10;student | academics | learning | planning&#10;(Render free web service)" style="rounded=1;whiteSpace=wrap;fillColor=#d5e8d4;" vertex="1" parent="1"><mxGeometry x="340" y="60" width="260" height="110" as="geometry"/></mxCell>
+<mxCell id="p" value="planner/ (pure Python)&#10;priority, scheduler, buffer, risk" style="rounded=1;whiteSpace=wrap;fillColor=#fff2cc;" vertex="1" parent="1"><mxGeometry x="340" y="230" width="260" height="70" as="geometry"/></mxCell>
+<mxCell id="d" value="Neon PostgreSQL&#10;(pooled URL)" style="shape=cylinder3;whiteSpace=wrap;fillColor=#e1d5e7;" vertex="1" parent="1"><mxGeometry x="700" y="50" width="130" height="110" as="geometry"/></mxCell>
+<mxCell id="g" value="Google Gemini API (optional)&#10;pseudonymous data only" style="rounded=1;whiteSpace=wrap;fillColor=#f8cecc;" vertex="1" parent="1"><mxGeometry x="700" y="230" width="200" height="70" as="geometry"/></mxCell>
+<mxCell id="j" value="GitHub Actions&#10;daily_job.yml" style="rounded=1;whiteSpace=wrap;fillColor=#f5f5f5;" vertex="1" parent="1"><mxGeometry x="340" y="380" width="200" height="60" as="geometry"/></mxCell>
+<mxCell id="c" value="Curated CSV files (data/)&#10;each row has source and date" style="rounded=1;whiteSpace=wrap;fillColor=#f5f5f5;" vertex="1" parent="1"><mxGeometry x="40" y="230" width="220" height="70" as="geometry"/></mxCell>
+<mxCell id="e1" value="HTTPS + Bearer token" style="endArrow=classic;html=1;" edge="1" parent="1" source="b" target="a"><mxGeometry relative="1" as="geometry"/></mxCell>
+<mxCell id="e2" value="SQLAlchemy" style="endArrow=classic;html=1;" edge="1" parent="1" source="a" target="d"><mxGeometry relative="1" as="geometry"/></mxCell>
+<mxCell id="e3" value="imports" style="endArrow=classic;html=1;" edge="1" parent="1" source="a" target="p"><mxGeometry relative="1" as="geometry"/></mxCell>
+<mxCell id="e4" value="only if student allows" style="endArrow=classic;html=1;" edge="1" parent="1" source="a" target="g"><mxGeometry relative="1" as="geometry"/></mxCell>
+<mxCell id="e5" value="POST /jobs/daily (secret)" style="endArrow=classic;html=1;" edge="1" parent="1" source="j" target="a"><mxGeometry relative="1" as="geometry"/></mxCell>
+<mxCell id="e6" value="admin import / scripts.import_csv" style="endArrow=classic;html=1;" edge="1" parent="1" source="c" target="a"><mxGeometry relative="1" as="geometry"/></mxCell>
+</root></mxGraphModel></diagram></mxfile>

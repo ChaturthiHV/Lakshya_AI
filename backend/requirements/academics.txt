@@ -1,0 +1,2 @@
+-r base.txt
+networkx>=3.3

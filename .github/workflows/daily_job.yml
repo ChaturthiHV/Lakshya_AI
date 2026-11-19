@@ -1,0 +1,19 @@
+name: Daily job
+# Calls POST /jobs/daily on the backend: reschedules missed work, writes progress snapshots, creates reminders.
+# Repository secrets needed: BACKEND_URL (for example https://lakshya-api.onrender.com) and JOB_SECRET (same value as the backend's JOB_SECRET).
+on:
+  schedule:
+    - cron: "30 0 * * *"   # 00:30 UTC = 06:00 India time. GitHub may start scheduled runs a few minutes late.
+  workflow_dispatch:
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Wake the free Render instance (it sleeps after 15 minutes and needs about a minute)
+        run: curl --silent --show-error --fail --retry 8 --retry-delay 15 --retry-all-errors --max-time 90 "${{ secrets.BACKEND_URL }}/health"
+      - name: Run the daily job
+        run: |
+          curl --silent --show-error --fail-with-body --retry 3 --retry-delay 30 --retry-all-errors --max-time 600 \
+            -X POST -H "X-Job-Secret: ${{ secrets.JOB_SECRET }}" "${{ secrets.BACKEND_URL }}/jobs/daily"

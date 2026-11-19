@@ -17,7 +17,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Lakshya AI API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Lakshya AI API", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

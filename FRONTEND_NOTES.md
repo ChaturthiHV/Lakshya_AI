@@ -119,3 +119,7 @@ were deleted; the "Honest by design" card was dropped because the design has no 
 ## 5. Redesign update
 
 Theme moved to the blue design (tokens `brand`, `navy`, `ink`, `mist` remapped in `tailwind.config.js`; headings use Playfair Display). Logo is now an SVG mortarboard plus the "Lakshya" wordmark. The fixed footer bar is gone; a static slim footer shows on login and register only. Login = Email, Password. Register = Name, Email, Verify email, Password, Confirm password. New student-owned file: `components/ui/AuthCard.jsx`. Backend: `usn` is now optional in `RegisterIn` and the duplicate-USN check runs only when one is sent.
+
+---
+## Update: backend now implemented
+All endpoints in section 4 exist (`docs/contracts/*.md`). Changes from the notes: `listJD` was removed (no list endpoint); `getToday` (`GET /roadmap/today`) and `getCourses` (`GET /courses`) are now served. Extra response field `notes` on `GET /roadmap/week` (list of plain sentences: setup hints, exam-shift banner); the UI may show it. Use `alembic upgrade heads` (plural).

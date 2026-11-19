@@ -1,7 +1,9 @@
 """Settings read from environment variables (or a .env file)."""
 import secrets
+from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,6 +15,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_env: str = "dev"  # dev | prod
+    timezone: str = "Asia/Kolkata"  # "today" for plans and the daily job is the student's local day
     database_url: str = "sqlite:///./dev.db"
     migration_database_url: str = ""  # Neon direct (non-pooled) URL for Alembic, optional
     auto_create_tables: bool = False  # dev convenience only; production uses Alembic
@@ -30,6 +33,15 @@ class Settings(BaseSettings):
     register_max_per_hour: int = 10  # sign-up attempts per IP
 
     consent_file: Path = REPO_ROOT / "data" / "consent" / "consent_text.md"
+    data_dir: Path = REPO_ROOT / "data"
+
+    # Gemini (optional). The model name lives here, never in code: pick one that lists a free tier in AI Studio.
+    gemini_api_key: str = ""
+    gemini_model: str = ""
+    gemini_timeout_seconds: float = 25.0
+
+    # Shared secret for POST /jobs/daily (GitHub Actions sends it in the X-Job-Secret header).
+    job_secret: str = ""
 
     @model_validator(mode="after")
     def _check(self) -> "Settings":
@@ -60,3 +72,8 @@ def get_settings() -> Settings:
 
 
 settings = get_settings()
+
+
+def today_local() -> date:
+    """Today's date in the configured timezone (Render runs in UTC, students are in India)."""
+    return datetime.now(ZoneInfo(settings.timezone)).date()
