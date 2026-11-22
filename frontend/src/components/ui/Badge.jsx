@@ -1,7 +1,7 @@
 const TONES = {
-  green: 'bg-brand-100 text-brand-600',
-  blue: 'bg-[#E3EEFD] text-[#2F6FDB]',
-  amber: 'bg-[#FFF3D6] text-[#B7791F]',
+  green: 'bg-emerald-50 text-emerald-700',
+  blue: 'bg-brand-100 text-lk-btn',
+  amber: 'bg-amber-50 text-amber-700',
   red: 'bg-red-50 text-red-600',
   slate: 'bg-slate-100 text-slate-600',
   navy: 'bg-navy text-white',

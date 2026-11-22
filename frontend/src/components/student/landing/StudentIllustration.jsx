@@ -1,6 +1,11 @@
 export default function StudentIllustration({ className = '' }) {
   return (
-    <svg viewBox="0 0 280 200" className={className} role="img" aria-label="A student working on a laptop beside a plant">
+    <svg
+      viewBox="0 0 280 200"
+      className={className}
+      role="img"
+      aria-label="A student working on a laptop beside a plant"
+    >
       <defs>
         <linearGradient id="si-leaf" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0" stopColor="#4FBF88" />
@@ -34,7 +39,10 @@ export default function StudentIllustration({ className = '' }) {
         <path d="M124 104l-6 26 22 6 8-24z" fill="#4AB783" />
         <rect x="124" y="84" width="16" height="22" rx="6" fill="#E3A878" />
         <ellipse cx="134" cy="72" rx="22" ry="25" fill="#EDB88C" />
-        <path d="M112 74c-4-26 12-40 28-38 16 2 26 14 22 36-6-10-10-16-18-20-10 8-20 14-32 22z" fill="#1E1A24" />
+        <path
+          d="M112 74c-4-26 12-40 28-38 16 2 26 14 22 36-6-10-10-16-18-20-10 8-20 14-32 22z"
+          fill="#1E1A24"
+        />
         <path d="M112 76c-6 18 0 38 12 44l-2-26z" fill="#1E1A24" />
         <circle cx="152" cy="78" r="1.800" fill="#2A1B14" />
         <path d="M150 88q4 3 8 0" stroke="#B5543E" strokeWidth="1.500" fill="none" strokeLinecap="round" />
@@ -48,10 +56,26 @@ export default function StudentIllustration({ className = '' }) {
       <path d="M172 166l56-4 6 8-62 4z" fill="#C7CFDC" />
 
       {/* handwriting */}
-      <g transform="rotate(-12 110 30)" fill="#0B2F6B" fontFamily="Caveat, cursive" fontWeight="700" fontSize="24">
-        <text x="82" y="30">Your Goals.</text>
-        <text x="92" y="54">Our Support.</text>
-        <path d="M96 62c24-6 46-10 70-18" stroke="#0E9F6E" strokeWidth="3" fill="none" strokeLinecap="round" />
+      <g
+        transform="rotate(-12 110 30)"
+        fill="#0B2F6B"
+        fontFamily="Caveat, cursive"
+        fontWeight="700"
+        fontSize="24"
+      >
+        <text x="82" y="30">
+          Your Goals.
+        </text>
+        <text x="92" y="54">
+          Our Support.
+        </text>
+        <path
+          d="M96 62c24-6 46-10 70-18"
+          stroke="#0E9F6E"
+          strokeWidth="3"
+          fill="none"
+          strokeLinecap="round"
+        />
       </g>
     </svg>
   )

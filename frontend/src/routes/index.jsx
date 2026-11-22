@@ -1,5 +1,5 @@
 import { Suspense } from 'react'
-import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
+import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import ProtectedRoute from '../components/student/ProtectedRoute'
 import Layout from '../components/ui/Layout'
 import PublicFooter from '../components/ui/PublicFooter'
@@ -14,14 +14,13 @@ const adminRoutes = all.filter((r) => r.admin)
 const appRoutes = all.filter((r) => !r.public && !r.admin)
 
 function PublicLayout() {
-  const { pathname } = useLocation()
   return (
     <div className="flex min-h-screen flex-col bg-white">
       <PublicNav />
-      <div className="flex-1 pt-16">
+      <div className="flex-1 pb-11 pt-16">
         <Outlet />
       </div>
-      {pathname !== '/' && <PublicFooter />}
+      <PublicFooter />
     </div>
   )
 }

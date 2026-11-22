@@ -14,9 +14,9 @@ export default function LandingPage() {
   }, [hash])
 
   return (
-    <main className="relative isolate overflow-hidden font-ui bg-gradient-to-b from-[#E6ECFE] via-[#F4F7FF] to-white">
+    <main className="relative isolate overflow-hidden font-ui bg-gradient-to-b from-[#EEF2FA] via-[#F6F8FC] to-white">
       <div
-        className="pointer-events-none absolute -left-40 top-24 -z-10 h-[420px] w-[620px] rounded-full bg-[#CBD8FB]/50 blur-3xl"
+        className="pointer-events-none absolute -left-40 top-24 -z-10 h-[420px] w-[620px] rounded-full bg-[#DCE3F4]/50 blur-3xl"
         aria-hidden="true"
       />
       <Hero />
@@ -32,8 +32,8 @@ export default function LandingPage() {
       >
         <defs>
           <linearGradient id="lk-wave" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0" stopColor="#1B3FB4" />
-            <stop offset="1" stopColor="#3B6BE8" />
+            <stop offset="0" stopColor="#25367A" />
+            <stop offset="1" stopColor="#4A63B8" />
           </linearGradient>
         </defs>
         <path d="M0 110C220 40 470 70 720 120S1220 190 1440 60V220H0z" fill="url(#lk-wave)" opacity=".9" />

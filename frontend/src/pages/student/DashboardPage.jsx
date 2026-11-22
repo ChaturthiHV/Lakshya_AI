@@ -1,3 +1,4 @@
+import { format } from 'date-fns'
 import { useState } from 'react'
 import { getDashboard } from '../../api/student/dashboard'
 import { listReminders, markAllRead, markReminderRead } from '../../api/student/reminders'
@@ -41,13 +42,29 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold text-navy">
-          Hello{user?.name ? `, ${user.name.split(' ')[0]}` : ''}
-        </h1>
-        <div className="flex items-center gap-3">
-          <span className="text-[12px] text-ink/60">Plan status</span>
-          <RiskBadge status={d.risk?.status} />
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-lk-deep to-lk-btn p-6 text-white shadow-card sm:p-8">
+        <div
+          className="pointer-events-none absolute -right-10 -top-16 h-56 w-56 rounded-full bg-white/5 blur-2xl"
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute -bottom-20 left-1/3 h-48 w-48 rounded-full bg-lk-blue/20 blur-3xl"
+          aria-hidden="true"
+        />
+        <div className="relative flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-[12px] font-semibold uppercase tracking-[0.12em] text-[#B9C7F0]">
+              {format(new Date(), 'EEEE, d MMMM')}
+            </p>
+            <h1 className="mt-1 text-3xl font-bold sm:text-4xl">
+              Hello{user?.name ? `, ${user.name.split(' ')[0]}` : ''}
+            </h1>
+            <p className="mt-1 text-[14px] text-white/80">Here is where your study plan stands today.</p>
+          </div>
+          <div className="flex items-center gap-3 rounded-2xl bg-white/10 px-4 py-3 backdrop-blur">
+            <span className="text-[12px] text-white/80">Plan status</span>
+            <RiskBadge status={d.risk?.status} />
+          </div>
         </div>
       </div>
       {d.risk?.reasons?.length > 0 && <Alert tone="warning">{d.risk.reasons.join(' ')}</Alert>}

@@ -10,7 +10,7 @@
     @apply bg-white font-sans text-ink antialiased;
   }
   :focus-visible {
-    outline: 2px solid #1f5fe8;
+    outline: 2px solid #4a63b8;
     outline-offset: 2px;
   }
 }
@@ -29,4 +29,31 @@
 .banner-art {
   -webkit-mask-image: linear-gradient(to right, transparent 0, #000 45%);
   mask-image: linear-gradient(to right, transparent 0, #000 45%);
+}
+
+/* Blue scrollbar */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: #8fa0d6 #eef2fa;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #eef2fa;
+}
+::-webkit-scrollbar-thumb {
+  background: #9aa9d9;
+  border-radius: 999px;
+  border: 1px solid #eef2fa;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #4a63b8;
+}
+
+/* Page headings inside the app */
+main h1 {
+  font-family: 'Playfair Display', Georgia, serif;
+  letter-spacing: -0.01em;
 }

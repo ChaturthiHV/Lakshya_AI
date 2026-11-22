@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 const BASE =
-  'w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-[14px] text-ink outline-none transition focus:border-lk-blue focus:ring-2 focus:ring-lk-blue/20 aria-[invalid=true]:border-red-400'
+  'w-full rounded-xl border border-brand-100 bg-brand-50/40 px-4 py-3 text-[14px] text-ink outline-none transition focus:border-lk-blue focus:ring-2 focus:ring-lk-blue/20 aria-[invalid=true]:border-red-400'
 
 // as: 'input' | 'select' | 'textarea'. type="password" gets a show/hide toggle.
 export default function Field({

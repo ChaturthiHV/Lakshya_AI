@@ -1,5 +1,6 @@
 import { Link, useLocation } from 'react-router-dom'
 import useAuth from '../../hooks/useAuth'
+import Avatar from './Avatar'
 import Icon from './Icons'
 
 // One source of truth so the header and the footer always show the same content.
@@ -19,7 +20,7 @@ export function NavLinks({ dark = false, onNavigate, className = '', linkClass =
   const active = dark ? 'font-semibold text-white' : 'font-semibold text-lk-navy'
   const bar = dark ? 'bg-white' : 'bg-lk-btn'
   return (
-    <nav className={className} aria-label={dark ? 'Footer' : 'Main'}>
+    <nav className={className} aria-label="Site">
       {LINKS.map((l) => (
         <Link
           key={l.label}
@@ -36,20 +37,36 @@ export function NavLinks({ dark = false, onNavigate, className = '', linkClass =
 }
 
 export function AuthActions({ dark = false }) {
-  const { user } = useAuth()
+  const { user, signOut } = useAuth()
   const primary = dark ? 'bg-white text-lk-navy hover:bg-lk-sky' : 'bg-lk-btn text-white hover:bg-lk-deep'
   const outline = dark
     ? 'border-white/60 text-white hover:bg-white/10'
     : 'border-lk-btn/70 text-lk-btn hover:bg-lk-sky'
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-2 sm:gap-3">
       {user ? (
-        <Link
-          to="/app"
-          className={`flex items-center gap-2 rounded-full px-5 py-2 text-[13px] font-semibold shadow-soft transition ${primary}`}
-        >
-          Open app <Icon name="arrow" className="h-4 w-4" strokeWidth={2.2} />
-        </Link>
+        <>
+          <Link
+            to="/app/profile"
+            aria-label="Profile"
+            className={`flex items-center gap-2 rounded-full border py-1 pl-1 pr-1 text-[13px] font-semibold transition sm:pr-4 ${outline}`}
+          >
+            <Avatar name={user.name} email={user.email} />
+            <span className="hidden sm:block">Profile</span>
+          </Link>
+          <Link
+            to="/app"
+            className={`hidden items-center gap-2 rounded-full px-5 py-2 text-[13px] font-semibold shadow-soft transition md:flex ${primary}`}
+          >
+            Open app <Icon name="arrow" className="h-4 w-4" strokeWidth={2.2} />
+          </Link>
+          <button
+            onClick={signOut}
+            className={`rounded-full border px-4 py-1.5 text-[13px] font-semibold transition ${outline}`}
+          >
+            Log out
+          </button>
+        </>
       ) : (
         <>
           <Link

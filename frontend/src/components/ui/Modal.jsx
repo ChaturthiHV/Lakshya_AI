@@ -18,9 +18,9 @@ export default function Modal({ title, onClose, dismissible = true, children }) 
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-card"
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl border-t-4 border-lk-blue bg-white p-6 shadow-2xl"
       >
-        <h2 className="text-lg font-bold text-navy">{title}</h2>
+        <h2 className="font-serif text-xl font-bold text-navy">{title}</h2>
         <div className="mt-3">{children}</div>
       </div>
     </div>

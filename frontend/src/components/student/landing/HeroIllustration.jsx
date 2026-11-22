@@ -110,7 +110,13 @@ export default function HeroIllustration({ className = '' }) {
         <path d="M206 178c0 18 4 34 14 40" stroke="#0E9F6E" strokeWidth="4" fill="none" />
         {/* torso */}
         <path d="M210 266c-8-40-4-78 14-92 16-12 52-12 70 4 14 14 20 52 16 88z" fill="#1E3C7B" />
-        <path d="M232 178c14 8 40 8 54 0" stroke="#162E63" strokeWidth="6" fill="none" strokeLinecap="round" />
+        <path
+          d="M232 178c14 8 40 8 54 0"
+          stroke="#162E63"
+          strokeWidth="6"
+          fill="none"
+          strokeLinecap="round"
+        />
         {/* neck + head */}
         <rect x="248" y="150" width="22" height="30" rx="8" fill="#C98E62" />
         <ellipse cx="262" cy="130" rx="29" ry="32" fill="#D19A6C" />
@@ -147,7 +153,12 @@ export default function HeroIllustration({ className = '' }) {
 
       {/* pencil cup */}
       <g>
-        <path d="M486 232l8-30M494 232l3-34M502 232l-3-30M509 232l-9-26" stroke="#F59E0B" strokeWidth="3" strokeLinecap="round" />
+        <path
+          d="M486 232l8-30M494 232l3-34M502 232l-3-30M509 232l-9-26"
+          stroke="#F59E0B"
+          strokeWidth="3"
+          strokeLinecap="round"
+        />
         <path d="M498 198l2-6" stroke="#EF4444" strokeWidth="3" strokeLinecap="round" />
         <path d="M480 226h38l-4 36h-30z" fill="#0B2250" />
         <rect x="480" y="226" width="38" height="5" fill="#14396F" />
@@ -158,7 +169,15 @@ export default function HeroIllustration({ className = '' }) {
         <rect x="531" y="180" width="26" height="9" rx="3" fill="#0E9F6E" />
         <rect x="528" y="188" width="32" height="76" rx="9" fill="#0B2F6B" />
         <rect x="536" y="214" width="16" height="22" rx="3" fill="#fff" opacity=".92" />
-        <text x="544" y="228" textAnchor="middle" fontSize="6" fontWeight="700" fill="#0B2F6B" fontFamily="Poppins, sans-serif">
+        <text
+          x="544"
+          y="228"
+          textAnchor="middle"
+          fontSize="6"
+          fontWeight="700"
+          fill="#0B2F6B"
+          fontFamily="Poppins, sans-serif"
+        >
           Lakshya
         </text>
       </g>
@@ -169,10 +188,22 @@ export default function HeroIllustration({ className = '' }) {
 
       {/* handwriting */}
       <g transform="rotate(-9 500 50)" fill="#0B2F6B" fontFamily="Caveat, cursive" fontWeight="700">
-        <text x="440" y="34" fontSize="27">Same You.</text>
-        <text x="448" y="60" fontSize="27">Better Plan.</text>
-        <text x="454" y="86" fontSize="27">Bigger Dreams.</text>
-        <path d="M454 98c36-10 70-14 100-24" stroke="#0E9F6E" strokeWidth="3" fill="none" strokeLinecap="round" />
+        <text x="440" y="34" fontSize="27">
+          Same You.
+        </text>
+        <text x="448" y="60" fontSize="27">
+          Better Plan.
+        </text>
+        <text x="454" y="86" fontSize="27">
+          Bigger Dreams.
+        </text>
+        <path
+          d="M454 98c36-10 70-14 100-24"
+          stroke="#0E9F6E"
+          strokeWidth="3"
+          fill="none"
+          strokeLinecap="round"
+        />
       </g>
     </svg>
   )

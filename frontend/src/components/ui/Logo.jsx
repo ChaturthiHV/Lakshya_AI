@@ -1,17 +1,17 @@
 import { Link } from 'react-router-dom'
 
-// Mortarboard mark + "Lakshya" wordmark, as in the design.
+// Logo mark + "Lakshya AI" heading. `light` = white version for the blue header.
 export default function Logo({ light = false, compact = false, className = '' }) {
-  const colour = light ? 'text-white' : 'text-lk-navy'
+  const src = light ? '/assets/logo-icon-light.png' : '/assets/logo-icon.png'
   return (
-    <Link to="/" className={`flex items-center gap-2 ${colour} ${className}`} aria-label="Lakshya home">
-      <svg viewBox="0 0 48 32" className={compact ? 'h-6 w-auto' : 'h-8 w-auto'} aria-hidden="true">
-        <path d="M24 2 2 11l22 9 22-9z" fill="currentColor" />
-        <path d="M11 17v7c0 3 6 6 13 6s13-3 13-6v-7l-13 5z" fill="currentColor" />
-        <path d="M44 12v12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-      </svg>
-      <span className={`font-serif font-bold tracking-tight ${compact ? 'text-xl' : 'text-[26px]'}`}>
-        Lakshya
+    <Link to="/" className={`flex items-center gap-2.5 ${className}`} aria-label="Lakshya AI home">
+      <img src={src} alt="" className={compact ? 'h-9 w-auto' : 'h-11 w-auto'} />
+      <span
+        className={`font-serif font-bold leading-none tracking-tight ${light ? 'text-white' : 'text-lk-navy'} ${
+          compact ? 'text-[21px]' : 'text-[25px]'
+        }`}
+      >
+        Lakshya <span className={light ? 'text-[#A9BBEA]' : 'text-lk-blue'}>AI</span>
       </span>
     </Link>
   )

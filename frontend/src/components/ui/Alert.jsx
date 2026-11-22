@@ -1,7 +1,7 @@
 const TONES = {
-  info: 'bg-[#E3EEFD] text-[#1E4FA8]',
-  success: 'bg-brand-50 text-brand-600',
-  warning: 'bg-[#FFF3D6] text-[#8A5A12]',
+  info: 'bg-brand-50 text-lk-btn',
+  success: 'bg-emerald-50 text-emerald-700',
+  warning: 'bg-amber-50 text-amber-800',
   error: 'bg-red-50 text-red-700',
 }
 
