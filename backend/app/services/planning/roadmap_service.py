@@ -109,7 +109,8 @@ def _subject_items(db: Session, user_id: uuid.UUID, profile: ProfileDTO, levels:
             WorkItem(
                 item_id=f"subject:{s.subject_id}", title=f"Study {s.name}", kind="academic", minutes=0,
                 subject_id=s.subject_id, subject_name=s.name, exam_date=final, next_date=nxt,
-                difficulty=s.difficulty, score_fraction=sum(fracs) / len(fracs) if fracs else None, credits=s.credits,
+                difficulty=s.difficulty, score_fraction=sum(fracs) / len(fracs) if fracs else None,
+                credits=s.credits or None,  # 0 means "not on file": leave credits out of the priority score
                 link=link.as_dict() if link else None,
             )
         )

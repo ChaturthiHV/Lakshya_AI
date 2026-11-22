@@ -2,7 +2,8 @@
 
 All files are UTF-8, comma separated, with a header row. Blank lines are ignored.
 **Every curated row must have `source_url` (a full http/https link), `source_name` and `date_checked` (`YYYY-MM-DD`, not in the future).**
-The importer rejects a row without them. `link_check_log.csv` is the only exception: it is an audit trail with its own `checked_on` date.
+The importer rejects a row without them.
+**One exception:** a row the author has openly marked as not web-verified may leave `source_url` empty if `source_name` starts with `Gap-fill` (for example `Gap-fill: author's reading of standard curriculum order (not web-verified)`). `date_checked` is still required; for these rows it is the date the row was labelled, not a verification date. The label is stored, so unverified rows can be listed and reviewed before the demo. `link_check_log.csv` is the only exception: it is an audit trail with its own `checked_on` date.
 
 Import order matters because later files refer to earlier ones. `python -m scripts.import_csv` (or the admin page) uses this order:
 `skills`, `subjects`, `subject_modules`, `career_goals`, `career_goal_skills`, `subject_skill_map`, `prerequisites`, `quiz_questions`,

@@ -94,12 +94,23 @@ def parse_csv(content: bytes) -> tuple[list[str], list[dict]]:
     return columns, rows
 
 
+GAP_FILL_PREFIX = "gap-fill"
+
+
+def is_labelled_gap_fill(row: dict) -> bool:
+    """A row the author has openly marked as not web-verified: no source_url, and a source_name that
+    starts with "Gap-fill". It is accepted so it can be loaded, and the label stays in the database so
+    it can be reviewed later. Anything else without a link is still rejected."""
+    return not row.get("source_url", "") and row.get("source_name", "").strip().lower().startswith(GAP_FILL_PREFIX)
+
+
 def check_source_fields(row: dict) -> list[tuple[str, str]]:
     errs: list[tuple[str, str]] = []
     url = row.get("source_url", "")
     parsed = urlparse(url)
     if not url:
-        errs.append(("source_url", "source_url is required."))
+        if not is_labelled_gap_fill(row):
+            errs.append(("source_url", "source_url is required (or start source_name with \"Gap-fill\" to label an unverified row)."))
     elif parsed.scheme not in ("http", "https") or not parsed.netloc:
         errs.append(("source_url", "source_url must be a full http(s) link."))
     if not row.get("source_name"):

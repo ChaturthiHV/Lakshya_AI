@@ -56,3 +56,21 @@ def test_prerequisite_cycle_is_rejected(client, admin, seed):
 
 def test_unknown_dataset_404(client, admin):
     assert client.post("/admin/import/dry-run", params={"dataset": "nope"}, headers=admin, files={"file": ("x.csv", b"a\n1\n")}).status_code == 404
+
+
+def test_labelled_gap_fill_row_is_accepted_without_url(client, admin):
+    ok = b"skill_id,name,category,source_url,source_name,date_checked\nx,X,core,,Gap-fill: author's reading (not web-verified),2026-11-20\n"
+    r = client.post("/admin/import/dry-run", params={"dataset": "skills"}, headers=admin, files={"file": ("s.csv", ok)})
+    assert r.json()["rows_rejected"] == 0 and r.json()["rows_valid"] == 1
+
+
+def test_unlabelled_row_without_url_is_still_rejected(client, admin):
+    bad = b"skill_id,name,category,source_url,source_name,date_checked\nx,X,core,,Some blog,2026-11-20\n"
+    r = client.post("/admin/import/dry-run", params={"dataset": "skills"}, headers=admin, files={"file": ("s.csv", bad)})
+    assert r.json()["rows_rejected"] == 1 and {e["field"] for e in r.json()["errors"]} == {"source_url"}
+
+
+def test_gap_fill_label_does_not_excuse_a_missing_date(client, admin):
+    bad = b"skill_id,name,category,source_url,source_name,date_checked\nx,X,core,,Gap-fill: guess,\n"
+    r = client.post("/admin/import/dry-run", params={"dataset": "skills"}, headers=admin, files={"file": ("s.csv", bad)})
+    assert {e["field"] for e in r.json()["errors"]} == {"date_checked"}
