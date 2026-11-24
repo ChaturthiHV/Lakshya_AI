@@ -5,6 +5,7 @@ import Button from '../../components/ui/Button'
 import EmptyState from '../../components/ui/EmptyState'
 import Spinner from '../../components/ui/Spinner'
 import useAsync from '../../hooks/useAsync'
+import NextStep from '../../components/student/NextStep'
 
 export default function SubjectsPage() {
   const { data, loading, error, reload } = useAsync(getSubjects, [])
@@ -43,6 +44,9 @@ export default function SubjectsPage() {
           ))}
         </div>
       )}
+      <NextStep to="/app/assessment" label="Check your skills">
+        Rate or test the skills your goal needs, so we can see the gap.
+      </NextStep>
     </div>
   )
 }

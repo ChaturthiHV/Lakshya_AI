@@ -1,4 +1,4 @@
 export default [
-  { label: 'Roadmap', to: '/app/roadmap', icon: 'route', section: 'Plan', order: 210 },
-  { label: 'Progress', to: '/app/progress', icon: 'chart', section: 'Plan', order: 220 },
+  { label: 'Roadmap', to: '/app/roadmap', icon: 'route', section: '4 · Plan', order: 100 },
+  { label: 'Progress', to: '/app/progress', icon: 'chart', section: '4 · Plan', order: 110 },
 ]

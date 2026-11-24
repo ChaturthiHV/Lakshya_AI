@@ -7,6 +7,7 @@ import Card from '../../components/ui/Card'
 import EmptyState from '../../components/ui/EmptyState'
 import Spinner from '../../components/ui/Spinner'
 import useAsync from '../../hooks/useAsync'
+import NextStep from '../../components/student/NextStep'
 
 export default function CareerGoalPage() {
   const profile = useAsync(getProfile, [])
@@ -82,6 +83,9 @@ export default function CareerGoalPage() {
           ))}
         </div>
       )}
+      <NextStep to="/app/subjects" label="Open subjects">
+        Add exam dates and how hard each subject feels, so the plan knows what is urgent.
+      </NextStep>
     </div>
   )
 }

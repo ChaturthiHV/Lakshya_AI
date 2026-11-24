@@ -9,6 +9,7 @@ import EmptyState from '../../components/ui/EmptyState'
 import Field from '../../components/ui/Field'
 import Spinner from '../../components/ui/Spinner'
 import useAsync from '../../hooks/useAsync'
+import NextStep from '../../components/student/NextStep'
 
 export default function SkillGapPage() {
   const gap = useAsync(getSkillGap, [])
@@ -85,6 +86,9 @@ export default function SkillGapPage() {
           </Card>
         </>
       )}
+      <NextStep to="/app/roadmap" label="Open your weekly plan">
+        Your gap and your exams are turned into tasks for each day.
+      </NextStep>
     </div>
   )
 }

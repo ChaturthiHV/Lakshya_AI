@@ -10,6 +10,7 @@ import Button from '../../components/ui/Button'
 import EmptyState from '../../components/ui/EmptyState'
 import Spinner from '../../components/ui/Spinner'
 import useAsync from '../../hooks/useAsync'
+import NextStep from '../../components/student/NextStep'
 
 export default function RoadmapPage() {
   const week = useAsync(() => getWeek(), [])
@@ -84,6 +85,9 @@ export default function RoadmapPage() {
         <WeekPlan week={w} onCheckin={onCheckin} onWhy={setWhy} busyId={busyId} />
       )}
       {why && <WhyTaskDrawer task={why} onClose={() => setWhy(null)} />}
+      <NextStep to="/app/resources" label="Find study material">
+        Each task links to VTU-specific videos and notes. Browse them all here.
+      </NextStep>
     </div>
   )
 }

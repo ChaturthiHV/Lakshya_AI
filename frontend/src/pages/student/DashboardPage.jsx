@@ -6,6 +6,7 @@ import { checkIn } from '../../api/planning/checkin'
 import AttendanceBar from '../../components/academics/AttendanceBar'
 import DayPlan from '../../components/planning/DayPlan'
 import RiskBadge from '../../components/planning/RiskBadge'
+import GetStarted from '../../components/student/GetStarted'
 import ReminderList from '../../components/student/ReminderList'
 import Alert from '../../components/ui/Alert'
 import Button from '../../components/ui/Button'
@@ -69,6 +70,7 @@ export default function DashboardPage() {
       </div>
       {d.risk?.reasons?.length > 0 && <Alert tone="warning">{d.risk.reasons.join(' ')}</Alert>}
       {err && <Alert tone="error">{err}</Alert>}
+      <GetStarted hasPlan={Boolean(d.today?.tasks?.length)} />
 
       <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
         <Card

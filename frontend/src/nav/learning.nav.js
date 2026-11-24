@@ -1,5 +1,5 @@
 export default [
-  { label: 'Resources', to: '/app/resources', icon: 'book', section: 'Learn', order: 310 },
-  { label: 'Projects', to: '/app/projects', icon: 'cube', section: 'Learn', order: 320 },
-  { label: 'Copilot', to: '/app/copilot', icon: 'chat', section: 'Learn', order: 330 },
+  { label: 'Resources', to: '/app/resources', icon: 'book', section: '5 · Learn', order: 120 },
+  { label: 'Projects', to: '/app/projects', icon: 'cube', section: '5 · Learn', order: 140 },
+  { label: 'Copilot', to: '/app/copilot', icon: 'chat', section: '5 · Learn', order: 150 },
 ]

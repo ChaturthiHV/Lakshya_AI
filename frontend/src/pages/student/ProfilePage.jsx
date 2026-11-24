@@ -11,6 +11,7 @@ import Field from '../../components/ui/Field'
 import Spinner from '../../components/ui/Spinner'
 import useAsync from '../../hooks/useAsync'
 import useAuth from '../../hooks/useAuth'
+import NextStep from '../../components/student/NextStep'
 
 export default function ProfilePage() {
   const { refresh } = useAuth()
@@ -197,6 +198,9 @@ export default function ProfilePage() {
           </Button>
         </div>
       </Card>
+      <NextStep to="/app/subjects" label="Open subjects">
+        Add exam dates and how hard each subject feels, so the plan knows what is urgent.
+      </NextStep>
     </div>
   )
 }

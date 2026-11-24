@@ -1,6 +1,7 @@
 import { Suspense } from 'react'
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import ProtectedRoute from '../components/student/ProtectedRoute'
+import SetupGate from '../components/student/SetupGate'
 import Layout from '../components/ui/Layout'
 import PublicFooter from '../components/ui/PublicFooter'
 import PublicNav from '../components/ui/PublicNav'
@@ -11,7 +12,8 @@ const files = import.meta.glob('./*.routes.jsx', { eager: true })
 const all = Object.values(files).flatMap((m) => m.default)
 const publicRoutes = all.filter((r) => r.public)
 const adminRoutes = all.filter((r) => r.admin)
-const appRoutes = all.filter((r) => !r.public && !r.admin)
+const setupRoutes = all.filter((r) => r.setup)
+const appRoutes = all.filter((r) => !r.public && !r.admin && !r.setup)
 
 function PublicLayout() {
   return (
@@ -33,9 +35,13 @@ export default function AppRoutes() {
       <Routes>
         <Route element={<PublicLayout />}>{publicRoutes.map(toRoute)}</Route>
         <Route element={<ProtectedRoute />}>
-          <Route element={<Layout />}>
-            {appRoutes.map(toRoute)}
-            <Route element={<ProtectedRoute admin />}>{adminRoutes.map(toRoute)}</Route>
+          {/* Until the profile is complete, SetupGate sends every page to /app/setup. */}
+          <Route element={<SetupGate />}>
+            {setupRoutes.map(toRoute)}
+            <Route element={<Layout />}>
+              {appRoutes.map(toRoute)}
+              <Route element={<ProtectedRoute admin />}>{adminRoutes.map(toRoute)}</Route>
+            </Route>
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

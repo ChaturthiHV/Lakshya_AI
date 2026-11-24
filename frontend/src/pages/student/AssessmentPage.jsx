@@ -10,6 +10,7 @@ import EmptyState from '../../components/ui/EmptyState'
 import Field from '../../components/ui/Field'
 import Spinner from '../../components/ui/Spinner'
 import useAsync from '../../hooks/useAsync'
+import NextStep from '../../components/student/NextStep'
 
 export default function AssessmentPage() {
   const profile = useAsync(getProfile, [])
@@ -160,6 +161,9 @@ export default function AssessmentPage() {
       <Button disabled={!ready || busy} onClick={submit}>
         {busy ? 'Submitting…' : 'Submit assessment'}
       </Button>
+      <NextStep to="/app/skill-gap" label="See your skill gap">
+        Once you submit, your gap against the goal is ready to read.
+      </NextStep>
     </div>
   )
 }
