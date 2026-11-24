@@ -9,7 +9,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import today_local
@@ -19,6 +19,12 @@ from app.models.planning.timetable import TimetableSlot
 
 
 HOURS_IN_DAY = 24
+
+
+def _upload_branch(user_id: uuid.UUID) -> str:
+    """branch_code for events a student uploaded. Never "*" and never a real branch, so one student's
+    upload cannot leak into other students' timelines or into the official exam dates in planning/public.py."""
+    return f"u:{user_id.hex[:16]}"  # 18 chars, column is String(20)
 SLEEP_HOURS = set(range(0, 6)) | {23}  # 11 PM to 6 AM designated as rest/sleep
 
 
@@ -44,9 +50,12 @@ def get_24hour_day_schedule(db: Session, user_id: uuid.UUID, target_date: date |
 
     # 3. Fetch academic calendar events for this date (internals, semester exams, deadlines)
     q_events = select(CalendarEvent).where(
+        CalendarEvent.branch_code.in_(["*", _upload_branch(user_id)]),  # official events + this student's own upload
         CalendarEvent.start_date <= target_date,
-        (CalendarEvent.end_date.is_(None) & (CalendarEvent.start_date == target_date))
-        | (CalendarEvent.end_date >= target_date),
+        or_(
+            (CalendarEvent.end_date.is_(None) & (CalendarEvent.start_date == target_date)),
+            CalendarEvent.end_date >= target_date,
+        ),
     )
     academic_events = list(db.scalars(q_events).all())
 
@@ -236,13 +245,24 @@ def save_extracted_timetable(db: Session, user_id: uuid.UUID, data: dict[str, An
         )
     )
 
+    # Same for this student's previously uploaded academic events (re-uploading must not duplicate them)
+    db.execute(delete(CalendarEvent).where(CalendarEvent.branch_code == _upload_branch(user_id)))
+
     created_count = 0
     for item in data.get("timetable", []):
+        try:
+            day = int(item["day_of_week"])
+            start = int(item["start_hour"])
+            end = int(item["end_hour"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (0 <= day <= 6 and 0 <= start <= 23 and start < end <= 24):
+            continue  # a bad row from the image reader must not break the whole upload
         slot = TimetableSlot(
             user_id=user_id,
-            day_of_week=int(item["day_of_week"]),
-            start_hour=int(item["start_hour"]),
-            end_hour=int(item["end_hour"]),
+            day_of_week=day,
+            start_hour=start,
+            end_hour=end,
             title=str(item["title"]),
             subject_code=item.get("subject_code"),
             slot_type=item.get("slot_type", "class"),
@@ -253,12 +273,12 @@ def save_extracted_timetable(db: Session, user_id: uuid.UUID, data: dict[str, An
         created_count += 1
 
     # Insert any extracted academic calendar events
-    for evt in data.get("calendar_events", []):
+    for n, evt in enumerate(data.get("calendar_events") or []):
         try:
             d = date.fromisoformat(evt["date"])
             e = CalendarEvent(
-                event_id=f"evt_{user_id.hex[:8]}_{d.isoformat()}_{created_count}",
-                branch_code="*",
+                event_id=f"evt_{user_id.hex[:16]}_{d.isoformat()}_{n}",  # n keeps two events on one day apart
+                branch_code=_upload_branch(user_id),
                 semester=1,
                 event_type=evt.get("event_type", "internal"),
                 start_date=d,

@@ -7,6 +7,11 @@ Field-level shapes are in `FRONTEND_NOTES.md` section 4 and in `http://localhost
 
 | Method and path | Query parameters (`?` = optional) | JSON body | Success |
 |---|---|---|---|
+| POST `/calendar/busy` | - | BusyIn | 200 |
+| POST `/calendar/move-task` | - | MoveTaskIn | 200 |
+| DELETE `/calendar/slot/{slot_id}` | slot_id | - | 204 |
+| GET `/calendar/timeline` | date? | - | 200 |
+| POST `/calendar/upload-timetable` | - | multipart file | 200 |
 | POST `/checkin` | - | CheckinIn | 200 |
 | GET `/progress` | - | - | 200 |
 | GET `/reminders` | - | - | 200 |

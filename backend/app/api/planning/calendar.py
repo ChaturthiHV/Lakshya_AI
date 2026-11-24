@@ -50,7 +50,9 @@ async def upload_timetable(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Please upload a valid image file.")
 
     extracted = timetable_extractor.extract_timetable_from_image(
-        contents, mime_type=file.content_type or "image/jpeg"
+        contents,
+        mime_type=file.content_type or "image/jpeg",
+        use_gemini=user.gemini_allowed,  # an opted-out student's image must not go to Gemini
     )
     saved_count = calendar_service.save_extracted_timetable(db, user.id, extracted)
 

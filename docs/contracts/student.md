@@ -17,6 +17,7 @@ Field-level shapes are in `FRONTEND_NOTES.md` section 4 and in `http://localhost
 | POST `/auth/logout` | - | - | 204 |
 | GET `/auth/me` | - | - | 200 |
 | POST `/auth/register` | - | RegisterIn | 201 |
+| GET `/colleges` | - | - | 200 |
 | GET `/consent` | - | - | 200 |
 | POST `/consent` | - | ConsentIn | 204 |
 | GET `/dashboard` | - | - | 200 |

@@ -12,7 +12,7 @@ from app.core.router_loader import include_all_routers
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     load_models()
-    if settings.auto_create_tables:  # local dev only; production runs `alembic upgrade head`
+    if settings.auto_create_tables:  # local dev only; production runs `alembic upgrade heads`
         Base.metadata.create_all(engine)
     yield
 

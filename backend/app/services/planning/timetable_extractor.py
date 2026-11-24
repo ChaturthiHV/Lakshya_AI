@@ -68,12 +68,16 @@ DEFAULT_VTU_TIMETABLE = [
 ]
 
 
-def extract_timetable_from_image(image_bytes: bytes, mime_type: str = "image/jpeg") -> dict[str, Any]:
-    """Extracts timetable periods and academic calendar events from image bytes."""
+def extract_timetable_from_image(
+    image_bytes: bytes, mime_type: str = "image/jpeg", use_gemini: bool = True
+) -> dict[str, Any]:
+    """Extracts timetable periods and academic calendar events from image bytes.
+
+    use_gemini must be False for a student who opted out: their image is then never sent to Gemini."""
     today = today_local()
     
     # Try Gemini Vision if configured
-    if gemini_configured():
+    if use_gemini and gemini_configured():
         try:
             b64_data = base64.b64encode(image_bytes).decode("utf-8")
             payload = {
