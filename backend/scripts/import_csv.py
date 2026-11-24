@@ -35,7 +35,18 @@ def main() -> int:
         names = [n for n in names if n in args.only]
 
     failed = False
-    with SessionLocal() as db:
+    if args.dry_run:
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from app.core.db import Base
+
+        dry_engine = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(dry_engine)
+        session_factory = sessionmaker(bind=dry_engine)
+    else:
+        session_factory = SessionLocal
+
+    with session_factory() as db:
         for name in names:
             spec = specs[name]
             path = settings.data_dir / spec.default_file
@@ -48,7 +59,7 @@ def main() -> int:
                 print(f"- {name}: no data rows yet, skipped")
                 continue
             try:
-                report = run_import(spec, db, content, commit=not args.dry_run)
+                report = run_import(spec, db, content, commit=True)
             except ImportRejected as e:
                 report = e.report
             if report.rows_rejected:
