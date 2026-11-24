@@ -26,4 +26,6 @@ class Task(Base):
     why: Mapped[dict | None] = mapped_column(JSON)  # {summary, parts:[{label, value}]} for feature 51
     carried_over: Mapped[int] = mapped_column(Integer, default=0)  # times this work was rescheduled
     rescheduled: Mapped[bool] = mapped_column(Boolean, default=False)  # a missed/partly task whose work was already moved
+    start_hour: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 0..23 allocated timeline hour
+    end_hour: Mapped[int | None] = mapped_column(Integer, nullable=True)    # 1..24 allocated timeline hour
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

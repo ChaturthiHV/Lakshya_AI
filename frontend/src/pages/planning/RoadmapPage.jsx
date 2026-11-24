@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { checkIn } from '../../api/planning/checkin'
 import { getRecovery } from '../../api/learning/copilot'
 import { getWeek, regeneratePlan, setMinimumPlan } from '../../api/planning/roadmap'
@@ -51,6 +52,11 @@ export default function RoadmapPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-navy">Weekly roadmap</h1>
         <div className="flex flex-wrap gap-2">
+          <Link to="/app/calendar">
+            <Button variant="outline" size="sm">
+              📅 24-Hour Calendar
+            </Button>
+          </Link>
           <Button
             variant={w?.min_plan ? 'primary' : 'outline'}
             size="sm"
