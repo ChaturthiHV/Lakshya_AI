@@ -68,3 +68,22 @@ def test_answers_for_unasked_questions_are_rejected(client, ready):
 def test_attempts_listed(client, ready):
     _submit(client, ready)
     assert len(client.get("/assessment/attempts", headers=ready).json()) == 1
+
+
+def test_profile_multiple_goals_interests_and_skills(client, student, seed):
+    # Up to three goals; the first becomes the primary goal the planner uses.
+    body = {"branch": "CS", "semester": 5, "interests": ["AI", "Web"], "weekly_hours": 10, "career_goal_ids": ["g1", "g2"], "skill_ids": ["sql", "py"]}
+    r = client.put("/profile", headers=student, json=body)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["career_goal_ids"] == ["g1", "g2"] and out["career_goal_id"] == "g1"
+    assert out["skill_ids"] == ["sql", "py"] and client.get("/profile", headers=student).json()["skill_ids"] == ["sql", "py"]
+    # More than three is rejected.
+    bad = {**body, "career_goal_ids": ["g1", "g2", "g3", "g4"]}
+    assert client.put("/profile", headers=student, json=bad).status_code == 422
+    # Unknown skill is rejected.
+    assert client.put("/profile", headers=student, json={**body, "skill_ids": ["nope"]}).status_code == 422
+    # Old clients that only send career_goal_id still work.
+    old = {"branch": "CS", "semester": 5, "weekly_hours": 10, "career_goal_id": "g1"}
+    r = client.put("/profile", headers=student, json=old)
+    assert r.status_code == 200 and r.json()["career_goal_ids"] == ["g1"]

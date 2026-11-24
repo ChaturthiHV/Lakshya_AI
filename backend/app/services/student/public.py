@@ -25,6 +25,8 @@ def get_profile(db: Session, user_id: uuid.UUID) -> ProfileDTO | None:
         interests=list(p.interests or []),
         weekly_hours=p.weekly_hours,
         career_goal_id=p.career_goal_id,
+        career_goal_ids=profile_service._goal_ids(p),
+        skill_ids=list(p.skill_ids or []),
         gemini_allowed=user.gemini_allowed,
     )
 

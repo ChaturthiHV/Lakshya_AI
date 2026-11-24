@@ -34,6 +34,13 @@ def ensure_profile(db: Session, user: User) -> StudentProfile:
     raise RuntimeError("Could not create a profile.")
 
 
+def _goal_ids(profile: StudentProfile) -> list[str]:
+    ids = list(profile.career_goal_ids or [])
+    if not ids and profile.career_goal_id:  # a profile saved before multiple goals existed
+        ids = [profile.career_goal_id]
+    return ids
+
+
 def profile_dict(profile: StudentProfile, user: User) -> dict:
     return {
         "branch": profile.branch,
@@ -41,6 +48,8 @@ def profile_dict(profile: StudentProfile, user: User) -> dict:
         "interests": list(profile.interests or []),
         "weekly_hours": profile.weekly_hours,
         "career_goal_id": profile.career_goal_id,
+        "career_goal_ids": _goal_ids(profile),
+        "skill_ids": list(profile.skill_ids or []),
         "pseudonym_id": profile.pseudonym_id,
         "gemini_allowed": user.gemini_allowed,
     }
@@ -51,9 +60,13 @@ def update_profile(db: Session, user: User, data: ProfileIn) -> StudentProfile:
 
     if data.branch and not academics.branch_exists(db, data.branch):
         raise ProfileError("That branch is not available yet. Its data has not been imported.")
-    if data.career_goal_id:
-        if not academics.goal_exists(db, data.career_goal_id, data.branch):
+    for goal_id in data.career_goal_ids or []:
+        if not academics.goal_exists(db, goal_id, data.branch):
             raise ProfileError("That career goal is not available for the selected branch.")
+    if data.skill_ids:
+        known = academics.get_skill_names(db, data.skill_ids)
+        if any(s not in known for s in data.skill_ids):
+            raise ProfileError("One of the selected skills is not in the skill list.")
 
     profile = ensure_profile(db, user)
     plan_inputs_changed = (
@@ -61,12 +74,15 @@ def update_profile(db: Session, user: User, data: ProfileIn) -> StudentProfile:
         or profile.semester != data.semester
         or profile.weekly_hours != data.weekly_hours
         or profile.career_goal_id != data.career_goal_id
+        or _goal_ids(profile) != list(data.career_goal_ids or [])
     )
     profile.branch = data.branch
     profile.semester = data.semester
     profile.interests = data.interests
     profile.weekly_hours = data.weekly_hours
     profile.career_goal_id = data.career_goal_id
+    profile.career_goal_ids = list(data.career_goal_ids or [])
+    profile.skill_ids = data.skill_ids
     db.add(profile)
     db.commit()
 

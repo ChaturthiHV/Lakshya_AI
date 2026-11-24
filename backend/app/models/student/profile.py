@@ -16,7 +16,9 @@ class StudentProfile(Base):
     semester: Mapped[int | None] = mapped_column(Integer)
     interests: Mapped[list] = mapped_column(JSON, default=list)
     weekly_hours: Mapped[float | None] = mapped_column(Float)
-    career_goal_id: Mapped[str | None] = mapped_column(String(60))
+    career_goal_id: Mapped[str | None] = mapped_column(String(60))  # the primary goal (first of career_goal_ids); the planner uses this one
+    career_goal_ids: Mapped[list] = mapped_column(JSON, default=list)  # up to 3, in the student's order of preference
+    skill_ids: Mapped[list] = mapped_column(JSON, default=list)  # skills the student says they already have
     pseudonym_id: Mapped[str] = mapped_column(String(24), unique=True)  # the only id Gemini ever sees
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 

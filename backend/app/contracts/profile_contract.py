@@ -28,4 +28,6 @@ class ProfileDTO:
     interests: list[str] = field(default_factory=list)
     weekly_hours: float | None = None
     career_goal_id: str | None = None
+    career_goal_ids: list[str] = field(default_factory=list)
+    skill_ids: list[str] = field(default_factory=list)
     gemini_allowed: bool = False

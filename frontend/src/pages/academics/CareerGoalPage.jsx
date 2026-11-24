@@ -20,7 +20,18 @@ export default function CareerGoalPage() {
   async function pick(goalId) {
     setMsg(null)
     try {
-      await updateProfile({ branch: active, career_goal_id: goalId })
+      const p = profile.data || {}
+      const sameBranch = active === p.branch
+      // The chosen goal becomes the main one; keep the other saved goals (max 3) and everything else on the profile.
+      const others = sameBranch ? (p.career_goal_ids || []).filter((g) => g !== goalId) : []
+      await updateProfile({
+        branch: active,
+        semester: p.semester ?? null,
+        weekly_hours: p.weekly_hours ?? null,
+        interests: p.interests || [],
+        skill_ids: p.skill_ids || [],
+        career_goal_ids: [goalId, ...others].slice(0, 3),
+      })
       setMsg({ tone: 'success', text: 'Career goal saved. Your gap analysis and plan will use it.' })
       profile.reload()
     } catch (e) {

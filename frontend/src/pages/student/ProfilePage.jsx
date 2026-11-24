@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { getBranches, getCareerGoals } from '../../api/academics/careerGoals'
+import { getSkillCatalog } from '../../api/academics/skillGap'
 import { saveConsent } from '../../api/student/auth'
 import { getProfile, getSkillLevels, updateProfile } from '../../api/student/profile'
+import ChipPicker, { INTEREST_OPTIONS } from '../../components/student/ChipPicker'
 import LevelBadge from '../../components/student/LevelBadge'
 import Alert from '../../components/ui/Alert'
 import Badge from '../../components/ui/Badge'
@@ -18,6 +20,7 @@ export default function ProfilePage() {
   const profile = useAsync(getProfile, [])
   const branches = useAsync(getBranches, [])
   const levels = useAsync(getSkillLevels, [])
+  const skills = useAsync(getSkillCatalog, [])
   const [v, setV] = useState(null)
   const [msg, setMsg] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -29,9 +32,10 @@ export default function ProfilePage() {
       setV({
         branch: p.branch || '',
         semester: p.semester || '',
-        interests: (p.interests || []).join(', '),
+        interests: p.interests || [],
         weekly_hours: p.weekly_hours ?? '',
-        career_goal_id: p.career_goal_id || '',
+        career_goal_ids: p.career_goal_ids?.length ? p.career_goal_ids : p.career_goal_id ? [p.career_goal_id] : [],
+        skill_ids: p.skill_ids || [],
       })
     }
   }, [profile.data])
@@ -46,12 +50,10 @@ export default function ProfilePage() {
       await updateProfile({
         branch: v.branch || null,
         semester: v.semester ? Number(v.semester) : null,
-        interests: v.interests
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
+        interests: v.interests,
         weekly_hours: v.weekly_hours === '' ? null : Number(v.weekly_hours),
-        career_goal_id: v.career_goal_id || null,
+        career_goal_ids: v.career_goal_ids,
+        skill_ids: v.skill_ids,
       })
       setMsg({ tone: 'success', text: 'Profile saved.' })
       levels.reload()
@@ -90,7 +92,7 @@ export default function ProfilePage() {
             id="branch"
             label="Branch"
             value={v.branch}
-            onChange={(e) => setV((p) => ({ ...p, branch: e.target.value, career_goal_id: '' }))}
+            onChange={(e) => setV((p) => ({ ...p, branch: e.target.value, career_goal_ids: [] }))}
           >
             <option value="">Select branch</option>
             {branches.data?.map((b) => (
@@ -109,26 +111,6 @@ export default function ProfilePage() {
             ))}
           </Field>
           <Field
-            as="select"
-            id="goal"
-            label="Career goal"
-            value={v.career_goal_id}
-            onChange={set('career_goal_id')}
-            disabled={!v.branch}
-            hint={
-              v.branch && !goals.loading && !goals.data?.length
-                ? 'No career goals have been added for this branch yet.'
-                : undefined
-            }
-          >
-            <option value="">Select goal</option>
-            {goals.data?.map((g) => (
-              <option key={g.goal_id} value={g.goal_id}>
-                {g.name}
-              </option>
-            ))}
-          </Field>
-          <Field
             id="hours"
             type="number"
             min="0"
@@ -138,14 +120,52 @@ export default function ProfilePage() {
             value={v.weekly_hours}
             onChange={set('weekly_hours')}
           />
-          <Field
-            className="sm:col-span-2"
-            id="interests"
-            label="Interests"
-            value={v.interests}
-            onChange={set('interests')}
-            hint="Separate with commas."
-          />
+          <div className="sm:col-span-2">
+            <p className="text-[12.5px] font-semibold text-ink">Career goals (up to 3, the first is your main goal)</p>
+            <div className="mt-2">
+              {!v.branch ? (
+                <p className="text-[13px] text-ink/60">Select a branch first.</p>
+              ) : goals.loading ? (
+                <Spinner />
+              ) : !goals.data?.length ? (
+                <p className="text-[13px] text-ink/60">No career goals have been added for this branch yet.</p>
+              ) : (
+                <ChipPicker
+                  options={goals.data.map((g) => ({ id: g.goal_id, label: g.name }))}
+                  value={v.career_goal_ids}
+                  max={3}
+                  onChange={(career_goal_ids) => setV((p) => ({ ...p, career_goal_ids }))}
+                />
+              )}
+            </div>
+          </div>
+          <div className="sm:col-span-2">
+            <p className="text-[12.5px] font-semibold text-ink">Interests</p>
+            <div className="mt-2">
+              <ChipPicker
+                options={INTEREST_OPTIONS}
+                value={v.interests}
+                allowCustom
+                onChange={(interests) => setV((p) => ({ ...p, interests }))}
+              />
+            </div>
+          </div>
+          <div className="sm:col-span-2">
+            <p className="text-[12.5px] font-semibold text-ink">Skills you already have</p>
+            <div className="mt-2">
+              {skills.loading ? (
+                <Spinner />
+              ) : !skills.data?.length ? (
+                <p className="text-[13px] text-ink/60">No skills have been added yet.</p>
+              ) : (
+                <ChipPicker
+                  options={skills.data.map((s) => ({ id: s.skill_id, label: s.name }))}
+                  value={v.skill_ids}
+                  onChange={(skill_ids) => setV((p) => ({ ...p, skill_ids }))}
+                />
+              )}
+            </div>
+          </div>
           <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-3">
             <p className="text-[12px] text-ink/55">
               Pseudonym id (used for the AI copilot instead of your name):{' '}

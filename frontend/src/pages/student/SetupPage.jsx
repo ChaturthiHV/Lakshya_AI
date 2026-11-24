@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getBranches, getCareerGoals } from '../../api/academics/careerGoals'
+import { getSkillCatalog } from '../../api/academics/skillGap'
 import { updateProfile } from '../../api/student/profile'
+import ChipPicker, { INTEREST_OPTIONS } from '../../components/student/ChipPicker'
 import { useSetupGate } from '../../components/student/SetupGate'
 import Alert from '../../components/ui/Alert'
 import Button from '../../components/ui/Button'
@@ -12,9 +14,10 @@ import Spinner from '../../components/ui/Spinner'
 import useAsync from '../../hooks/useAsync'
 import useAuth from '../../hooks/useAuth'
 
-const STEPS = ['About you', 'Your goal', 'Your time']
+const MAX_GOALS = 3
+const STEPS = ['About you', 'Interests', 'Career goals', 'Skills', 'Your time']
 
-// First screen after login: three short steps, then the home page. Everything here can be changed
+// First screen after login: five short steps, then the home page. Everything here can be changed
 // later from Profile in the menu.
 export default function SetupPage() {
   const { user } = useAuth()
@@ -22,14 +25,17 @@ export default function SetupPage() {
   const navigate = useNavigate()
   const branches = useAsync(getBranches, [])
   const [step, setStep] = useState(0)
-  const [v, setV] = useState({ branch: '', semester: '', career_goal_id: '', weekly_hours: '' })
+  const [v, setV] = useState({ branch: '', semester: '', interests: [], career_goal_ids: [], skill_ids: [], weekly_hours: '' })
   const [err, setErr] = useState(null)
   const [busy, setBusy] = useState(false)
   const goals = useAsync(() => (v.branch ? getCareerGoals(v.branch) : []), [v.branch])
+  const skills = useAsync(getSkillCatalog, [])
 
   const canNext = [
     Boolean(v.branch && v.semester),
-    Boolean(v.career_goal_id),
+    true, // interests are optional
+    v.career_goal_ids.length >= 1,
+    true, // skills are optional
     Number(v.weekly_hours) > 0,
   ][step]
 
@@ -40,7 +46,9 @@ export default function SetupPage() {
       await updateProfile({
         branch: v.branch,
         semester: Number(v.semester),
-        career_goal_id: v.career_goal_id,
+        interests: v.interests,
+        career_goal_ids: v.career_goal_ids, // the first one is your main goal
+        skill_ids: v.skill_ids,
         weekly_hours: Number(v.weekly_hours),
       })
       gate.reload()
@@ -54,7 +62,7 @@ export default function SetupPage() {
 
   if (branches.loading) return <Spinner full label="Loading…" />
   const branchName = branches.data?.find((b) => b.code === v.branch)?.name
-  const goalName = goals.data?.find((g) => g.goal_id === v.career_goal_id)?.name
+  const goalNames = v.career_goal_ids.map((id) => goals.data?.find((g) => g.goal_id === id)?.name).filter(Boolean)
 
   return (
     <div className="min-h-screen bg-mist px-4 py-8">
@@ -64,7 +72,7 @@ export default function SetupPage() {
           Welcome{user?.name ? `, ${user.name.split(' ')[0]}` : ''}. Let&apos;s set you up.
         </h1>
         <p className="mt-1 text-[13.5px] text-ink/70">
-          Three quick questions so your plan fits you. You can change any of this later from Profile in the menu.
+          A few quick questions so your plan fits you. You can change any of this later from Profile in the menu.
         </p>
 
         <ol className="mt-5 flex gap-2" aria-label="Progress">
@@ -88,7 +96,7 @@ export default function SetupPage() {
                 id="branch"
                 label="Branch"
                 value={v.branch}
-                onChange={(e) => setV((p) => ({ ...p, branch: e.target.value, career_goal_id: '' }))}
+                onChange={(e) => setV((p) => ({ ...p, branch: e.target.value, career_goal_ids: [] }))}
               >
                 <option value="">Select branch</option>
                 {branches.data?.map((b) => (
@@ -117,35 +125,60 @@ export default function SetupPage() {
 
           {step === 1 && (
             <div>
-              <p className="mb-3 text-[13px] text-ink/70">What do you want to be doing after college?</p>
+              <p className="mb-3 text-[13px] text-ink/70">What are you interested in? Pick as many as you like, or add your own.</p>
+              <ChipPicker
+                options={INTEREST_OPTIONS}
+                value={v.interests}
+                onChange={(interests) => setV((p) => ({ ...p, interests }))}
+                allowCustom
+              />
+            </div>
+          )}
+
+          {step === 2 && (
+            <div>
+              <p className="mb-3 text-[13px] text-ink/70">
+                What do you want to be doing after college? Choose up to {MAX_GOALS}. The first one you pick is your main goal and
+                drives your weekly plan.
+              </p>
               {goals.loading ? (
                 <Spinner />
               ) : !goals.data?.length ? (
                 <Alert tone="warning">No career goals have been added for this branch yet.</Alert>
               ) : (
-                <ul className="grid max-h-80 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
-                  {goals.data.map((g) => (
-                    <li key={g.goal_id}>
-                      <button
-                        type="button"
-                        aria-pressed={v.career_goal_id === g.goal_id}
-                        onClick={() => setV((p) => ({ ...p, career_goal_id: g.goal_id }))}
-                        className={`w-full rounded-xl border px-3 py-2.5 text-left text-[13px] font-medium transition ${
-                          v.career_goal_id === g.goal_id
-                            ? 'border-lk-btn bg-brand-100 text-lk-btn'
-                            : 'border-brand-100 bg-white text-navy hover:bg-brand-50'
-                        }`}
-                      >
-                        {g.name}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <ChipPicker
+                  options={goals.data.map((g) => ({ id: g.goal_id, label: g.name }))}
+                  value={v.career_goal_ids}
+                  max={MAX_GOALS}
+                  onChange={(career_goal_ids) => setV((p) => ({ ...p, career_goal_ids }))}
+                />
+              )}
+              {v.career_goal_ids.length > 1 && (
+                <p className="mt-2 text-[12px] text-ink/60">
+                  Main goal: <b className="text-navy">{goalNames[0]}</b>
+                </p>
               )}
             </div>
           )}
 
-          {step === 2 && (
+          {step === 3 && (
+            <div>
+              <p className="mb-3 text-[13px] text-ink/70">Which of these skills do you already have? Pick all that apply, or skip.</p>
+              {skills.loading ? (
+                <Spinner />
+              ) : !skills.data?.length ? (
+                <Alert tone="warning">No skills have been added yet. You can skip this step.</Alert>
+              ) : (
+                <ChipPicker
+                  options={skills.data.map((s) => ({ id: s.skill_id, label: s.name }))}
+                  value={v.skill_ids}
+                  onChange={(skill_ids) => setV((p) => ({ ...p, skill_ids }))}
+                />
+              )}
+            </div>
+          )}
+
+          {step === 4 && (
             <div className="space-y-4">
               <Field
                 id="hours"
@@ -161,7 +194,9 @@ export default function SetupPage() {
               <dl className="rounded-xl bg-brand-50/60 p-3 text-[13px] text-ink/80">
                 <div className="flex justify-between gap-3"><dt>Branch</dt><dd className="font-semibold">{branchName}</dd></div>
                 <div className="flex justify-between gap-3"><dt>Semester</dt><dd className="font-semibold">{v.semester}</dd></div>
-                <div className="flex justify-between gap-3"><dt>Goal</dt><dd className="font-semibold">{goalName}</dd></div>
+                <div className="flex justify-between gap-3"><dt>Goals</dt><dd className="text-right font-semibold">{goalNames.join(', ')}</dd></div>
+                <div className="flex justify-between gap-3"><dt>Interests</dt><dd className="text-right font-semibold">{v.interests.length || 'None'}</dd></div>
+                <div className="flex justify-between gap-3"><dt>Skills</dt><dd className="text-right font-semibold">{v.skill_ids.length || 'None'}</dd></div>
               </dl>
             </div>
           )}
