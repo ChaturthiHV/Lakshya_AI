@@ -2,7 +2,7 @@ import uuid
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -38,6 +38,19 @@ def get_timeline(
     return calendar_service.get_24hour_day_schedule(db, user.id, target_date)
 
 
+@router.get("/month")
+def get_month(
+    year: int | None = Query(default=None, ge=2000, le=2100),
+    month: int | None = Query(default=None, ge=1, le=12),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Month calendar: academic events (internals, exams, holidays, deadlines) plus a per-date summary of
+    college periods, busy hours and learning tasks. Defaults to the current month."""
+    today = today_local()
+    return calendar_service.get_month_overview(db, user.id, year or today.year, month or today.month)
+
+
 @router.post("/upload-timetable")
 async def upload_timetable(
     file: UploadFile = File(...),
@@ -58,11 +71,15 @@ async def upload_timetable(
 
     # Return refreshed timeline for today
     timeline = calendar_service.get_24hour_day_schedule(db, user.id, today_local())
+    events = extracted.get("calendar_events") or []
     return {
         "ok": True,
         "saved_periods": saved_count,
         "source": extracted.get("source"),
-        "calendar_events_found": len(extracted.get("calendar_events") or []),
+        # True when the image could not be read by the vision model and a sample VTU template was stored instead
+        "is_sample": extracted.get("source") != "gemini_vision",
+        "calendar_events_found": len(events),
+        "calendar_events": events,
         "timeline": timeline,
     }
 

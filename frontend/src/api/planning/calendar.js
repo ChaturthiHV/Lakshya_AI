@@ -2,6 +2,9 @@ import { api } from '../client'
 
 export const getTimeline = (date) => api.get('/calendar/timeline', date ? { date } : undefined)
 
+// year/month are 1-based calendar values (2026, 11).
+export const getMonth = (year, month) => api.get('/calendar/month', { year, month })
+
 export async function uploadTimetable(file) {
   const form = new FormData()
   form.append('file', file)

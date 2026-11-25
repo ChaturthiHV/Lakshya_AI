@@ -9,7 +9,9 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, or_, select
+from calendar import monthrange
+
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import today_local
@@ -26,6 +28,16 @@ def _upload_branch(user_id: uuid.UUID) -> str:
     upload cannot leak into other students' timelines or into the official exam dates in planning/public.py."""
     return f"u:{user_id.hex[:16]}"  # 18 chars, column is String(20)
 SLEEP_HOURS = set(range(0, 6)) | {23}  # 11 PM to 6 AM designated as rest/sleep
+
+
+def _event_payload(e: CalendarEvent) -> dict[str, Any]:
+    return {
+        "event_id": e.event_id,
+        "title": e.description or e.event_type,
+        "type": e.event_type,
+        "start_date": e.start_date.isoformat(),
+        "end_date": e.end_date.isoformat() if e.end_date else None,
+    }
 
 
 def get_24hour_day_schedule(db: Session, user_id: uuid.UUID, target_date: date | None = None) -> dict[str, Any]:
@@ -175,10 +187,7 @@ def get_24hour_day_schedule(db: Session, user_id: uuid.UUID, target_date: date |
         "sleep_hours": sum(1 for g in grid if g["type"] == "sleep"),
     }
 
-    calendar_notes = [
-        {"event_id": e.event_id, "title": e.description or e.event_type, "type": e.event_type}
-        for e in academic_events
-    ]
+    calendar_notes = [_event_payload(e) for e in academic_events]
 
     return {
         "date": target_date.isoformat(),
@@ -187,6 +196,78 @@ def get_24hour_day_schedule(db: Session, user_id: uuid.UUID, target_date: date |
         "stats": stats,
         "academic_events": calendar_notes,
         "timeline_24h": grid,
+    }
+
+
+def get_month_overview(db: Session, user_id: uuid.UUID, year: int, month: int) -> dict[str, Any]:
+    """Month grid data: for every date, the academic events falling on it plus a summary of the day's
+    college periods, busy hours and planned learning tasks. Date ranges (exam windows) are expanded
+    to each day they cover."""
+    first = date(year, month, 1)
+    last = date(year, month, monthrange(year, month)[1])
+
+    events = list(
+        db.scalars(
+            select(CalendarEvent)
+            .where(
+                CalendarEvent.branch_code.in_(["*", _upload_branch(user_id)]),
+                CalendarEvent.start_date <= last,
+                func.coalesce(CalendarEvent.end_date, CalendarEvent.start_date) >= first,
+            )
+            .order_by(CalendarEvent.start_date)
+        ).all()
+    )
+    recurring = list(
+        db.scalars(
+            select(TimetableSlot).where(TimetableSlot.user_id == user_id, TimetableSlot.specific_date.is_(None))
+        ).all()
+    )
+    specific = list(
+        db.scalars(
+            select(TimetableSlot).where(
+                TimetableSlot.user_id == user_id,
+                TimetableSlot.specific_date >= first,
+                TimetableSlot.specific_date <= last,
+            )
+        ).all()
+    )
+    tasks = list(
+        db.scalars(select(Task).where(Task.user_id == user_id, Task.day >= first, Task.day <= last)).all()
+    )
+
+    days: dict[str, dict[str, Any]] = {}
+    for n in range(monthrange(year, month)[1]):
+        d = first + timedelta(days=n)
+        todays = [s for s in recurring if s.day_of_week == d.weekday()]
+        days[d.isoformat()] = {
+            "events": [
+                _event_payload(e) for e in events if e.start_date <= d <= (e.end_date or e.start_date)
+            ],
+            "class_periods": len(todays),
+            "class_hours": sum(s.end_hour - s.start_hour for s in todays),
+            "busy_hours": sum(s.end_hour - s.start_hour for s in specific if s.specific_date == d),
+            "learning_tasks": sum(1 for t in tasks if t.day == d),
+            "learning_done": sum(1 for t in tasks if t.day == d and t.status == "done"),
+        }
+
+    weekly = [
+        {
+            "day_of_week": s.day_of_week,
+            "start_hour": s.start_hour,
+            "end_hour": s.end_hour,
+            "title": s.title,
+            "subject_code": s.subject_code,
+            "slot_type": s.slot_type,
+            "room": s.room,
+        }
+        for s in sorted(recurring, key=lambda x: (x.day_of_week, x.start_hour))
+    ]
+    return {
+        "year": year,
+        "month": month,
+        "has_timetable": bool(recurring),
+        "days": days,
+        "weekly_timetable": weekly,
     }
 
 
@@ -236,20 +317,23 @@ def move_task_hour(db: Session, user_id: uuid.UUID, task_id: uuid.UUID, target_d
 
 
 def save_extracted_timetable(db: Session, user_id: uuid.UUID, data: dict[str, Any]) -> int:
-    """Stores extracted weekly timetable slots and academic calendar entries."""
-    # Clear previous recurring timetable slots for this student
-    db.execute(
-        delete(TimetableSlot).where(
-            TimetableSlot.user_id == user_id,
-            TimetableSlot.specific_date.is_(None),
-        )
-    )
+    """Stores extracted weekly timetable slots and academic calendar entries.
 
-    # Same for this student's previously uploaded academic events (re-uploading must not duplicate them)
-    db.execute(delete(CalendarEvent).where(CalendarEvent.branch_code == _upload_branch(user_id)))
+    Each half is replaced only when the upload actually contained it, so uploading just an academic
+    calendar keeps the saved timetable (and the other way round). Re-uploading never duplicates rows."""
+    timetable = data.get("timetable") or []
+    events_in = data.get("calendar_events") or []
+
+    if timetable:
+        db.execute(
+            delete(TimetableSlot).where(
+                TimetableSlot.user_id == user_id,
+                TimetableSlot.specific_date.is_(None),
+            )
+        )
 
     created_count = 0
-    for item in data.get("timetable", []):
+    for item in timetable:
         try:
             day = int(item["day_of_week"])
             start = int(item["start_hour"])
@@ -258,39 +342,46 @@ def save_extracted_timetable(db: Session, user_id: uuid.UUID, data: dict[str, An
             continue
         if not (0 <= day <= 6 and 0 <= start <= 23 and start < end <= 24):
             continue  # a bad row from the image reader must not break the whole upload
-        slot = TimetableSlot(
-            user_id=user_id,
-            day_of_week=day,
-            start_hour=start,
-            end_hour=end,
-            title=str(item["title"]),
-            subject_code=item.get("subject_code"),
-            slot_type=item.get("slot_type", "class"),
-            room=item.get("room"),
-            specific_date=None,
+        db.add(
+            TimetableSlot(
+                user_id=user_id,
+                day_of_week=day,
+                start_hour=start,
+                end_hour=end,
+                title=str(item.get("title") or "Class")[:200],
+                subject_code=item.get("subject_code"),
+                slot_type=item.get("slot_type", "class"),
+                room=item.get("room"),
+                specific_date=None,
+            )
         )
-        db.add(slot)
         created_count += 1
 
-    # Insert any extracted academic calendar events
-    for n, evt in enumerate(data.get("calendar_events") or []):
-        try:
-            d = date.fromisoformat(evt["date"])
-            e = CalendarEvent(
-                event_id=f"evt_{user_id.hex[:16]}_{d.isoformat()}_{n}",  # n keeps two events on one day apart
-                branch_code=_upload_branch(user_id),
-                semester=1,
-                event_type=evt.get("event_type", "internal"),
-                start_date=d,
-                end_date=None,
-                description=str(evt.get("title", "Academic Event")),
-                source_url="timetable_upload",
-                source_name="Student Timetable Upload",
-                date_checked=today_local(),
-            )
-            db.merge(e)
-        except Exception:
-            pass
+    if events_in:
+        # Same for this student's previously uploaded academic events
+        db.execute(delete(CalendarEvent).where(CalendarEvent.branch_code == _upload_branch(user_id)))
+        for n, evt in enumerate(events_in):
+            try:
+                d = date.fromisoformat(str(evt["date"])[:10])
+                end_d = date.fromisoformat(str(evt["end_date"])[:10]) if evt.get("end_date") else None
+                if end_d is not None and end_d <= d:
+                    end_d = None
+                db.merge(
+                    CalendarEvent(
+                        event_id=f"evt_{user_id.hex[:16]}_{d.isoformat()}_{n}",  # n keeps two events on one day apart
+                        branch_code=_upload_branch(user_id),
+                        semester=1,
+                        event_type=str(evt.get("event_type") or "event")[:30],
+                        start_date=d,
+                        end_date=end_d,
+                        description=str(evt.get("title") or "Academic Event")[:300],
+                        source_url="timetable_upload",
+                        source_name="Student Timetable Upload",
+                        date_checked=today_local(),
+                    )
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
 
     db.commit()
     return created_count

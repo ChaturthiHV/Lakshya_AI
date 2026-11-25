@@ -1,8 +1,42 @@
-import { useState } from 'react'
-import Badge from '../ui/Badge'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { format } from 'date-fns'
 import Button from '../ui/Button'
 import Modal from '../ui/Modal'
 import Field from '../ui/Field'
+
+const ROW = 60 // px per hour
+const hh = (h) => `${String(h).padStart(2, '0')}:00`
+
+const STYLE = {
+  class: 'border-l-4 border-l-lk-blue border-brand-100 bg-brand-100/70 text-navy',
+  lab: 'border-l-4 border-l-violet-500 border-violet-100 bg-violet-50 text-violet-950',
+  learning: 'border-l-4 border-l-emerald-500 border-emerald-200 bg-emerald-50 text-emerald-950',
+  busy: 'border-l-4 border-l-amber-500 border-amber-200 bg-amber-50 text-amber-950',
+  sleep: 'border-slate-100 bg-[repeating-linear-gradient(135deg,#f8fafc,#f8fafc_8px,#f1f5f9_8px,#f1f5f9_16px)] text-slate-500',
+}
+const TAG = { class: 'Class', lab: 'Lab', learning: 'AI study', busy: 'Busy', sleep: 'Rest' }
+const MERGE = new Set(['class', 'lab', 'sleep', 'busy'])
+
+// The API returns 24 one-hour rows. Join consecutive rows of the same class / lab / rest into one block.
+function toBlocks(timeline) {
+  const blocks = []
+  for (const slot of timeline) {
+    const prev = blocks[blocks.length - 1]
+    if (
+      prev &&
+      MERGE.has(slot.type) &&
+      prev.type === slot.type &&
+      prev.title === slot.title &&
+      (prev.slot_id || '') === (slot.slot_id || '') &&
+      (prev.subject_code || '') === (slot.subject_code || '')
+    ) {
+      prev.end = slot.hour + 1
+    } else {
+      blocks.push({ ...slot, start: slot.hour, end: slot.hour + 1 })
+    }
+  }
+  return blocks
+}
 
 export default function Timeline24Hour({
   timeline = [],
@@ -17,24 +51,39 @@ export default function Timeline24Hour({
   const [busyReason, setBusyReason] = useState('')
   const [moveModalTask, setMoveModalTask] = useState(null)
   const [targetHour, setTargetHour] = useState(17)
+  const [now, setNow] = useState(() => new Date())
+  const scrollRef = useRef(null)
+
+  const blocks = useMemo(() => toBlocks(timeline), [timeline])
+  const isToday = date === format(now, 'yyyy-MM-dd')
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 60_000)
+    return () => clearInterval(t)
+  }, [])
+
+  // Open the grid at the current hour (today) or 6 AM (other days) instead of midnight.
+  useEffect(() => {
+    if (!scrollRef.current) return
+    const target = isToday ? Math.max(0, now.getHours() - 1) : 6
+    scrollRef.current.scrollTop = target * ROW
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [date, timeline.length])
 
   function openBusyModal(slot) {
     setBusyModalSlot(slot)
     setBusyReason('')
   }
-
   function handleConfirmBusy() {
     if (busyModalSlot && onMarkBusy) {
       onMarkBusy(date, busyModalSlot.hour, busyReason)
       setBusyModalSlot(null)
     }
   }
-
   function openMoveModal(slot) {
     setMoveModalTask(slot)
-    setTargetHour(slot.hour || 17)
+    setTargetHour(slot.hour ?? 17)
   }
-
   function handleConfirmMove() {
     if (moveModalTask && onMoveTask) {
       onMoveTask(moveModalTask.task_id, date, Number(targetHour))
@@ -42,208 +91,186 @@ export default function Timeline24Hour({
     }
   }
 
+  const nowTop = (now.getHours() + now.getMinutes() / 60) * ROW
+
   return (
-    <div className="space-y-3">
-      {/* 24-Hour Timeline Header */}
-      <div className="flex items-center justify-between border-b border-brand-100 pb-2 text-[12.5px] font-semibold text-ink/70">
-        <span>Hour (0 to 24)</span>
-        <span>Scheduled Commitment / AI Decision</span>
-        <span>Dynamic Actions</span>
-      </div>
+    <div>
+      <div ref={scrollRef} className="relative max-h-[640px] overflow-y-auto rounded-2xl border border-brand-100 bg-white">
+        <div className="relative" style={{ height: 24 * ROW }}>
+          {/* hour lines + gutter labels (00:00 … 23:00, closing at 24:00) */}
+          {Array.from({ length: 24 }, (_, h) => (
+            <div key={h} className="absolute inset-x-0 border-t border-brand-100/80" style={{ top: h * ROW }}>
+              <span className="absolute left-0 w-14 pr-2 pt-1 text-right font-mono text-[10.5px] text-ink/45">{hh(h)}</span>
+            </div>
+          ))}
 
-      <div className="space-y-1.5">
-        {timeline.map((slot) => {
-          const isSleep = slot.type === 'sleep'
-          const isCollege = slot.type === 'class' || slot.type === 'lab'
-          const isLearning = slot.type === 'learning'
-          const isBusy = slot.type === 'busy'
-          const isFree = slot.type === 'free'
+          {blocks.map((b) => {
+            const top = b.start * ROW + 2
+            const height = (b.end - b.start) * ROW - 4
+            const common = { top, height }
 
-          return (
-            <div
-              key={slot.hour}
-              className={`group flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 transition ${
-                isLearning
-                  ? 'border-emerald-300 bg-emerald-50/70 shadow-xs'
-                  : isCollege
-                  ? 'border-blue-200 bg-blue-50/50'
-                  : isBusy
-                  ? 'border-amber-200 bg-amber-50/60'
-                  : isSleep
-                  ? 'border-slate-100 bg-slate-50/40 opacity-70'
-                  : 'border-dashed border-brand-200 bg-white hover:bg-brand-50/30'
-              }`}
-            >
-              {/* Hour Markdown Label: 0 next 1 next 2 ... */}
-              <div className="flex items-center gap-2 sm:w-48 shrink-0">
-                <span className="inline-flex items-center justify-center rounded-lg bg-navy/80 px-2 py-0.5 text-[11px] font-mono font-bold text-white shadow-2xs">
-                  #{slot.hour}
-                </span>
-                <span className="text-[12.5px] font-semibold text-navy font-mono">{slot.label}</span>
-              </div>
-
-              {/* Slot Details */}
-              <div className="flex-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`text-[13px] font-bold ${
-                      isLearning
-                        ? 'text-emerald-950'
-                        : isCollege
-                        ? 'text-blue-950'
-                        : isBusy
-                        ? 'text-amber-950'
-                        : isSleep
-                        ? 'text-slate-500'
-                        : 'text-ink/80'
-                    }`}
-                  >
-                    {slot.title}
+            if (b.type === 'free') {
+              return (
+                <button
+                  key={`f${b.hour}`}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => openBusyModal(b)}
+                  style={common}
+                  className="group absolute left-16 right-2 flex items-center rounded-xl border border-dashed border-transparent px-3 text-[12px] text-ink/40 transition hover:border-brand-200 hover:bg-brand-50/70 focus:outline-none focus-visible:border-lk-blue [@media(hover:none)]:border-brand-100"
+                >
+                  <span className="opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100">
+                    + Mark {hh(b.hour)} busy
                   </span>
+                </button>
+              )
+            }
 
-                  {isCollege && (
-                    <Badge tone="blue">
-                      {slot.type === 'lab' ? '🔬 College Lab' : '🏫 College Class'}
-                    </Badge>
-                  )}
-                  {isLearning && (
-                    <Badge tone="green">
-                      🎯 AI Learning ({slot.minutes || 60}m)
-                    </Badge>
-                  )}
-                  {isBusy && <Badge tone="amber">🚫 Busy in Other Work</Badge>}
-                  {isFree && <Badge tone="slate">⚡ Free Window</Badge>}
+            const compact = height < 70
+            const learning = b.type === 'learning'
+            const done = learning && b.status === 'done'
+            return (
+              <div
+                key={`${b.type}-${b.start}-${b.task_id || b.slot_id || ''}`}
+                style={common}
+                className={`absolute left-16 right-2 flex items-start justify-between gap-2 overflow-hidden rounded-xl border px-3 py-1.5 shadow-2xs ${STYLE[b.type] || STYLE.class} ${b.type === 'sleep' ? 'opacity-90' : ''}`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <p className={`truncate text-[13px] font-semibold ${done ? 'line-through opacity-60' : ''}`}>{b.title}</p>
+                    <span className="hidden shrink-0 rounded-full bg-white/70 px-2 py-px text-[10px] font-semibold uppercase tracking-wide sm:inline">
+                      {TAG[b.type]}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-[11.5px] opacity-75">
+                    {hh(b.start)}–{hh(b.end)}
+                    {b.subject_code ? ` · ${b.subject_code}` : ''}
+                    {b.room ? ` · ${b.room}` : ''}
+                    {learning && b.subject_name ? ` · ${b.subject_name}` : ''}
+                    {learning ? ` · ${b.minutes || 60} min` : ''}
+                    {done ? ' · done ✓' : ''}
+                  </p>
+                  {!compact && b.type === 'sleep' && <p className="mt-1 text-[11px]">No study is scheduled in these hours.</p>}
                 </div>
 
-                <div className="flex items-center gap-3 text-[11.5px] text-ink/65 mt-0.5">
-                  {slot.subject_code && <span>Code: {slot.subject_code}</span>}
-                  {slot.room && <span>Room: {slot.room}</span>}
-                  {isLearning && slot.subject_name && <span>Subject: {slot.subject_name}</span>}
-                </div>
-              </div>
-
-              {/* Dynamic Action Buttons */}
-              <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
-                {isLearning && (
-                  <>
-                    {onCheckinTask && slot.status !== 'done' && (
+                <div className="flex shrink-0 items-center gap-1">
+                  {learning && (
+                    <>
+                      {onCheckinTask && b.status !== 'done' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onCheckinTask({ task_id: b.task_id }, 'done')}
+                          className="rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60"
+                        >
+                          ✓ Done
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onCheckinTask({ task_id: slot.task_id }, 'done')}
-                        className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11.5px] font-semibold text-white hover:bg-emerald-700 transition"
+                        disabled={busy}
+                        onClick={() => openMoveModal(b)}
+                        className="rounded-full border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-900 transition hover:bg-emerald-100 disabled:opacity-60"
+                        title="Change study timing"
                       >
-                        ✓ Done
+                        Move
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => openBusyModal(b)}
+                        className="rounded-full border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-50 disabled:opacity-60"
+                        title="Busy with something else? Study will be rescheduled"
+                      >
+                        Busy
+                      </button>
+                    </>
+                  )}
+                  {b.type === 'busy' && b.can_clear && onClearSlot && (
                     <button
                       type="button"
-                      onClick={() => openMoveModal(slot)}
-                      className="rounded-lg border border-brand-200 bg-white px-2 py-1 text-[11.5px] font-medium text-navy hover:bg-brand-50 transition"
-                      title="Change study timing"
+                      disabled={busy}
+                      onClick={() => onClearSlot(b.slot_id)}
+                      className="rounded-full border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100 disabled:opacity-60"
                     >
-                      Change Timing
+                      Free this hour
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => openBusyModal(slot)}
-                      className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11.5px] font-medium text-amber-900 hover:bg-amber-100 transition"
-                      title="Busy with other work? Shift learning automatically"
-                    >
-                      Can&apos;t do / Busy
-                    </button>
-                  </>
-                )}
-
-                {isFree && (
-                  <button
-                    type="button"
-                    onClick={() => openBusyModal(slot)}
-                    className="opacity-0 group-hover:opacity-100 rounded-lg border border-slate-200 px-2 py-1 text-[11.5px] font-medium text-ink/70 hover:bg-slate-100 transition"
-                  >
-                    + Mark Busy
-                  </button>
-                )}
-
-                {isBusy && slot.can_clear && onClearSlot && (
-                  <button
-                    type="button"
-                    onClick={() => onClearSlot(slot.slot_id)}
-                    className="rounded-lg border border-amber-200 bg-white px-2 py-1 text-[11.5px] font-medium text-amber-800 hover:bg-amber-50 transition"
-                  >
-                    Free this hour
-                  </button>
-                )}
+                  )}
+                </div>
               </div>
+            )
+          })}
+
+          {isToday && (
+            <div className="pointer-events-none absolute left-12 right-0 z-10 flex items-center" style={{ top: nowTop }}>
+              <span className="h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white" />
+              <span className="h-px flex-1 bg-rose-500" />
             </div>
-          )
-        })}
+          )}
+        </div>
       </div>
 
-      {/* Modal: Mark Slot as Busy in Other Work */}
+      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-[11.5px] text-ink/70">
+        {[
+          ['bg-lk-blue', 'College class'],
+          ['bg-violet-500', 'Lab'],
+          ['bg-emerald-500', 'AI study slot'],
+          ['bg-amber-500', 'Busy'],
+          ['bg-slate-300', 'Sleep / rest'],
+        ].map(([c, l]) => (
+          <span key={l} className="inline-flex items-center gap-1.5">
+            <span className={`h-2 w-2 rounded-full ${c}`} />
+            {l}
+          </span>
+        ))}
+      </div>
+
       <Modal
         open={Boolean(busyModalSlot)}
         onClose={() => setBusyModalSlot(null)}
-        title={`Mark Hour #${busyModalSlot?.hour} (${busyModalSlot?.label}) as Busy`}
+        title={busyModalSlot ? `Mark ${hh(busyModalSlot.hour)}–${hh(busyModalSlot.hour + 1)} as busy` : ''}
       >
         <div className="space-y-4">
-          <p className="text-[13px] text-ink/75 leading-relaxed">
-            Busy with college event, assignment, or personal work at this hour? Our AI will automatically free this slot and reschedule any displaced study task to the next available free learning hour.
+          <p className="text-[13px] leading-relaxed text-ink/75">
+            Busy with a college event, assignment or personal work? This hour is blocked and any study task planned in it moves to the
+            next free hour.
           </p>
-
           <Field
             id="busy-reason"
-            label="What are you busy with? (Optional)"
-            placeholder="e.g. College Fest, Commute, Assignment submission, Doctor appointment"
+            label="What are you busy with? (optional)"
+            placeholder="e.g. College fest, commute, assignment submission"
             value={busyReason}
             onChange={(e) => setBusyReason(e.target.value)}
           />
-
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={() => setBusyModalSlot(null)}>
               Cancel
             </Button>
-            <Button tone="amber" onClick={handleConfirmBusy} disabled={busy}>
-              Mark Busy & Reschedule
+            <Button onClick={handleConfirmBusy} disabled={busy}>
+              Mark busy &amp; reschedule
             </Button>
           </div>
         </div>
       </Modal>
 
-      {/* Modal: Change Learning Timing Dynamically */}
-      <Modal
-        open={Boolean(moveModalTask)}
-        onClose={() => setMoveModalTask(null)}
-        title="Change Learning Timing"
-      >
+      <Modal open={Boolean(moveModalTask)} onClose={() => setMoveModalTask(null)} title="Change study timing">
         <div className="space-y-4">
           <p className="text-[13px] text-ink/75">
-            Select an alternative hour to study <b>{moveModalTask?.title}</b>:
+            Pick another hour for <b>{moveModalTask?.title}</b>:
           </p>
-
-          <Field
-            as="select"
-            id="target-hour"
-            label="Pick New Hour (0 to 23)"
-            value={targetHour}
-            onChange={(e) => setTargetHour(e.target.value)}
-          >
-            {Array.from({ length: 24 }).map((_, h) => {
-              const startStr = String(h).padStart(2, '0') + ':00'
-              const endStr = String(h + 1).padStart(2, '0') + ':00'
-              return (
-                <option key={h} value={h}>
-                  Hour #{h} ({startStr} - {endStr})
-                </option>
-              )
-            })}
+          <Field as="select" id="target-hour" label="New hour" value={targetHour} onChange={(e) => setTargetHour(e.target.value)}>
+            {Array.from({ length: 24 }, (_, h) => (
+              <option key={h} value={h}>
+                {hh(h)} – {hh(h + 1)}
+              </option>
+            ))}
           </Field>
-
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="outline" onClick={() => setMoveModalTask(null)}>
               Cancel
             </Button>
             <Button onClick={handleConfirmMove} disabled={busy}>
-              Move Task Timing
+              Move task
             </Button>
           </div>
         </div>

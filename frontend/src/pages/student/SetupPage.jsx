@@ -88,6 +88,17 @@ export default function SetupPage() {
 
         <Card className="mt-4">
           {err && <Alert tone="error" className="mb-4">{err}</Alert>}
+          {branches.error && (
+            <Alert tone="error" className="mb-4">
+              Could not load branches: {branches.error.message}. Check that the backend is running at the address in
+              frontend/.env (default http://localhost:8000) and that CORS_ORIGINS in backend/.env includes this page&apos;s address.
+            </Alert>
+          )}
+          {!branches.error && branches.data?.length === 0 && (
+            <Alert tone="warning" className="mb-4">
+              The database has no subjects yet. In the backend folder run: python -m scripts.import_csv
+            </Alert>
+          )}
 
           {step === 0 && (
             <div className="grid gap-4 sm:grid-cols-2">
