@@ -1,5 +1,0 @@
--r student.txt
--r academics.txt
--r learning.txt
--r planning.txt
-pytest>=8.2

@@ -1,36 +1,65 @@
+"""FastAPI application entrypoint for Lakshya AI."""
+from __future__ import annotations
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
-from app.core.config import settings
-from app.core.db import Base, engine
-from app.core.model_loader import load_models
-from app.core.router_loader import include_all_routers
+from .api import admin, auth, cron, student_academic, student_career, student_planning
+from .api.deps import limiter
+from .core.config import get_settings
+from .core.database import Base, SessionLocal, engine
+from .models import User
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
-    load_models()
-    if settings.auto_create_tables:  # local dev only; production runs `alembic upgrade heads`
-        Base.metadata.create_all(engine)
+async def lifespan(_app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    try:
+        if not db.query(User).first():
+            from seed import seed_all
+            seed_all(db)
+    except Exception:
+        pass
+    finally:
+        db.close()
     yield
 
 
-app = FastAPI(title="Lakshya AI API", version="1.0.0", lifespan=lifespan)
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title="Lakshya AI API",
+        version="1.0.0",
+        description="Academic and Career Balance Planner for College Students",
+        lifespan=lifespan,
+    )
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origin_list,
-    allow_credentials=False,  # the token travels in the Authorization header, not a cookie
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
-include_all_routers(app)
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok", "app": settings.app_name, "environment": settings.environment}
+
+    app.include_router(auth.router)
+    app.include_router(student_academic.router)
+    app.include_router(student_career.router)
+    app.include_router(student_planning.router)
+    app.include_router(admin.router)
+    app.include_router(cron.router)
+    return app
 
 
-@app.get("/health", tags=["meta"])
-def health():
-    """Used to warm the free Render instance before the daily job and demos."""
-    return {"status": "ok"}
+app = create_app()

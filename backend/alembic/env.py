@@ -1,33 +1,36 @@
+"""Alembic environment configuration."""
+from __future__ import annotations
+
 from logging.config import fileConfig
-
 from alembic import context
+from sqlalchemy import engine_from_config, pool
 
-from app.core.config import settings
-from app.core.db import Base, make_engine
-from app.core.model_loader import load_models
+from app.core.config import get_settings
+from app.core.database import Base
+import app.models  # noqa: F401
 
 config = context.config
-if config.config_file_name:
+if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-load_models()
 target_metadata = Base.metadata
 
-# Use Neon's direct (non-pooled) URL for DDL when MIGRATION_DATABASE_URL is set.
-url = settings.migration_database_url or settings.database_url
-if url.startswith(("postgres://", "postgresql://")):
-    url = "postgresql+psycopg://" + url.split("://", 1)[1]
+
+def get_url() -> str:
+    return get_settings().effective_database_url
 
 
 def run_migrations_offline() -> None:
-    context.configure(url=url, target_metadata=target_metadata, literal_binds=True)
+    context.configure(url=get_url(), target_metadata=target_metadata, literal_binds=True)
     with context.begin_transaction():
         context.run_migrations()
 
 
 def run_migrations_online() -> None:
-    engine = make_engine(url)
-    with engine.connect() as connection:
+    section = config.get_section(config.config_ini_section) or {}
+    section["sqlalchemy.url"] = get_url()
+    connectable = engine_from_config(section, prefix="sqlalchemy.", poolclass=pool.NullPool)
+    with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
             context.run_migrations()

@@ -1,26 +1,32 @@
-# Lakshya AI
+# Lakshya AI — Academic and Career Balance Planner
 
-Adaptive study planning for VTU engineering students: exam-aware weekly plans, automatic rescheduling, skill-gap analysis and career roadmaps.
+One app with two dashboards:
+- **Student Dashboard**: Auto-loaded subjects (VTU / Autonomous), embedded Google Drive notes & YouTube videos, AI concept explainer / quiz / regional translation (with opt-out & pseudonym ID privacy), question bank with repeat counts, claimed vs verified skills, NetworkX prerequisite graph, on-campus drives & Campus Fit, off-campus openings, paste-a-JD analyzer, top 10 free courses, project recommender, dynamic calendar (PDF/Image/ICS/CSV upload with review screen), 7-layer IST daily timetable, life-event rescheduling with preview & undo, time budget feasibility, and Copilot.
+- **Admin Dashboard**: Role-gated (`college_admin`, `super_admin`), Add/Edit/Hide/Soft-Delete (30 days)/Restore, dependents warning, cascading hide, edit history & undo, Drive notes + Extract Text for AI, question paper extraction & side-by-side review screen, cycle-checked prerequisites, anonymous placement analytics, reports inbox, bulk CSV dry-run, link checker, college calendar & section timetables.
 
-- `frontend/` React + Vite (see `FRONTEND_NOTES.md`)
-- `backend/` FastAPI + PostgreSQL (see `backend/README.md`)
-- `data/` curated CSV files, each row with a source and a check date (see `data/CSV_SCHEMA.md`). **Shipped empty on purpose.**
-- `evaluation/` simulation and pilot templates
-- `docs/` contracts, report notes, limits, architecture diagram
-- `.github/` CI, daily job, CODEOWNERS, PR template
+## Local Development
 
-## Quick start
+### 1. Backend (FastAPI + SQLAlchemy + Alembic)
 ```bash
-cd backend && python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt && cp ../.env.example .env   # set JWT_SECRET
-uvicorn app.main:app --reload
-# second terminal
-cd frontend && npm ci && npm run dev
+cd backend
+pip install -r requirements.txt
+python seed.py
+uvicorn app.main:app --reload --port 8000
 ```
-Run `pytest` in `backend/` and `python -m evaluation.simulate_students` from the repo root.
+API runs at `http://127.0.0.1:8000` (Swagger docs at `/docs`).
 
-## Before the demo
-1. Fill the CSV files in `data/` from real, checked sources and run `python -m scripts.import_csv`.
-2. Record free-plan limits and dates in `docs/limits_checked.md`; set the GitHub secrets `BACKEND_URL` and `JOB_SECRET`.
-3. Put real GitHub usernames in `.github/CODEOWNERS`.
-4. Run the simulation, report all metrics (including where Lakshya does worse), and run the pilot.
+### 2. Frontend (React 18 + Vite + Tailwind CSS)
+```bash
+cd frontend
+npm install
+npm run dev
+```
+Open `http://localhost:5173`. Click **Sign in / Demo** in the top bar for one-click access to:
+- **Student**: `ananya@lakshya.edu` / `Student@123`
+- **College Admin**: `admin@lakshya.edu` / `Admin@123`
+- **Super Admin**: `superadmin@lakshya.edu` / `Admin@123`
+
+### 3. Tests
+```bash
+pytest backend/tests -v
+```

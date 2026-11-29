@@ -1,3 +1,0 @@
--r base.txt
-python-multipart>=0.0.9
-rapidfuzz>=3.9

@@ -1,0 +1,1105 @@
+"""Student Planning, Calendar, 7-Layer Daily Timetable, Rescheduling, Dashboard & Copilot (B1-B12, X1-X7, CL1-CL13, DP1-DP27)."""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from ..core.config import EVENT_TYPES, get_settings
+from ..core.database import get_db
+from ..core.security import get_current_user
+from ..models import (
+    CalendarEvent,
+    DailyRoutineProfile,
+    Drive,
+    InAppNotice,
+    LearningTarget,
+    LifeEvent,
+    Module,
+    PerDayOverride,
+    RescheduleLog,
+    StudentDriveRegistration,
+    StudentProfile,
+    StudentSubjectState,
+    StudyPreference,
+    Subject,
+    TaskItem,
+    TimetableException,
+    TimetableSlot,
+    User,
+)
+from ..services.ai_service import (
+    AI_LABEL,
+    copilot_answer,
+    extract_calendar_events_with_ai,
+    quick_add_sentence_parse,
+)
+from ..services.parsers import (
+    build_ics_export,
+    extract_text_from_pdf_bytes,
+    parse_calendar_csv_bytes,
+    parse_ics_bytes,
+    parse_timetable_csv_bytes,
+    validate_calendar_row,
+)
+from ..services.scheduler import (
+    IST,
+    PlannerConfig,
+    build_day_layers,
+    compute_balance_and_clash,
+    compute_estimate_correction,
+    compute_subject_priority,
+    compute_time_budget_feasibility,
+    days_until,
+    fill_free_slots_with_tasks,
+    min_to_hhmm,
+    preview_reschedule,
+    today_ist,
+)
+
+router = APIRouter(prefix="/api/student/planning", tags=["student-planning"])
+
+
+def _cfg() -> PlannerConfig:
+    s = get_settings()
+    return PlannerConfig(
+        w_urgency=s.w_urgency,
+        w_difficulty=s.w_difficulty,
+        w_weakness=s.w_weakness,
+        w_pending=s.w_pending,
+        career_urgency_weight=s.career_urgency_weight,
+        normal_academic_pct=s.normal_academic_pct,
+        normal_career_pct=s.normal_career_pct,
+        exam_academic_pct=s.exam_academic_pct,
+        exam_career_pct=s.exam_career_pct,
+        drive_academic_pct=s.drive_academic_pct,
+        drive_career_pct=s.drive_career_pct,
+        exam_shift_days=s.exam_shift_days,
+        drive_shift_days=s.drive_shift_days,
+        default_buffer_minutes=s.default_buffer_minutes,
+        min_study_block_minutes=s.min_study_block_minutes,
+    )
+
+
+def _get_profile(db: Session, user: User) -> StudentProfile:
+    prof = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+    if not prof:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    return prof
+
+
+def _routine_dict(db: Session, user_id: int, kind: str = "college_day") -> dict[str, Any]:
+    r = db.query(DailyRoutineProfile).filter(
+        DailyRoutineProfile.user_id == user_id, DailyRoutineProfile.profile_kind == kind
+    ).first()
+    if not r:
+        r = db.query(DailyRoutineProfile).filter(DailyRoutineProfile.user_id == user_id).first()
+    if not r:
+        return {
+            "profile_kind": kind,
+            "wake_time": "06:30",
+            "sleep_time": "22:30",
+            "bath_get_ready_start": "06:40",
+            "bath_get_ready_mins": 35,
+            "breakfast_time": "07:15",
+            "breakfast_mins": 20,
+            "leave_home_time": "08:00",
+            "travel_to_mins": 45,
+            "lunch_time": "13:00",
+            "lunch_mins": 45,
+            "travel_from_mins": 45,
+            "dinner_time": "19:30",
+            "dinner_mins": 45,
+        }
+    return {
+        "profile_kind": r.profile_kind,
+        "wake_time": r.wake_time,
+        "sleep_time": r.sleep_time,
+        "bath_get_ready_start": r.bath_get_ready_start,
+        "bath_get_ready_mins": r.bath_get_ready_mins,
+        "breakfast_time": r.breakfast_time,
+        "breakfast_mins": r.breakfast_mins,
+        "leave_home_time": r.leave_home_time,
+        "travel_to_mins": r.travel_to_mins,
+        "lunch_time": r.lunch_time,
+        "lunch_mins": r.lunch_mins,
+        "travel_from_mins": r.travel_from_mins,
+        "dinner_time": r.dinner_time,
+        "dinner_mins": r.dinner_mins,
+    }
+
+
+def _study_pref(db: Session, user_id: int) -> StudyPreference:
+    sp = db.query(StudyPreference).filter(StudyPreference.user_id == user_id).first()
+    if not sp:
+        sp = StudyPreference(user_id=user_id)
+        db.add(sp)
+        db.commit()
+        db.refresh(sp)
+    return sp
+
+
+def _all_calendar_events(db: Session, user_id: int, prof: StudentProfile) -> list[dict[str, Any]]:
+    rows = db.query(CalendarEvent).filter(CalendarEvent.is_deleted == False, CalendarEvent.status == "Published").all()
+    out = []
+    for ev in rows:
+        if ev.scope == "student" and ev.user_id == user_id:
+            pass
+        elif ev.scope == "college" and (prof.college_id is None or ev.college_id == prof.college_id):
+            pass
+        else:
+            continue
+        out.append({
+            "id": ev.id,
+            "scope": ev.scope,
+            "title": ev.title,
+            "event_type": ev.event_type,
+            "start_date": ev.start_date,
+            "end_date": ev.end_date,
+            "subject_code": ev.subject_code,
+            "confidence": ev.confidence,
+        })
+    return out
+
+
+def _all_class_slots(db: Session, user_id: int, prof: StudentProfile) -> list[dict[str, Any]]:
+    stu_slots = db.query(TimetableSlot).filter(
+        TimetableSlot.scope == "student", TimetableSlot.user_id == user_id, TimetableSlot.is_deleted == False
+    ).all()
+    if stu_slots:
+        rows = stu_slots
+    else:
+        rows = db.query(TimetableSlot).filter(
+            TimetableSlot.scope == "section",
+            TimetableSlot.is_deleted == False,
+            TimetableSlot.status == "Published",
+            (TimetableSlot.college_id == prof.college_id) if prof.college_id else True,
+        ).all()
+    return [
+        {
+            "id": s.id,
+            "day_of_week": s.day_of_week,
+            "start_time": s.start_time,
+            "end_time": s.end_time,
+            "label": s.label,
+            "lab_batch": s.lab_batch,
+        }
+        for s in rows
+    ]
+
+
+def _dashboard_context(db: Session, user: User) -> dict[str, Any]:
+    prof = _get_profile(db, user)
+    today = today_ist()
+    cfg = _cfg()
+
+    subjects = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published").all()
+    states = {st.subject_id: st for st in db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()}
+
+    exam_dates: list[str] = []
+    subject_cards = []
+    for sub in subjects:
+        st = states.get(sub.id)
+        ex = (st.exam_date if st and st.exam_date else sub.exam_date)
+        if ex:
+            exam_dates.append(ex)
+        mods = db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False).all()
+        done_ids = set(st.completed_module_ids if st else [])
+        pr = compute_subject_priority(
+            difficulty=st.difficulty if st else "Medium",
+            internal_marks=st.internal_marks if st else None,
+            exam_date=ex,
+            total_modules=len(mods),
+            completed_modules=len([m for m in mods if m.id in done_ids]),
+            weak_topics_count=len(st.weak_topics if st else []),
+            quiz_accuracy=st.quiz_accuracy if st else None,
+            ref_date=today,
+            cfg=cfg,
+        )
+        subject_cards.append({"id": sub.id, "name": sub.name, "code": sub.code, "exam_date": ex, "priority": pr})
+
+    drives = db.query(Drive).filter(Drive.is_deleted == False, Drive.status == "Published").all()
+    regs = {r.drive_id for r in db.query(StudentDriveRegistration).filter(StudentDriveRegistration.user_id == user.id).all()}
+    drive_dates = [d.drive_date for d in drives if d.drive_date and (not regs or d.id in regs)]
+
+    balance = compute_balance_and_clash(exam_dates, drive_dates, ref_date=today, cfg=cfg)
+
+    upcoming_exams = [
+        {**s, "days_left": days_until(s["exam_date"], today)}
+        for s in subject_cards
+        if s["exam_date"] and (days_until(s["exam_date"], today) or -1) >= 0
+    ]
+    upcoming_exams.sort(key=lambda x: x["days_left"])
+
+    upcoming_drives = [
+        {"id": d.id, "company": d.company_name, "role": d.role, "drive_date": d.drive_date, "days_left": days_until(d.drive_date, today)}
+        for d in drives
+        if d.drive_date and (days_until(d.drive_date, today) or -1) >= 0
+    ]
+    upcoming_drives.sort(key=lambda x: x["days_left"])
+
+    all_tasks = db.query(TaskItem).filter(TaskItem.user_id == user.id).order_by(TaskItem.scheduled_date, TaskItem.start_time).all()
+    today_iso = today.isoformat()
+    today_tasks = [t for t in all_tasks if t.scheduled_date == today_iso]
+    if not today_tasks:
+        today_tasks = all_tasks[:6]
+
+    done_count = sum(1 for t in all_tasks if t.status == "done")
+    missed_count = sum(1 for t in all_tasks if t.status == "missed")
+    total_count = len(all_tasks)
+    completion_pct = round(done_count / total_count * 100) if total_count else 100
+    risk_status = "On track" if completion_pct >= 65 and missed_count <= 2 else ("At risk" if completion_pct >= 40 else "Behind")
+
+    # Week strip (M..S)
+    week_start = today - timedelta(days=today.weekday())
+    week_days = []
+    for i in range(7):
+        d_str = (week_start + timedelta(days=i)).isoformat()
+        day_done = any(t.scheduled_date == d_str and t.status == "done" for t in all_tasks)
+        week_days.append({"label": ["M", "T", "W", "T", "F", "S", "S"][i], "date": d_str, "active": day_done, "is_today": d_str == today_iso})
+
+    notices = db.query(InAppNotice).filter(
+        (InAppNotice.user_id == user.id) | (InAppNotice.college_id == prof.college_id)
+    ).order_by(InAppNotice.created_at.desc()).limit(10).all()
+
+    subject_cards.sort(key=lambda x: -x["priority"])
+
+    return {
+        "balance": balance,
+        "risk_status": risk_status,
+        "completion_pct": completion_pct,
+        "next_exam": upcoming_exams[0] if upcoming_exams else None,
+        "next_drive": upcoming_drives[0] if upcoming_drives else None,
+        "top_subject": subject_cards[0] if subject_cards else None,
+        "today_tasks": [
+            {
+                "id": t.id,
+                "title": t.title,
+                "kind": t.kind,
+                "scheduled_date": t.scheduled_date,
+                "start_time": t.start_time,
+                "end_time": t.end_time,
+                "duration_minutes": t.duration_minutes,
+                "status": t.status,
+                "pinned": t.pinned,
+                "priority_score": t.priority_score,
+                "hard_deadline": t.hard_deadline,
+            }
+            for t in today_tasks
+        ],
+        "week_streak": week_days,
+        "notices": [{"id": n.id, "title": n.title, "message": n.message, "kind": n.kind, "is_read": n.is_read} for n in notices],
+    }
+
+
+@router.get("/dashboard")
+def get_home_dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _dashboard_context(db, user)
+
+
+# --- Calendar & Upload Pipeline (CL1-CL13) ---
+
+class CalendarEventReq(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    event_type: str = "other"
+    start_date: str
+    end_date: Optional[str] = None
+    subject_code: Optional[str] = None
+
+
+class ConfirmCalendarReq(BaseModel):
+    events: list[CalendarEventReq]
+
+
+@router.get("/calendar")
+def get_calendar(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    prof = _get_profile(db, user)
+    events = _all_calendar_events(db, user.id, prof)
+    subjects = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published").all()
+    drives = db.query(Drive).filter(Drive.is_deleted == False, Drive.status == "Published").all()
+    tasks = db.query(TaskItem).filter(TaskItem.user_id == user.id).all()
+
+    return {
+        "events": events,
+        "exams": [{"id": s.id, "title": f"{s.name} exam", "event_type": "theory exam", "start_date": s.exam_date, "end_date": s.exam_date} for s in subjects if s.exam_date],
+        "drives": [{"id": d.id, "title": f"{d.company_name} drive ({d.role})", "event_type": "drive", "start_date": d.drive_date, "end_date": d.drive_date} for d in drives if d.drive_date],
+        "tasks": [{"id": t.id, "title": t.title, "kind": t.kind, "scheduled_date": t.scheduled_date, "status": t.status} for t in tasks],
+        "event_types": EVENT_TYPES,
+    }
+
+
+@router.post("/calendar/events")
+def add_student_calendar_event(req: CalendarEventReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    validated = validate_calendar_row(req.model_dump())
+    if not validated["valid"]:
+        raise HTTPException(status_code=400, detail="; ".join(validated["errors"]))
+    ev = CalendarEvent(
+        scope="student",
+        user_id=user.id,
+        title=validated["title"],
+        event_type=validated["event_type"],
+        start_date=validated["start_date"],
+        end_date=validated["end_date"],
+        subject_code=validated["subject_code"],
+        status="Published",
+    )
+    db.add(ev)
+    # CL6: Link exam event to subject automatically if subject_code matches
+    if validated["subject_code"] and "exam" in validated["event_type"]:
+        sub = db.query(Subject).filter(Subject.code == validated["subject_code"], Subject.is_deleted == False).first()
+        if sub:
+            st = db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id, StudentSubjectState.subject_id == sub.id).first()
+            if not st:
+                st = StudentSubjectState(user_id=user.id, subject_id=sub.id)
+                db.add(st)
+            st.exam_date = validated["start_date"]
+    db.commit()
+    db.refresh(ev)
+    return {"id": ev.id, **validated}
+
+
+@router.delete("/calendar/events/{event_id}")
+def delete_student_calendar_event(event_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    ev = db.query(CalendarEvent).filter(CalendarEvent.id == event_id, CalendarEvent.user_id == user.id, CalendarEvent.scope == "student").first()
+    if not ev:
+        raise HTTPException(status_code=404, detail="Student event not found")
+    db.delete(ev)
+    db.commit()
+    return {"deleted": True}
+
+
+@router.post("/calendar/upload-preview")
+async def upload_calendar_preview(file: UploadFile = File(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """CL3-CL4: Parse PDF, image, ICS, or CSV in memory, validate in code, discard file, return review rows."""
+    prof = _get_profile(db, user)
+    data = await file.read()
+    fname = (file.filename or "").lower()
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File exceeds 8 MB limit")
+
+    rows: list[dict[str, Any]] = []
+    if fname.endswith(".ics"):
+        rows = parse_ics_bytes(data)
+    elif fname.endswith(".csv"):
+        rows = parse_calendar_csv_bytes(data)
+    elif fname.endswith(".pdf"):
+        raw_text = extract_text_from_pdf_bytes(data)
+        extracted = await extract_calendar_events_with_ai(prof.ai_enabled, raw_text=raw_text)
+        rows = [validate_calendar_row(r) for r in extracted]
+    elif fname.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        mime = "image/png" if fname.endswith(".png") else "image/jpeg"
+        extracted = await extract_calendar_events_with_ai(prof.ai_enabled, image_bytes=data, image_mime=mime)
+        rows = [validate_calendar_row(r) for r in extracted]
+    else:
+        raise HTTPException(status_code=400, detail="Supported formats: PDF, PNG/JPG, ICS, CSV")
+
+    return {
+        "rows": rows,
+        "privacy_note": "Uploaded file processed in memory and discarded. Review dates carefully before saving.",
+    }
+
+
+@router.post("/calendar/confirm")
+def confirm_calendar_rows(req: ConfirmCalendarReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    saved = 0
+    for r in req.events:
+        v = validate_calendar_row(r.model_dump())
+        if not v["valid"]:
+            continue
+        db.add(
+            CalendarEvent(
+                scope="student",
+                user_id=user.id,
+                title=v["title"],
+                event_type=v["event_type"],
+                start_date=v["start_date"],
+                end_date=v["end_date"],
+                subject_code=v["subject_code"],
+                confidence=v["confidence"],
+                status="Published",
+            )
+        )
+        saved += 1
+    db.commit()
+    return {"saved": saved, "why_changed": f"Saved {saved} calendar event(s) and updated planner blockers."}
+
+
+@router.get("/calendar/export.ics")
+def export_ics(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """CL12: Export calendar & study tasks as an .ics file."""
+    prof = _get_profile(db, user)
+    events = _all_calendar_events(db, user.id, prof)
+    tasks = [{"title": t.title, "kind": t.kind, "scheduled_date": t.scheduled_date} for t in db.query(TaskItem).filter(TaskItem.user_id == user.id).all()]
+    ics_bytes = build_ics_export(events, tasks)
+    return Response(content=ics_bytes, media_type="text/calendar", headers={"Content-Disposition": "attachment; filename=lakshya_plan.ics"})
+
+
+# --- Daily Routine, Timetable, Study Prefs, Feasibility, Timeline & Reschedule (DP1-DP27) ---
+
+class RoutineUpdateReq(BaseModel):
+    profile_kind: str = "college_day"
+    wake_time: str = "06:30"
+    sleep_time: str = "22:30"
+    bath_get_ready_start: str = "06:40"
+    bath_get_ready_mins: int = 35
+    breakfast_time: str = "07:15"
+    breakfast_mins: int = 20
+    leave_home_time: str = "08:00"
+    travel_to_mins: int = 45
+    lunch_time: str = "13:00"
+    lunch_mins: int = 45
+    travel_from_mins: int = 45
+    dinner_time: str = "19:30"
+    dinner_mins: int = 45
+
+
+class PerDayOverrideReq(BaseModel):
+    date_str: str
+    overrides: dict[str, Any]
+
+
+class StudyPrefReq(BaseModel):
+    best_study_time: str = "evening"
+    max_study_hours_per_day: float = Field(default=4.5, ge=1, le=14)
+    session_minutes: int = Field(default=60, ge=25, le=180)
+    break_minutes: int = Field(default=15, ge=5, le=60)
+    buffer_minutes: int = Field(default=30, ge=15, le=120)
+    commute_revision: bool = True
+    holidays_extra_study: bool = True
+    minimum_plan_mode: bool = False
+
+
+class TimetableSlotReq(BaseModel):
+    day_of_week: int = Field(ge=0, le=6)
+    start_time: str
+    end_time: str
+    label: str
+    lab_batch: Optional[str] = None
+
+
+class TimetableExceptionReq(BaseModel):
+    date_str: str
+    action: str  # cancelled | extra | swapped
+    start_time: str
+    end_time: str
+    label: str
+
+
+class LearningTargetReq(BaseModel):
+    target_type: str = "skill"
+    ref_id: Optional[int] = None
+    title: str
+    mode: str = "finish_in_days"
+    value: float = 14.0
+    total_hours_needed: float = 18.0
+    hard_deadline: Optional[str] = None
+
+
+class CreateTaskReq(BaseModel):
+    title: str
+    kind: str = "academic"
+    scheduled_date: Optional[str] = None
+    duration_minutes: int = 60
+    hard_deadline: Optional[str] = None
+
+
+class CheckinReq(BaseModel):
+    status: str  # done | partial | missed | skipped
+    actual_minutes: Optional[int] = None
+
+
+class ExtendTaskReq(BaseModel):
+    extra_minutes: int = 30
+
+
+class MoveTaskReq(BaseModel):
+    to_date: str
+    to_start_time: Optional[str] = None
+
+
+class LifeEventReq(BaseModel):
+    title: str
+    kind: str = "function"
+    start_date: str
+    end_date: Optional[str] = None
+    start_time: str = "10:00"
+    end_time: str = "18:00"
+
+
+class CopilotReq(BaseModel):
+    question: str = Field(min_length=2, max_length=400)
+
+
+class QuickAddReq(BaseModel):
+    sentence: str = Field(min_length=3, max_length=250)
+
+
+@router.get("/routine")
+def get_routine_and_prefs(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    prof = _get_profile(db, user)
+    profiles = {k: _routine_dict(db, user.id, k) for k in ("college_day", "holiday", "weekend")}
+    sp = _study_pref(db, user.id)
+    slots = _all_class_slots(db, user.id, prof)
+    return {
+        "profiles": profiles,
+        "study_preferences": {
+            "best_study_time": sp.best_study_time,
+            "max_study_hours_per_day": sp.max_study_hours_per_day,
+            "session_minutes": sp.session_minutes,
+            "break_minutes": sp.break_minutes,
+            "buffer_minutes": sp.buffer_minutes,
+            "commute_revision": sp.commute_revision,
+            "holidays_extra_study": sp.holidays_extra_study,
+            "minimum_plan_mode": sp.minimum_plan_mode,
+        },
+        "timetable_slots": slots,
+    }
+
+
+@router.put("/routine")
+def save_routine_profile(req: RoutineUpdateReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    r = db.query(DailyRoutineProfile).filter(
+        DailyRoutineProfile.user_id == user.id, DailyRoutineProfile.profile_kind == req.profile_kind
+    ).first()
+    if not r:
+        r = DailyRoutineProfile(user_id=user.id, profile_kind=req.profile_kind)
+        db.add(r)
+    for k, v in req.model_dump().items():
+        setattr(r, k, v)
+    db.commit()
+    return {"saved": True}
+
+
+@router.put("/day-override")
+def save_per_day_override(req: PerDayOverrideReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == req.date_str).first()
+    if not row:
+        row = PerDayOverride(user_id=user.id, date_str=req.date_str, overrides=req.overrides)
+        db.add(row)
+    else:
+        row.overrides = req.overrides
+    db.commit()
+    return {"saved": True}
+
+
+@router.put("/study-preferences")
+def save_study_preferences(req: StudyPrefReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    sp = _study_pref(db, user.id)
+    for k, v in req.model_dump().items():
+        setattr(sp, k, v)
+    db.commit()
+    return {"saved": True}
+
+
+@router.post("/timetable/slots")
+def add_timetable_slot(req: TimetableSlotReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    slot = TimetableSlot(
+        scope="student",
+        user_id=user.id,
+        day_of_week=req.day_of_week,
+        start_time=req.start_time,
+        end_time=req.end_time,
+        label=req.label,
+        lab_batch=req.lab_batch,
+        status="Published",
+    )
+    db.add(slot)
+    db.commit()
+    db.refresh(slot)
+    return {"id": slot.id}
+
+
+@router.post("/timetable/upload-csv")
+async def upload_timetable_csv(file: UploadFile = File(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    data = await file.read()
+    slots = parse_timetable_csv_bytes(data)
+    for s in slots:
+        db.add(
+            TimetableSlot(
+                scope="student",
+                user_id=user.id,
+                day_of_week=s["day_of_week"],
+                start_time=s["start_time"],
+                end_time=s["end_time"],
+                label=s["label"],
+                lab_batch=s["lab_batch"],
+                status="Published",
+            )
+        )
+    db.commit()
+    return {"imported": len(slots), "slots": slots}
+
+
+@router.post("/timetable/exceptions")
+def add_timetable_exception(req: TimetableExceptionReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    ex = TimetableException(user_id=user.id, **req.model_dump())
+    db.add(ex)
+    db.commit()
+    return {"saved": True}
+
+
+@router.get("/day/{date_str}")
+def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """DP11, DP13, DP26: Build 7-layer day timeline in IST with NOW marker and health guard."""
+    prof = _get_profile(db, user)
+    target = date.fromisoformat(date_str)
+    sp = _study_pref(db, user.id)
+    events = _all_calendar_events(db, user.id, prof)
+    classes = _all_class_slots(db, user.id, prof)
+    exceptions = [
+        {"date_str": x.date_str, "action": x.action, "start_time": x.start_time, "end_time": x.end_time, "label": x.label}
+        for x in db.query(TimetableException).filter(TimetableException.user_id == user.id, TimetableException.date_str == date_str).all()
+    ]
+    life_events = [
+        {
+            "id": l.id,
+            "title": l.title,
+            "kind": l.kind,
+            "start_date": l.start_date,
+            "end_date": l.end_date,
+            "start_time": l.start_time,
+            "end_time": l.end_time,
+        }
+        for l in db.query(LifeEvent).filter(LifeEvent.user_id == user.id).all()
+    ]
+    override_row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == date_str).first()
+
+    kind = "weekend" if target.weekday() >= 5 else "college_day"
+    routine = _routine_dict(db, user.id, kind)
+
+    day_info = build_day_layers(
+        target_date=target,
+        routine=routine,
+        classes=classes,
+        calendar_events=events,
+        life_events=life_events,
+        timetable_exceptions=exceptions,
+        per_day_override=override_row.overrides if override_row else None,
+        commute_revision=sp.commute_revision,
+    )
+
+    day_tasks = [
+        {
+            "id": t.id,
+            "title": t.title,
+            "kind": t.kind,
+            "scheduled_date": t.scheduled_date,
+            "start_time": t.start_time,
+            "end_time": t.end_time,
+            "duration_minutes": t.duration_minutes,
+            "status": t.status,
+            "pinned": t.pinned,
+            "priority_score": t.priority_score,
+            "hard_deadline": t.hard_deadline,
+        }
+        for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date == date_str).all()
+    ]
+
+    filled = fill_free_slots_with_tasks(
+        day_info,
+        day_tasks,
+        max_study_hours=sp.max_study_hours_per_day,
+        buffer_minutes=sp.buffer_minutes,
+        session_minutes=sp.session_minutes,
+        break_minutes=sp.break_minutes,
+        minimum_plan_mode=sp.minimum_plan_mode,
+    )
+
+    now_ist = datetime.now(IST)
+    now_minutes = now_ist.hour * 60 + now_ist.minute if now_ist.date().isoformat() == date_str else None
+
+    return {
+        "date": date_str,
+        "now_minutes": now_minutes,
+        "now_hhmm": now_ist.strftime("%H:%M") if now_minutes is not None else None,
+        "total_free_minutes": day_info["total_free_minutes"],
+        "used_study_minutes": filled["used_study_minutes"],
+        "reserved_buffer_minutes": filled["reserved_buffer_minutes"],
+        "overload_warning": filled["overload_warning"],
+        "blocks": [
+            {
+                "start_min": b.start_min,
+                "end_min": b.end_min,
+                "start_hhmm": min_to_hhmm(b.start_min),
+                "end_hhmm": min_to_hhmm(b.end_min),
+                "duration_min": b.end_min - b.start_min,
+                "title": b.title,
+                "layer": b.layer,
+                "task_id": b.meta.get("task", {}).get("id") if b.meta else None,
+                "task_status": b.meta.get("task", {}).get("status") if b.meta else None,
+                "pinned": b.meta.get("task", {}).get("pinned") if b.meta else False,
+            }
+            for b in filled["blocks"]
+        ],
+        "unplaced_tasks": filled["unplaced_tasks"],
+        "life_events": life_events,
+    }
+
+
+@router.post("/roadmap/generate")
+def generate_weekly_roadmap(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """B5, X5: Generate balanced academic & career tasks for the next 7 days."""
+    prof = _get_profile(db, user)
+    today = today_ist()
+    sp = _study_pref(db, user.id)
+    ctx = _dashboard_context(db, user)
+
+    # Clear pending non-pinned tasks for the upcoming 7 days before regenerating
+    week_dates = [(today + timedelta(days=i)).isoformat() for i in range(7)]
+    db.query(TaskItem).filter(
+        TaskItem.user_id == user.id,
+        TaskItem.scheduled_date.in_(week_dates),
+        TaskItem.status == "pending",
+        TaskItem.pinned == False,
+    ).delete(synchronize_session=False)
+
+    subjects = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published").all()
+    states = {st.subject_id: st for st in db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()}
+
+    academic_pool = []
+    for sub in subjects:
+        st = states.get(sub.id)
+        done_ids = set(st.completed_module_ids if st else [])
+        mods = db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False).order_by(Module.module_number).all()
+        next_mod = next((m for m in mods if m.id not in done_ids), None)
+        if next_mod:
+            academic_pool.append({
+                "title": f"{sub.code}: {next_mod.title}",
+                "subject_id": sub.id,
+                "module_id": next_mod.id,
+                "duration": int(min(90, next_mod.estimated_hours * 20)),
+                "hard_deadline": st.exam_date if st and st.exam_date else sub.exam_date,
+                "priority": 8.0,
+            })
+
+    drives = db.query(Drive).filter(Drive.is_deleted == False, Drive.status == "Published").all()
+    career_pool = [
+        {"title": f"Prep for {d.company_name}: {d.role} skills", "drive_id": d.id, "duration": 60, "hard_deadline": d.drive_date, "priority": 7.4}
+        for d in drives[:3]
+    ]
+    if not career_pool:
+        career_pool.append({"title": "Skill practice & diagnostic prep", "drive_id": None, "duration": 60, "hard_deadline": None, "priority": 6.5})
+
+    created = 0
+    for idx, d_str in enumerate(week_dates):
+        if academic_pool:
+            a = academic_pool[idx % len(academic_pool)]
+            db.add(
+                TaskItem(
+                    user_id=user.id,
+                    title=a["title"],
+                    kind="academic",
+                    scheduled_date=d_str,
+                    duration_minutes=min(sp.session_minutes, a["duration"]),
+                    priority_score=a["priority"],
+                    hard_deadline=a["hard_deadline"],
+                    subject_id=a["subject_id"],
+                    module_id=a["module_id"],
+                )
+            )
+            created += 1
+        c = career_pool[idx % len(career_pool)]
+        db.add(
+            TaskItem(
+                user_id=user.id,
+                title=c["title"],
+                kind="career",
+                scheduled_date=d_str,
+                duration_minutes=min(sp.session_minutes, c["duration"]),
+                priority_score=c["priority"],
+                hard_deadline=c["hard_deadline"],
+                drive_id=c["drive_id"],
+            )
+        )
+        created += 1
+    db.commit()
+    return {"generated_tasks": created, "balance": ctx["balance"]}
+
+
+@router.post("/tasks")
+def create_task(req: CreateTaskReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    t = TaskItem(
+        user_id=user.id,
+        title=req.title,
+        kind=req.kind,
+        scheduled_date=req.scheduled_date or today_ist().isoformat(),
+        duration_minutes=req.duration_minutes,
+        hard_deadline=req.hard_deadline,
+        priority_score=7.0,
+    )
+    db.add(t)
+    db.commit()
+    db.refresh(t)
+    return {"id": t.id, "title": t.title}
+
+
+@router.put("/tasks/{task_id}/checkin")
+def checkin_task(task_id: int, req: CheckinReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """B8, B9: Check in Done, Partial, Missed, or Skipped. Missed tasks auto-reschedule to next day."""
+    t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Task not found")
+    t.status = req.status
+    if req.actual_minutes is not None:
+        t.actual_minutes = req.actual_minutes
+    moved_note = None
+    if req.status == "missed":
+        next_day = (date.fromisoformat(t.scheduled_date) + timedelta(days=1)).isoformat()
+        if t.hard_deadline and next_day > t.hard_deadline:
+            moved_note = f"Warning: cannot push past hard deadline {t.hard_deadline}."
+        else:
+            t.scheduled_date = next_day
+            t.status = "pending"
+            moved_note = f"Moved to {next_day} by priority."
+    db.commit()
+    return {"id": t.id, "status": t.status, "scheduled_date": t.scheduled_date, "note": moved_note}
+
+
+@router.put("/tasks/{task_id}/pin")
+def toggle_pin_task(task_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Task not found")
+    t.pinned = not t.pinned
+    db.commit()
+    return {"id": t.id, "pinned": t.pinned}
+
+
+@router.post("/tasks/{task_id}/extend")
+def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Task not found")
+    t.duration_minutes += req.extra_minutes
+    db.commit()
+    return {"id": t.id, "duration_minutes": t.duration_minutes, "note": f"Extended by {req.extra_minutes} min using buffer first."}
+
+
+@router.post("/tasks/{task_id}/move")
+def move_task_slot(task_id: int, req: MoveTaskReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Task not found")
+    t.scheduled_date = req.to_date
+    if req.to_start_time:
+        t.start_time = req.to_start_time
+    db.commit()
+    return {"id": t.id, "scheduled_date": t.scheduled_date}
+
+
+# --- Life Events, Preview & Confirm Reschedule, Undo (DP16, DP17, DP22, DP23, DP27) ---
+
+def _build_reschedule_preview_for_user(
+    db: Session,
+    user: User,
+    event_title: str,
+    start_date_str: str,
+    extra_life_event: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    prof = _get_profile(db, user)
+    sp = _study_pref(db, user.id)
+    start_d = date.fromisoformat(start_date_str)
+    events = _all_calendar_events(db, user.id, prof)
+    classes = _all_class_slots(db, user.id, prof)
+    life_events = [
+        {"id": l.id, "title": l.title, "kind": l.kind, "start_date": l.start_date, "end_date": l.end_date, "start_time": l.start_time, "end_time": l.end_time}
+        for l in db.query(LifeEvent).filter(LifeEvent.user_id == user.id).all()
+    ]
+    if extra_life_event:
+        life_events.append(extra_life_event)
+
+    horizon = 5
+    builders = {}
+    for i in range(horizon):
+        d = start_d + timedelta(days=i)
+        kind = "weekend" if d.weekday() >= 5 else "college_day"
+        builders[d.isoformat()] = build_day_layers(
+            d, _routine_dict(db, user.id, kind), classes, events, life_events, commute_revision=sp.commute_revision
+        )
+
+    horizon_dates = list(builders.keys())
+    tasks = [
+        {
+            "id": t.id,
+            "title": t.title,
+            "kind": t.kind,
+            "scheduled_date": t.scheduled_date,
+            "duration_minutes": t.duration_minutes,
+            "status": t.status,
+            "pinned": t.pinned,
+            "priority_score": t.priority_score,
+            "hard_deadline": t.hard_deadline,
+        }
+        for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date.in_(horizon_dates)).all()
+    ]
+    return preview_reschedule(
+        event_title=event_title,
+        start_date=start_d,
+        days_horizon=horizon,
+        day_builders=builders,
+        existing_tasks=tasks,
+        max_study_hours=sp.max_study_hours_per_day,
+        buffer_minutes=sp.buffer_minutes,
+    )
+
+
+@router.post("/life-events/preview")
+def preview_life_event_reschedule(req: LifeEventReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    extra = {
+        "title": req.title,
+        "kind": req.kind,
+        "start_date": req.start_date,
+        "end_date": req.end_date or req.start_date,
+        "start_time": req.start_time,
+        "end_time": req.end_time,
+    }
+    return _build_reschedule_preview_for_user(db, user, req.title, req.start_date, extra_life_event=extra)
+
+
+@router.post("/life-events/confirm")
+def confirm_life_event_reschedule(req: LifeEventReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    le = LifeEvent(
+        user_id=user.id,
+        title=req.title,
+        kind=req.kind,
+        start_date=req.start_date,
+        end_date=req.end_date or req.start_date,
+        start_time=req.start_time,
+        end_time=req.end_time,
+    )
+    db.add(le)
+    db.flush()
+
+    preview = _build_reschedule_preview_for_user(db, user, req.title, req.start_date)
+    before_snap = []
+    after_snap = []
+    for mt in preview["moved_tasks"]:
+        t = db.get(TaskItem, mt["id"])
+        if t and t.user_id == user.id:
+            before_snap.append({"id": t.id, "scheduled_date": t.scheduled_date, "start_time": t.start_time})
+            t.scheduled_date = mt["to_date"]
+            t.start_time = mt.get("start_time")
+            t.end_time = mt.get("end_time")
+            after_snap.append({"id": t.id, "scheduled_date": t.scheduled_date, "start_time": t.start_time})
+
+    log = RescheduleLog(
+        user_id=user.id,
+        reason=preview["why_changed"],
+        snapshot_before=before_snap,
+        snapshot_after=after_snap,
+    )
+    db.add(log)
+    db.commit()
+    return {"applied": True, "life_event_id": le.id, "reschedule_log_id": log.id, "why_changed": preview["why_changed"]}
+
+
+@router.post("/reschedule/undo")
+def undo_last_reschedule(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    log = db.query(RescheduleLog).filter(RescheduleLog.user_id == user.id, RescheduleLog.undone == False).order_by(RescheduleLog.created_at.desc()).first()
+    if not log:
+        return {"undone": False, "message": "Nothing to undo"}
+    for snap in log.snapshot_before:
+        t = db.get(TaskItem, snap["id"])
+        if t and t.user_id == user.id:
+            t.scheduled_date = snap["scheduled_date"]
+            t.start_time = snap.get("start_time")
+    log.undone = True
+    db.commit()
+    return {"undone": True, "restored_tasks": len(log.snapshot_before), "reason_undone": log.reason}
+
+
+# --- Learning Targets & Time Budget Feasibility (DP8, DP9) ---
+
+@router.get("/targets")
+def list_targets_with_feasibility(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    prof = _get_profile(db, user)
+    sp = _study_pref(db, user.id)
+    events = _all_calendar_events(db, user.id, prof)
+    classes = _all_class_slots(db, user.id, prof)
+    life_events = [
+        {"id": l.id, "title": l.title, "kind": l.kind, "start_date": l.start_date, "end_date": l.end_date, "start_time": l.start_time, "end_time": l.end_time}
+        for l in db.query(LifeEvent).filter(LifeEvent.user_id == user.id).all()
+    ]
+    today = today_ist()
+
+    targets = db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all()
+    out = []
+    for tg in targets:
+        if tg.hard_deadline:
+            days = max(1, (date.fromisoformat(tg.hard_deadline) - today).days)
+        elif tg.mode == "finish_in_days":
+            days = max(1, int(tg.value))
+        else:
+            days = 14
+        days = min(days, 30)
+        free_mins = []
+        for i in range(days):
+            d = today + timedelta(days=i)
+            kind = "weekend" if d.weekday() >= 5 else "college_day"
+            dl = build_day_layers(d, _routine_dict(db, user.id, kind), classes, events, life_events)
+            free_mins.append(dl["total_free_minutes"])
+        feas = compute_time_budget_feasibility(
+            hours_needed=tg.total_hours_needed,
+            free_minutes_per_day=free_mins,
+            max_study_hours_per_day=sp.max_study_hours_per_day,
+            buffer_minutes=sp.buffer_minutes,
+            mode=tg.mode,
+            target_value=tg.value,
+        )
+        out.append({
+            "id": tg.id,
+            "target_type": tg.target_type,
+            "title": tg.title,
+            "mode": tg.mode,
+            "value": tg.value,
+            "total_hours_needed": tg.total_hours_needed,
+            "hard_deadline": tg.hard_deadline,
+            "feasibility": feas,
+        })
+    return out
+
+
+@router.post("/targets")
+def create_learning_target(req: LearningTargetReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    tg = LearningTarget(user_id=user.id, **req.model_dump())
+    db.add(tg)
+    db.commit()
+    db.refresh(tg)
+    return {"id": tg.id}
+
+
+@router.delete("/targets/{target_id}")
+def delete_learning_target(target_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    tg = db.query(LearningTarget).filter(LearningTarget.id == target_id, LearningTarget.user_id == user.id).first()
+    if tg:
+        db.delete(tg)
+        db.commit()
+    return {"deleted": True}
+
+
+# --- Copilot, Quick-Add, Estimate Correction ---
+
+@router.post("/copilot")
+async def ask_copilot(req: CopilotReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """X6: Copilot answers using pseudonym ID and saved student numbers only."""
+    prof = _get_profile(db, user)
+    ctx = _dashboard_context(db, user)
+    return await copilot_answer(prof.ai_enabled, user.pseudonym_id, req.question, ctx)
+
+
+@router.post("/quick-add")
+async def quick_add_life_event(req: QuickAddReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    prof = _get_profile(db, user)
+    return await quick_add_sentence_parse(prof.ai_enabled, req.sentence, today_ist().isoformat())
+
+
+@router.get("/estimate-correction")
+def get_estimate_correction(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    tasks = db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.actual_minutes != None).all()
+    planned = [t.duration_minutes for t in tasks]
+    actual = [t.actual_minutes or t.duration_minutes for t in tasks]
+    factor = compute_estimate_correction(planned, actual, _cfg())
+    return {"sample_size": len(tasks), "correction_factor": factor, "note": f"Your tasks take ~{factor}x planned time."}
