@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -393,7 +393,7 @@ def list_off_campus_openings(user: User = Depends(get_current_user), db: Session
 
 @router.post("/paste-jd")
 @limiter.limit("20/minute")
-async def analyze_pasted_jd(request: Request, req: PasteJDReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def analyze_pasted_jd(request: Request, req: PasteJDReq = Body(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """K15: Gemini extracts candidate terms, RapidFuzz matches to admin skill list, gap shown."""
     prof = _get_profile(db, user)
     skills = db.query(Skill).filter(Skill.is_deleted == False, Skill.status == "Published").all()

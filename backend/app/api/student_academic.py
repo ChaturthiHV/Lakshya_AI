@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -379,7 +379,7 @@ def _module_note_text(db: Session, module_id: int) -> tuple[Module, str]:
 @limiter.limit("30/minute")
 async def ai_explain_concept(
     request: Request,
-    req: ExplainReq,
+    req: ExplainReq = Body(...),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -466,7 +466,7 @@ async def submit_module_quiz(
 @limiter.limit("25/minute")
 async def ai_translate_module(
     request: Request,
-    req: TranslateReq,
+    req: TranslateReq = Body(...),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import secrets
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -136,7 +136,7 @@ def public_meta(db: Session = Depends(get_db)):
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 @limiter.limit("12/minute")
-def register_student(request: Request, req: RegisterReq, db: Session = Depends(get_db)):
+def register_student(request: Request, req: RegisterReq = Body(...), db: Session = Depends(get_db)):
     """Register a student account only (admin accounts come from seed script, PDF AD1)."""
     email = req.email.strip().lower()
     if db.query(User).filter(User.email == email).first():
@@ -184,7 +184,7 @@ def register_student(request: Request, req: RegisterReq, db: Session = Depends(g
 
 @router.post("/login")
 @limiter.limit("20/minute")
-def login(request: Request, req: LoginReq, db: Session = Depends(get_db)):
+def login(request: Request, req: LoginReq = Body(...), db: Session = Depends(get_db)):
     email = req.email.strip().lower()
     user = db.query(User).filter(User.email == email).first()
     if not user or not verify_password(req.password, user.password_hash):
