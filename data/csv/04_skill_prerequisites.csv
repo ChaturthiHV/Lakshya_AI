@@ -1,0 +1,183 @@
+skill,prerequisite,status
+Data Modelling,SQL,Published
+Data Visualization,Excel,Published
+React,JavaScript,Published
+JavaScript,HTML & CSS,Published
+REST APIs,JavaScript,Published
+Data Structures,Problem Solving,Published
+Statistics,Excel,Published
+Algorithms,Data Structures,Published
+Object-Oriented Programming,Problem Solving,Published
+C Programming,Problem Solving,Published
+C++,C Programming,Published
+Java,Object-Oriented Programming,Published
+C#,Object-Oriented Programming,Published
+Design Patterns,Object-Oriented Programming,Published
+Software Engineering,Object-Oriented Programming,Published
+Software Testing,Software Engineering,Published
+Test Automation,Software Testing,Published
+Requirements Engineering,Software Engineering,Published
+System Design,REST APIs,Published
+System Design,Database Management Systems,Published
+Microservices,REST APIs,Published
+Microservices,Docker,Published
+Operating Systems,Data Structures,Published
+Operating Systems,Computer Organization & Architecture,Published
+Computer Organization & Architecture,Digital Electronics,Published
+Theory of Computation,Discrete Mathematics,Published
+Compiler Design,Theory of Computation,Published
+Compiler Design,Data Structures,Published
+Computer Graphics,Linear Algebra,Published
+Database Management Systems,SQL,Published
+NoSQL Databases,Database Management Systems,Published
+Data Warehousing & ETL,SQL,Published
+Data Warehousing & ETL,Data Modelling,Published
+TypeScript,JavaScript,Published
+Node.js,JavaScript,Published
+Next.js,React,Published
+React Native,React,Published
+Django,Python,Published
+Flask & FastAPI,Python,Published
+Spring Boot,Java,Published
+Android Development,Object-Oriented Programming,Published
+Flutter,Object-Oriented Programming,Published
+Probability Theory,Calculus,Published
+Numerical Methods,Calculus,Published
+Numerical Methods,Linear Algebra,Published
+Optimization Techniques,Linear Algebra,Published
+Optimization Techniques,Calculus,Published
+Pandas & NumPy,Python,Published
+Machine Learning,Pandas & NumPy,Published
+Machine Learning,Statistics,Published
+Machine Learning,Linear Algebra,Published
+Deep Learning,Machine Learning,Published
+Deep Learning,Calculus,Published
+TensorFlow & PyTorch,Machine Learning,Published
+Natural Language Processing,Deep Learning,Published
+Computer Vision,Deep Learning,Published
+Image Processing,Linear Algebra,Published
+Reinforcement Learning,Machine Learning,Published
+Reinforcement Learning,Probability Theory,Published
+Generative AI & LLMs,Deep Learning,Published
+MLOps,Machine Learning,Published
+MLOps,Docker,Published
+Data Engineering,SQL,Published
+Data Engineering,Python,Published
+Big Data Technologies,Data Engineering,Published
+Data Mining,Statistics,Published
+Data Mining,Database Management Systems,Published
+Time Series Analysis,Statistics,Published
+Time Series Analysis,Python,Published
+Power BI,Excel,Published
+Tableau,Data Visualization,Published
+Business Analytics,Excel,Published
+Business Analytics,Statistics,Published
+Docker,Linux & Shell,Published
+Kubernetes,Docker,Published
+Cloud Fundamentals,Computer Networks,Published
+AWS,Cloud Fundamentals,Published
+CI/CD,Git & GitHub,Published
+Infrastructure as Code,Cloud Fundamentals,Published
+Infrastructure as Code,Linux & Shell,Published
+Monitoring & Observability,Linux & Shell,Published
+IT Infrastructure & Administration,Linux & Shell,Published
+IT Infrastructure & Administration,Computer Networks,Published
+Cybersecurity Fundamentals,Computer Networks,Published
+Network Security,Cybersecurity Fundamentals,Published
+Cryptography,Discrete Mathematics,Published
+Ethical Hacking & Penetration Testing,Network Security,Published
+Ethical Hacking & Penetration Testing,Linux & Shell,Published
+Web Application Security,Cybersecurity Fundamentals,Published
+Web Application Security,JavaScript,Published
+Digital Forensics,Operating Systems,Published
+Digital Forensics,Cybersecurity Fundamentals,Published
+SIEM & SOC Operations,Network Security,Published
+Cloud Security,Cloud Fundamentals,Published
+Cloud Security,Cybersecurity Fundamentals,Published
+Blockchain Fundamentals,Cryptography,Published
+Blockchain Fundamentals,Data Structures,Published
+Smart Contracts (Solidity),Blockchain Fundamentals,Published
+Smart Contracts (Solidity),JavaScript,Published
+Microprocessors & Microcontrollers,Digital Electronics,Published
+Embedded C,C Programming,Published
+Embedded C,Microprocessors & Microcontrollers,Published
+RTOS,Embedded C,Published
+RTOS,Operating Systems,Published
+IoT Development,Embedded C,Published
+Embedded Linux,Embedded C,Published
+Embedded Linux,Linux & Shell,Published
+PCB Design,Analog Electronics,Published
+PCB Design,Digital Electronics,Published
+Sensors & Instrumentation,Circuit Analysis,Published
+Robotics & ROS,Python,Published
+Robotics & ROS,Linux & Shell,Published
+Analog Electronics,Circuit Analysis,Published
+Semiconductor Device Physics,Circuit Analysis,Published
+Signals & Systems,Calculus,Published
+Digital Signal Processing,Signals & Systems,Published
+Electromagnetics,Calculus,Published
+Control Systems,Signals & Systems,Published
+Power Electronics,Analog Electronics,Published
+Electrical Machines & Drives,Circuit Analysis,Published
+Circuit Simulation (SPICE),Circuit Analysis,Published
+Communication Systems,Signals & Systems,Published
+Digital Communication,Communication Systems,Published
+Digital Communication,Probability Theory,Published
+Wireless Communication,Digital Communication,Published
+Antenna & RF Engineering,Electromagnetics,Published
+Optical Fiber Communication,Electromagnetics,Published
+Hardware Description Languages (Verilog/VHDL),Digital Electronics,Published
+FPGA Design,Hardware Description Languages (Verilog/VHDL),Published
+VLSI Design,Digital Electronics,Published
+VLSI Design,Semiconductor Device Physics,Published
+Analog IC Design,Analog Electronics,Published
+Analog IC Design,Semiconductor Device Physics,Published
+Design Verification (SystemVerilog/UVM),Hardware Description Languages (Verilog/VHDL),Published
+Design Verification (SystemVerilog/UVM),Object-Oriented Programming,Published
+Strength of Materials,Engineering Mechanics,Published
+Fluid Mechanics,Engineering Mechanics,Published
+Heat Transfer,Thermodynamics,Published
+Heat Transfer,Fluid Mechanics,Published
+Theory of Machines,Engineering Mechanics,Published
+Machine Design,Strength of Materials,Published
+Machine Design,Theory of Machines,Published
+Machine Design,Engineering Drawing,Published
+AutoCAD,Engineering Drawing,Published
+SolidWorks,Engineering Drawing,Published
+CATIA,Engineering Drawing,Published
+GD&T,Engineering Drawing,Published
+Product Design & Development,Engineering Drawing,Published
+Finite Element Analysis (ANSYS),Strength of Materials,Published
+Finite Element Analysis (ANSYS),Numerical Methods,Published
+Computational Fluid Dynamics,Fluid Mechanics,Published
+Computational Fluid Dynamics,Numerical Methods,Published
+Mechatronics,Sensors & Instrumentation,Published
+Mechatronics,Microprocessors & Microcontrollers,Published
+Automotive Engineering,Thermodynamics,Published
+Electric Vehicle Technology,Power Electronics,Published
+Electric Vehicle Technology,Electrical Machines & Drives,Published
+HVAC & Refrigeration,Thermodynamics,Published
+HVAC & Refrigeration,Heat Transfer,Published
+Renewable Energy Systems,Thermodynamics,Published
+Hydraulics & Pneumatics,Fluid Mechanics,Published
+PLC & SCADA,Digital Electronics,Published
+Maintenance & Reliability Engineering,Theory of Machines,Published
+Manufacturing Processes,Materials Science,Published
+CNC Machining & CAM,Manufacturing Processes,Published
+Metrology & Quality Control,Manufacturing Processes,Published
+Additive Manufacturing,Manufacturing Processes,Published
+Lean Six Sigma,Industrial Engineering & Operations,Published
+Lean Six Sigma,Statistics,Published
+Supply Chain Management,Industrial Engineering & Operations,Published
+UI/UX Design,Design Thinking,Published
+User Research,Design Thinking,Published
+Video Editing & Motion Graphics,Graphic Design,Published
+3D Modelling (Blender),Graphic Design,Published
+Unity & Game Development,C#,Published
+AR/VR Development,Unity & Game Development,Published
+ERP Systems (SAP),Business Process Modelling,Published
+ERP Systems (SAP),Database Management Systems,Published
+Product Management,Agile & Scrum,Published
+Financial Modelling,Excel,Published
+Financial Modelling,Accounting & Finance Fundamentals,Published
+Marketing Analytics,Business Analytics,Published

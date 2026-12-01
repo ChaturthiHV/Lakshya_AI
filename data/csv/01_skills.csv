@@ -1,0 +1,182 @@
+name,category,estimated_hours_per_level,status
+Python,Technical,8,Published
+SQL,Technical,8,Published
+Excel,Tools,5,Published
+Statistics,Technical,8,Published
+Data Visualization,Technical,6,Published
+Data Modelling,Technical,8,Published
+HTML & CSS,Technical,6,Published
+JavaScript,Technical,8,Published
+React,Technical,8,Published
+Git & GitHub,Tools,4,Published
+Data Structures,Core CS,10,Published
+Problem Solving,Core CS,10,Published
+REST APIs,Technical,6,Published
+Communication,Soft,4,Published
+Algorithms,Core CS,10,Published
+Object-Oriented Programming,Core CS,6,Published
+Operating Systems,Core CS,8,Published
+Computer Networks,Core CS,8,Published
+Database Management Systems,Core CS,8,Published
+Computer Organization & Architecture,Core CS,8,Published
+Software Engineering,Core CS,6,Published
+Theory of Computation,Core CS,8,Published
+Compiler Design,Core CS,8,Published
+Computer Graphics,Core CS,8,Published
+C Programming,Technical,8,Published
+C++,Technical,8,Published
+Java,Technical,8,Published
+C#,Technical,8,Published
+TypeScript,Technical,6,Published
+Node.js,Technical,8,Published
+Django,Technical,6,Published
+Flask & FastAPI,Technical,6,Published
+Spring Boot,Technical,8,Published
+Next.js,Technical,6,Published
+Android Development,Technical,8,Published
+Flutter,Technical,8,Published
+React Native,Technical,8,Published
+NoSQL Databases,Technical,6,Published
+System Design,Technical,10,Published
+Design Patterns,Technical,6,Published
+Microservices,Technical,6,Published
+Software Testing,Technical,6,Published
+Test Automation,Technical,6,Published
+Linux & Shell,Tools,5,Published
+Figma,Tools,4,Published
+MATLAB & Simulink,Tools,6,Published
+Power BI,Tools,5,Published
+Tableau,Tools,5,Published
+Calculus,Mathematics,8,Published
+Linear Algebra,Mathematics,8,Published
+Probability Theory,Mathematics,8,Published
+Discrete Mathematics,Mathematics,8,Published
+Numerical Methods,Mathematics,6,Published
+Optimization Techniques,Mathematics,8,Published
+Pandas & NumPy,Data & AI,6,Published
+Machine Learning,Data & AI,10,Published
+Deep Learning,Data & AI,10,Published
+Natural Language Processing,Data & AI,10,Published
+Computer Vision,Data & AI,10,Published
+Reinforcement Learning,Data & AI,10,Published
+Generative AI & LLMs,Data & AI,8,Published
+Prompt Engineering,Data & AI,4,Published
+TensorFlow & PyTorch,Data & AI,8,Published
+MLOps,Data & AI,8,Published
+Data Engineering,Data & AI,8,Published
+Big Data Technologies,Data & AI,8,Published
+Data Warehousing & ETL,Data & AI,6,Published
+Data Mining,Data & AI,8,Published
+Time Series Analysis,Data & AI,8,Published
+Image Processing,Data & AI,8,Published
+AI Ethics & Responsible AI,Data & AI,4,Published
+Cloud Fundamentals,Cloud & DevOps,8,Published
+AWS,Cloud & DevOps,8,Published
+Docker,Cloud & DevOps,5,Published
+Kubernetes,Cloud & DevOps,8,Published
+CI/CD,Cloud & DevOps,5,Published
+Infrastructure as Code,Cloud & DevOps,6,Published
+Monitoring & Observability,Cloud & DevOps,5,Published
+IT Infrastructure & Administration,Cloud & DevOps,6,Published
+Cybersecurity Fundamentals,Cybersecurity,8,Published
+Network Security,Cybersecurity,8,Published
+Cryptography,Cybersecurity,8,Published
+Ethical Hacking & Penetration Testing,Cybersecurity,10,Published
+Web Application Security,Cybersecurity,6,Published
+Digital Forensics,Cybersecurity,8,Published
+SIEM & SOC Operations,Cybersecurity,6,Published
+Cloud Security,Cybersecurity,6,Published
+Blockchain Fundamentals,Technical,8,Published
+Smart Contracts (Solidity),Technical,8,Published
+Embedded C,Embedded & IoT,8,Published
+Microprocessors & Microcontrollers,Embedded & IoT,8,Published
+RTOS,Embedded & IoT,8,Published
+IoT Development,Embedded & IoT,6,Published
+Embedded Linux,Embedded & IoT,8,Published
+PCB Design,Embedded & IoT,8,Published
+Sensors & Instrumentation,Embedded & IoT,6,Published
+Robotics & ROS,Embedded & IoT,8,Published
+Circuit Analysis,Electronics,8,Published
+Analog Electronics,Electronics,8,Published
+Digital Electronics,Electronics,8,Published
+Semiconductor Device Physics,Electronics,8,Published
+Signals & Systems,Electronics,10,Published
+Digital Signal Processing,Electronics,10,Published
+Electromagnetics,Electronics,10,Published
+Control Systems,Electronics,8,Published
+Power Electronics,Electronics,8,Published
+Electrical Machines & Drives,Electronics,8,Published
+Circuit Simulation (SPICE),Electronics,5,Published
+Communication Systems,Communication Systems,8,Published
+Digital Communication,Communication Systems,8,Published
+Wireless Communication,Communication Systems,8,Published
+Antenna & RF Engineering,Communication Systems,8,Published
+Optical Fiber Communication,Communication Systems,6,Published
+Hardware Description Languages (Verilog/VHDL),VLSI,8,Published
+FPGA Design,VLSI,8,Published
+VLSI Design,VLSI,10,Published
+Analog IC Design,VLSI,10,Published
+Design Verification (SystemVerilog/UVM),VLSI,8,Published
+Engineering Drawing,Mechanical,4,Published
+Engineering Mechanics,Mechanical,8,Published
+Strength of Materials,Mechanical,8,Published
+Thermodynamics,Mechanical,8,Published
+Fluid Mechanics,Mechanical,8,Published
+Heat Transfer,Mechanical,8,Published
+Theory of Machines,Mechanical,8,Published
+Machine Design,Mechanical,10,Published
+Materials Science,Mechanical,6,Published
+GD&T,Mechanical,5,Published
+AutoCAD,Mechanical,5,Published
+SolidWorks,Mechanical,6,Published
+CATIA,Mechanical,6,Published
+Finite Element Analysis (ANSYS),Mechanical,8,Published
+Computational Fluid Dynamics,Mechanical,8,Published
+Mechatronics,Mechanical,8,Published
+Automotive Engineering,Mechanical,8,Published
+Electric Vehicle Technology,Mechanical,8,Published
+HVAC & Refrigeration,Mechanical,8,Published
+Renewable Energy Systems,Mechanical,6,Published
+Hydraulics & Pneumatics,Mechanical,6,Published
+PLC & SCADA,Mechanical,6,Published
+Product Design & Development,Mechanical,6,Published
+Maintenance & Reliability Engineering,Mechanical,5,Published
+Manufacturing Processes,Manufacturing,8,Published
+CNC Machining & CAM,Manufacturing,6,Published
+Metrology & Quality Control,Manufacturing,5,Published
+Additive Manufacturing,Manufacturing,6,Published
+Lean Six Sigma,Manufacturing,6,Published
+Industrial Engineering & Operations,Manufacturing,6,Published
+Supply Chain Management,Manufacturing,6,Published
+UI/UX Design,Design,6,Published
+User Research,Design,5,Published
+Design Thinking,Design,4,Published
+Human-Computer Interaction,Design,6,Published
+Graphic Design,Design,6,Published
+Video Editing & Motion Graphics,Design,6,Published
+3D Modelling (Blender),Design,8,Published
+Unity & Game Development,Design,8,Published
+AR/VR Development,Design,8,Published
+Business Analytics,Business,6,Published
+Business Process Modelling,Business,5,Published
+Requirements Engineering,Business,5,Published
+ERP Systems (SAP),Business,8,Published
+Agile & Scrum,Business,4,Published
+Product Management,Business,6,Published
+Project Management,Business,5,Published
+Financial Modelling,Business,6,Published
+Accounting & Finance Fundamentals,Business,6,Published
+Microeconomics & Business Economics,Business,5,Published
+Digital Marketing,Business,4,Published
+Marketing Analytics,Business,5,Published
+Entrepreneurship & Startups,Business,4,Published
+IT Service Management (ITIL),Business,5,Published
+Teamwork & Collaboration,Soft,3,Published
+Presentation Skills,Soft,3,Published
+Technical Writing,Soft,4,Published
+Leadership,Soft,4,Published
+Time Management,Soft,3,Published
+Critical Thinking,Soft,4,Published
+Aptitude & Logical Reasoning,Soft,6,Published
+Resume & Interview Preparation,Soft,4,Published
+Research Methodology,Soft,5,Published

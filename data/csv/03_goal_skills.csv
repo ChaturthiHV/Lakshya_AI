@@ -1,0 +1,598 @@
+goal,skill,required_level,status
+Data Analyst,SQL,4,Published
+Data Analyst,Excel,3,Published
+Data Analyst,Statistics,3,Published
+Data Analyst,Data Visualization,3,Published
+Data Analyst,Python,3,Published
+Data Analyst,Communication,3,Published
+Web Developer,HTML & CSS,4,Published
+Web Developer,JavaScript,4,Published
+Web Developer,React,3,Published
+Web Developer,Git & GitHub,3,Published
+Web Developer,REST APIs,3,Published
+Software Engineer,Data Structures,4,Published
+Software Engineer,Problem Solving,4,Published
+Software Engineer,Python,3,Published
+Software Engineer,Git & GitHub,3,Published
+Software Engineer,SQL,2,Published
+Full Stack Developer,HTML & CSS,4,Published
+Full Stack Developer,JavaScript,4,Published
+Full Stack Developer,React,4,Published
+Full Stack Developer,Node.js,3,Published
+Full Stack Developer,SQL,3,Published
+Full Stack Developer,REST APIs,4,Published
+Full Stack Developer,Git & GitHub,3,Published
+Full Stack Developer,Database Management Systems,2,Published
+Frontend Developer,HTML & CSS,5,Published
+Frontend Developer,JavaScript,5,Published
+Frontend Developer,React,4,Published
+Frontend Developer,TypeScript,3,Published
+Frontend Developer,Next.js,2,Published
+Frontend Developer,Git & GitHub,3,Published
+Frontend Developer,UI/UX Design,2,Published
+Frontend Developer,REST APIs,3,Published
+Python Backend Developer,Python,4,Published
+Python Backend Developer,Django,3,Published
+Python Backend Developer,Flask & FastAPI,3,Published
+Python Backend Developer,SQL,4,Published
+Python Backend Developer,REST APIs,4,Published
+Python Backend Developer,Database Management Systems,3,Published
+Python Backend Developer,Data Structures,3,Published
+Python Backend Developer,Algorithms,3,Published
+Python Backend Developer,Git & GitHub,3,Published
+Python Backend Developer,Docker,2,Published
+Python Backend Developer,System Design,2,Published
+Java Backend Developer,Java,4,Published
+Java Backend Developer,Spring Boot,4,Published
+Java Backend Developer,SQL,4,Published
+Java Backend Developer,REST APIs,4,Published
+Java Backend Developer,Object-Oriented Programming,4,Published
+Java Backend Developer,Design Patterns,3,Published
+Java Backend Developer,Microservices,3,Published
+Java Backend Developer,System Design,3,Published
+Java Backend Developer,Data Structures,3,Published
+Java Backend Developer,Git & GitHub,3,Published
+Mobile App Developer,Object-Oriented Programming,4,Published
+Mobile App Developer,Android Development,4,Published
+Mobile App Developer,Flutter,3,Published
+Mobile App Developer,React Native,2,Published
+Mobile App Developer,REST APIs,3,Published
+Mobile App Developer,Data Structures,3,Published
+Mobile App Developer,UI/UX Design,2,Published
+Mobile App Developer,Git & GitHub,3,Published
+DevOps Engineer,Linux & Shell,4,Published
+DevOps Engineer,Git & GitHub,3,Published
+DevOps Engineer,Docker,4,Published
+DevOps Engineer,Kubernetes,3,Published
+DevOps Engineer,CI/CD,4,Published
+DevOps Engineer,Cloud Fundamentals,3,Published
+DevOps Engineer,Infrastructure as Code,3,Published
+DevOps Engineer,Monitoring & Observability,3,Published
+DevOps Engineer,Computer Networks,3,Published
+DevOps Engineer,Python,2,Published
+Cloud Engineer,Cloud Fundamentals,4,Published
+Cloud Engineer,AWS,4,Published
+Cloud Engineer,Linux & Shell,3,Published
+Cloud Engineer,Computer Networks,3,Published
+Cloud Engineer,Docker,3,Published
+Cloud Engineer,Infrastructure as Code,3,Published
+Cloud Engineer,Cloud Security,2,Published
+Cloud Engineer,Python,2,Published
+QA Test Automation Engineer,Software Testing,4,Published
+QA Test Automation Engineer,Test Automation,4,Published
+QA Test Automation Engineer,Python,3,Published
+QA Test Automation Engineer,SQL,2,Published
+QA Test Automation Engineer,REST APIs,3,Published
+QA Test Automation Engineer,Git & GitHub,3,Published
+QA Test Automation Engineer,CI/CD,2,Published
+QA Test Automation Engineer,Agile & Scrum,3,Published
+QA Test Automation Engineer,Problem Solving,3,Published
+Database Administrator,SQL,5,Published
+Database Administrator,Database Management Systems,4,Published
+Database Administrator,Data Modelling,3,Published
+Database Administrator,Operating Systems,3,Published
+Database Administrator,Linux & Shell,3,Published
+Database Administrator,NoSQL Databases,2,Published
+Database Administrator,Cloud Fundamentals,2,Published
+Network Engineer,Computer Networks,5,Published
+Network Engineer,Network Security,3,Published
+Network Engineer,Linux & Shell,3,Published
+Network Engineer,Operating Systems,3,Published
+Network Engineer,IT Infrastructure & Administration,3,Published
+Network Engineer,Cloud Fundamentals,2,Published
+Network Engineer,Python,2,Published
+Network Engineer,IT Service Management (ITIL),2,Published
+Systems Software Engineer,C Programming,4,Published
+Systems Software Engineer,C++,4,Published
+Systems Software Engineer,Operating Systems,4,Published
+Systems Software Engineer,Computer Organization & Architecture,4,Published
+Systems Software Engineer,Compiler Design,3,Published
+Systems Software Engineer,Data Structures,4,Published
+Systems Software Engineer,Algorithms,4,Published
+Systems Software Engineer,Linux & Shell,3,Published
+Systems Software Engineer,Theory of Computation,2,Published
+Systems Software Engineer,Discrete Mathematics,3,Published
+Cybersecurity Analyst,Cybersecurity Fundamentals,4,Published
+Cybersecurity Analyst,Network Security,4,Published
+Cybersecurity Analyst,SIEM & SOC Operations,4,Published
+Cybersecurity Analyst,Computer Networks,4,Published
+Cybersecurity Analyst,Linux & Shell,3,Published
+Cybersecurity Analyst,Cryptography,3,Published
+Cybersecurity Analyst,Digital Forensics,3,Published
+Cybersecurity Analyst,Python,2,Published
+Penetration Tester,Ethical Hacking & Penetration Testing,5,Published
+Penetration Tester,Web Application Security,4,Published
+Penetration Tester,Network Security,4,Published
+Penetration Tester,Computer Networks,4,Published
+Penetration Tester,Linux & Shell,4,Published
+Penetration Tester,Python,3,Published
+Penetration Tester,Cryptography,3,Published
+Penetration Tester,Communication,3,Published
+Blockchain Developer,Blockchain Fundamentals,4,Published
+Blockchain Developer,Smart Contracts (Solidity),4,Published
+Blockchain Developer,JavaScript,3,Published
+Blockchain Developer,Cryptography,3,Published
+Blockchain Developer,Data Structures,3,Published
+Blockchain Developer,React,2,Published
+Blockchain Developer,Git & GitHub,3,Published
+Game Developer,Unity & Game Development,4,Published
+Game Developer,C#,4,Published
+Game Developer,C++,3,Published
+Game Developer,Computer Graphics,3,Published
+Game Developer,Data Structures,3,Published
+Game Developer,Linear Algebra,3,Published
+Game Developer,Problem Solving,3,Published
+Game Developer,Git & GitHub,3,Published
+Embedded Software Engineer,Embedded C,5,Published
+Embedded Software Engineer,C Programming,4,Published
+Embedded Software Engineer,Microprocessors & Microcontrollers,4,Published
+Embedded Software Engineer,RTOS,3,Published
+Embedded Software Engineer,Digital Electronics,3,Published
+Embedded Software Engineer,Operating Systems,3,Published
+Embedded Software Engineer,Embedded Linux,2,Published
+Embedded Software Engineer,Data Structures,3,Published
+Embedded Software Engineer,Git & GitHub,3,Published
+Machine Learning Engineer,Python,4,Published
+Machine Learning Engineer,Machine Learning,4,Published
+Machine Learning Engineer,Pandas & NumPy,4,Published
+Machine Learning Engineer,Deep Learning,3,Published
+Machine Learning Engineer,TensorFlow & PyTorch,3,Published
+Machine Learning Engineer,Statistics,3,Published
+Machine Learning Engineer,Linear Algebra,3,Published
+Machine Learning Engineer,MLOps,2,Published
+Machine Learning Engineer,Data Structures,3,Published
+Machine Learning Engineer,Git & GitHub,3,Published
+Data Scientist,Python,4,Published
+Data Scientist,Statistics,4,Published
+Data Scientist,Machine Learning,4,Published
+Data Scientist,Pandas & NumPy,4,Published
+Data Scientist,SQL,4,Published
+Data Scientist,Data Visualization,4,Published
+Data Scientist,Probability Theory,3,Published
+Data Scientist,Data Mining,2,Published
+Data Scientist,Time Series Analysis,2,Published
+Data Scientist,Communication,4,Published
+Generative AI Engineer,Python,4,Published
+Generative AI Engineer,Deep Learning,4,Published
+Generative AI Engineer,Natural Language Processing,3,Published
+Generative AI Engineer,Generative AI & LLMs,5,Published
+Generative AI Engineer,Prompt Engineering,4,Published
+Generative AI Engineer,TensorFlow & PyTorch,3,Published
+Generative AI Engineer,REST APIs,3,Published
+Generative AI Engineer,AI Ethics & Responsible AI,2,Published
+Generative AI Engineer,Docker,2,Published
+NLP Engineer,Natural Language Processing,5,Published
+NLP Engineer,Deep Learning,4,Published
+NLP Engineer,Python,4,Published
+NLP Engineer,Machine Learning,4,Published
+NLP Engineer,TensorFlow & PyTorch,4,Published
+NLP Engineer,Generative AI & LLMs,3,Published
+NLP Engineer,Statistics,3,Published
+NLP Engineer,Linear Algebra,3,Published
+Computer Vision Engineer,Computer Vision,5,Published
+Computer Vision Engineer,Deep Learning,4,Published
+Computer Vision Engineer,Python,4,Published
+Computer Vision Engineer,Image Processing,4,Published
+Computer Vision Engineer,TensorFlow & PyTorch,4,Published
+Computer Vision Engineer,Linear Algebra,4,Published
+Computer Vision Engineer,Machine Learning,3,Published
+Computer Vision Engineer,C++,2,Published
+Data Engineer,Python,4,Published
+Data Engineer,SQL,5,Published
+Data Engineer,Data Engineering,4,Published
+Data Engineer,Data Warehousing & ETL,4,Published
+Data Engineer,Big Data Technologies,3,Published
+Data Engineer,Data Modelling,3,Published
+Data Engineer,Cloud Fundamentals,3,Published
+Data Engineer,Linux & Shell,3,Published
+Data Engineer,Git & GitHub,3,Published
+MLOps Engineer,MLOps,4,Published
+MLOps Engineer,Docker,4,Published
+MLOps Engineer,Kubernetes,3,Published
+MLOps Engineer,CI/CD,4,Published
+MLOps Engineer,Python,4,Published
+MLOps Engineer,Machine Learning,3,Published
+MLOps Engineer,Cloud Fundamentals,3,Published
+MLOps Engineer,Linux & Shell,3,Published
+MLOps Engineer,Monitoring & Observability,3,Published
+Business Intelligence Analyst,SQL,4,Published
+Business Intelligence Analyst,Power BI,4,Published
+Business Intelligence Analyst,Tableau,3,Published
+Business Intelligence Analyst,Data Visualization,4,Published
+Business Intelligence Analyst,Excel,4,Published
+Business Intelligence Analyst,Data Modelling,3,Published
+Business Intelligence Analyst,Data Warehousing & ETL,3,Published
+Business Intelligence Analyst,Business Analytics,3,Published
+Business Intelligence Analyst,Communication,3,Published
+AI Research Engineer,Deep Learning,5,Published
+AI Research Engineer,Machine Learning,5,Published
+AI Research Engineer,Linear Algebra,4,Published
+AI Research Engineer,Calculus,4,Published
+AI Research Engineer,Probability Theory,4,Published
+AI Research Engineer,Optimization Techniques,4,Published
+AI Research Engineer,Python,4,Published
+AI Research Engineer,TensorFlow & PyTorch,4,Published
+AI Research Engineer,Reinforcement Learning,3,Published
+AI Research Engineer,Research Methodology,3,Published
+AI Research Engineer,Technical Writing,3,Published
+AI Research Engineer,AI Ethics & Responsible AI,2,Published
+Business Analyst,Business Analytics,4,Published
+Business Analyst,Business Process Modelling,4,Published
+Business Analyst,Requirements Engineering,4,Published
+Business Analyst,SQL,3,Published
+Business Analyst,Excel,4,Published
+Business Analyst,Data Visualization,3,Published
+Business Analyst,Communication,4,Published
+Business Analyst,Agile & Scrum,3,Published
+Business Analyst,Presentation Skills,3,Published
+SAP Consultant,ERP Systems (SAP),4,Published
+SAP Consultant,Business Process Modelling,4,Published
+SAP Consultant,SQL,3,Published
+SAP Consultant,Database Management Systems,3,Published
+SAP Consultant,Requirements Engineering,3,Published
+SAP Consultant,Accounting & Finance Fundamentals,3,Published
+SAP Consultant,Communication,4,Published
+SAP Consultant,Project Management,2,Published
+IT Consultant,Communication,4,Published
+IT Consultant,Business Process Modelling,3,Published
+IT Consultant,Project Management,3,Published
+IT Consultant,Presentation Skills,4,Published
+IT Consultant,Business Analytics,3,Published
+IT Consultant,Requirements Engineering,3,Published
+IT Consultant,Critical Thinking,4,Published
+IT Consultant,Cloud Fundamentals,2,Published
+IT Consultant,IT Service Management (ITIL),2,Published
+FinTech Analyst,Financial Modelling,4,Published
+FinTech Analyst,Accounting & Finance Fundamentals,4,Published
+FinTech Analyst,Excel,4,Published
+FinTech Analyst,SQL,3,Published
+FinTech Analyst,Python,3,Published
+FinTech Analyst,Statistics,3,Published
+FinTech Analyst,Data Visualization,3,Published
+FinTech Analyst,Microeconomics & Business Economics,3,Published
+FinTech Analyst,Time Series Analysis,2,Published
+FinTech Analyst,Blockchain Fundamentals,2,Published
+Product Manager,Product Management,4,Published
+Product Manager,Agile & Scrum,4,Published
+Product Manager,Business Analytics,3,Published
+Product Manager,User Research,3,Published
+Product Manager,Requirements Engineering,3,Published
+Product Manager,Communication,4,Published
+Product Manager,Presentation Skills,3,Published
+Product Manager,Leadership,3,Published
+Product Manager,SQL,2,Published
+IT Project Manager,Project Management,4,Published
+IT Project Manager,Agile & Scrum,4,Published
+IT Project Manager,Communication,4,Published
+IT Project Manager,Leadership,4,Published
+IT Project Manager,Software Engineering,3,Published
+IT Project Manager,Requirements Engineering,3,Published
+IT Project Manager,Presentation Skills,3,Published
+IT Project Manager,Teamwork & Collaboration,3,Published
+IT Project Manager,Time Management,3,Published
+Startup Founder,Entrepreneurship & Startups,4,Published
+Startup Founder,Product Management,3,Published
+Startup Founder,Communication,4,Published
+Startup Founder,Leadership,4,Published
+Startup Founder,Digital Marketing,3,Published
+Startup Founder,Marketing Analytics,2,Published
+Startup Founder,Financial Modelling,2,Published
+Startup Founder,Microeconomics & Business Economics,3,Published
+Startup Founder,Presentation Skills,3,Published
+UI/UX Designer,UI/UX Design,5,Published
+UI/UX Designer,Figma,4,Published
+UI/UX Designer,User Research,4,Published
+UI/UX Designer,Design Thinking,4,Published
+UI/UX Designer,Human-Computer Interaction,3,Published
+UI/UX Designer,Graphic Design,3,Published
+UI/UX Designer,HTML & CSS,3,Published
+UI/UX Designer,Communication,4,Published
+UI/UX Designer,Presentation Skills,3,Published
+Product Designer,UI/UX Design,4,Published
+Product Designer,Figma,4,Published
+Product Designer,Design Thinking,4,Published
+Product Designer,User Research,3,Published
+Product Designer,Graphic Design,3,Published
+Product Designer,Product Management,2,Published
+Product Designer,Agile & Scrum,2,Published
+Product Designer,HTML & CSS,2,Published
+Product Designer,Communication,4,Published
+Graphic & Motion Designer,Graphic Design,5,Published
+Graphic & Motion Designer,Video Editing & Motion Graphics,4,Published
+Graphic & Motion Designer,Figma,3,Published
+Graphic & Motion Designer,3D Modelling (Blender),2,Published
+Graphic & Motion Designer,Design Thinking,3,Published
+Graphic & Motion Designer,Communication,3,Published
+Graphic & Motion Designer,Time Management,3,Published
+3D Artist & Animator,3D Modelling (Blender),5,Published
+3D Artist & Animator,Graphic Design,3,Published
+3D Artist & Animator,Video Editing & Motion Graphics,3,Published
+3D Artist & Animator,Computer Graphics,3,Published
+3D Artist & Animator,Unity & Game Development,2,Published
+3D Artist & Animator,Communication,3,Published
+3D Artist & Animator,Time Management,3,Published
+AR/VR Developer,AR/VR Development,4,Published
+AR/VR Developer,Unity & Game Development,4,Published
+AR/VR Developer,C#,4,Published
+AR/VR Developer,3D Modelling (Blender),3,Published
+AR/VR Developer,Computer Graphics,3,Published
+AR/VR Developer,Linear Algebra,3,Published
+AR/VR Developer,Human-Computer Interaction,3,Published
+AR/VR Developer,Git & GitHub,3,Published
+Embedded Systems Engineer,Embedded C,5,Published
+Embedded Systems Engineer,Microprocessors & Microcontrollers,5,Published
+Embedded Systems Engineer,Digital Electronics,4,Published
+Embedded Systems Engineer,RTOS,3,Published
+Embedded Systems Engineer,C Programming,4,Published
+Embedded Systems Engineer,IoT Development,3,Published
+Embedded Systems Engineer,Sensors & Instrumentation,3,Published
+Embedded Systems Engineer,Circuit Analysis,3,Published
+Embedded Systems Engineer,PCB Design,2,Published
+Embedded Systems Engineer,Git & GitHub,3,Published
+VLSI Design Engineer,VLSI Design,5,Published
+VLSI Design Engineer,Hardware Description Languages (Verilog/VHDL),5,Published
+VLSI Design Engineer,Digital Electronics,5,Published
+VLSI Design Engineer,Semiconductor Device Physics,4,Published
+VLSI Design Engineer,Circuit Simulation (SPICE),3,Published
+VLSI Design Engineer,Analog Electronics,3,Published
+VLSI Design Engineer,Computer Organization & Architecture,3,Published
+VLSI Design Engineer,Linux & Shell,3,Published
+VLSI Design Engineer,Python,2,Published
+Design Verification Engineer,Design Verification (SystemVerilog/UVM),5,Published
+Design Verification Engineer,Hardware Description Languages (Verilog/VHDL),4,Published
+Design Verification Engineer,Digital Electronics,4,Published
+Design Verification Engineer,Object-Oriented Programming,4,Published
+Design Verification Engineer,Computer Organization & Architecture,4,Published
+Design Verification Engineer,Linux & Shell,3,Published
+Design Verification Engineer,Python,3,Published
+Design Verification Engineer,Problem Solving,3,Published
+FPGA Engineer,FPGA Design,5,Published
+FPGA Engineer,Hardware Description Languages (Verilog/VHDL),5,Published
+FPGA Engineer,Digital Electronics,5,Published
+FPGA Engineer,Computer Organization & Architecture,3,Published
+FPGA Engineer,Microprocessors & Microcontrollers,3,Published
+FPGA Engineer,Digital Signal Processing,3,Published
+FPGA Engineer,Embedded C,2,Published
+Analog IC Design Engineer,Analog IC Design,5,Published
+Analog IC Design Engineer,Analog Electronics,5,Published
+Analog IC Design Engineer,Semiconductor Device Physics,4,Published
+Analog IC Design Engineer,Circuit Analysis,4,Published
+Analog IC Design Engineer,Circuit Simulation (SPICE),4,Published
+Analog IC Design Engineer,Signals & Systems,3,Published
+Analog IC Design Engineer,MATLAB & Simulink,3,Published
+Analog IC Design Engineer,Linux & Shell,2,Published
+IoT Engineer,IoT Development,5,Published
+IoT Engineer,Embedded C,4,Published
+IoT Engineer,Microprocessors & Microcontrollers,4,Published
+IoT Engineer,Sensors & Instrumentation,4,Published
+IoT Engineer,Computer Networks,3,Published
+IoT Engineer,Wireless Communication,3,Published
+IoT Engineer,Cloud Fundamentals,3,Published
+IoT Engineer,Python,3,Published
+IoT Engineer,REST APIs,2,Published
+Wireless & Telecom Engineer,Wireless Communication,5,Published
+Wireless & Telecom Engineer,Digital Communication,5,Published
+Wireless & Telecom Engineer,Communication Systems,4,Published
+Wireless & Telecom Engineer,Computer Networks,4,Published
+Wireless & Telecom Engineer,Signals & Systems,4,Published
+Wireless & Telecom Engineer,Antenna & RF Engineering,3,Published
+Wireless & Telecom Engineer,MATLAB & Simulink,3,Published
+Wireless & Telecom Engineer,Optical Fiber Communication,2,Published
+Wireless & Telecom Engineer,Python,2,Published
+RF & Antenna Engineer,Antenna & RF Engineering,5,Published
+RF & Antenna Engineer,Electromagnetics,5,Published
+RF & Antenna Engineer,Communication Systems,4,Published
+RF & Antenna Engineer,Circuit Analysis,3,Published
+RF & Antenna Engineer,Signals & Systems,3,Published
+RF & Antenna Engineer,Wireless Communication,3,Published
+RF & Antenna Engineer,MATLAB & Simulink,4,Published
+Signal Processing Engineer,Digital Signal Processing,5,Published
+Signal Processing Engineer,Signals & Systems,5,Published
+Signal Processing Engineer,MATLAB & Simulink,4,Published
+Signal Processing Engineer,Linear Algebra,4,Published
+Signal Processing Engineer,Python,3,Published
+Signal Processing Engineer,Image Processing,3,Published
+Signal Processing Engineer,Probability Theory,3,Published
+Signal Processing Engineer,C Programming,3,Published
+Signal Processing Engineer,Communication Systems,3,Published
+PCB Design Engineer,PCB Design,5,Published
+PCB Design Engineer,Analog Electronics,4,Published
+PCB Design Engineer,Digital Electronics,4,Published
+PCB Design Engineer,Circuit Analysis,4,Published
+PCB Design Engineer,Circuit Simulation (SPICE),3,Published
+PCB Design Engineer,Power Electronics,2,Published
+PCB Design Engineer,Electromagnetics,2,Published
+PCB Design Engineer,Communication,3,Published
+Robotics Engineer,Robotics & ROS,5,Published
+Robotics Engineer,Control Systems,4,Published
+Robotics Engineer,Python,4,Published
+Robotics Engineer,C++,4,Published
+Robotics Engineer,Sensors & Instrumentation,4,Published
+Robotics Engineer,Linear Algebra,4,Published
+Robotics Engineer,Mechatronics,3,Published
+Robotics Engineer,Embedded C,3,Published
+Robotics Engineer,Linux & Shell,3,Published
+Robotics Engineer,Computer Vision,2,Published
+Control Systems Engineer,Control Systems,5,Published
+Control Systems Engineer,MATLAB & Simulink,5,Published
+Control Systems Engineer,Signals & Systems,4,Published
+Control Systems Engineer,Calculus,4,Published
+Control Systems Engineer,Linear Algebra,3,Published
+Control Systems Engineer,Sensors & Instrumentation,3,Published
+Control Systems Engineer,PLC & SCADA,2,Published
+Control Systems Engineer,Embedded C,2,Published
+Control Systems Engineer,Python,2,Published
+Power Electronics Engineer,Power Electronics,5,Published
+Power Electronics Engineer,Analog Electronics,4,Published
+Power Electronics Engineer,Circuit Analysis,4,Published
+Power Electronics Engineer,Circuit Simulation (SPICE),4,Published
+Power Electronics Engineer,Control Systems,3,Published
+Power Electronics Engineer,Electrical Machines & Drives,3,Published
+Power Electronics Engineer,MATLAB & Simulink,3,Published
+Power Electronics Engineer,PCB Design,3,Published
+Power Electronics Engineer,Embedded C,2,Published
+Industrial Automation Engineer,PLC & SCADA,5,Published
+Industrial Automation Engineer,Control Systems,4,Published
+Industrial Automation Engineer,Sensors & Instrumentation,4,Published
+Industrial Automation Engineer,Electrical Machines & Drives,3,Published
+Industrial Automation Engineer,Hydraulics & Pneumatics,3,Published
+Industrial Automation Engineer,Digital Electronics,3,Published
+Industrial Automation Engineer,Mechatronics,3,Published
+Industrial Automation Engineer,Communication,3,Published
+Mechanical Design Engineer,Machine Design,5,Published
+Mechanical Design Engineer,SolidWorks,4,Published
+Mechanical Design Engineer,Engineering Drawing,4,Published
+Mechanical Design Engineer,GD&T,4,Published
+Mechanical Design Engineer,Strength of Materials,4,Published
+Mechanical Design Engineer,Theory of Machines,4,Published
+Mechanical Design Engineer,Materials Science,3,Published
+Mechanical Design Engineer,Manufacturing Processes,3,Published
+Mechanical Design Engineer,Product Design & Development,3,Published
+Mechanical Design Engineer,AutoCAD,3,Published
+CAE Analyst,Finite Element Analysis (ANSYS),5,Published
+CAE Analyst,Strength of Materials,4,Published
+CAE Analyst,Numerical Methods,4,Published
+CAE Analyst,Engineering Mechanics,4,Published
+CAE Analyst,SolidWorks,3,Published
+CAE Analyst,Materials Science,3,Published
+CAE Analyst,Machine Design,3,Published
+CAE Analyst,Python,2,Published
+CAE Analyst,Communication,3,Published
+CFD Analyst,Computational Fluid Dynamics,5,Published
+CFD Analyst,Fluid Mechanics,5,Published
+CFD Analyst,Heat Transfer,4,Published
+CFD Analyst,Thermodynamics,4,Published
+CFD Analyst,Numerical Methods,4,Published
+CFD Analyst,MATLAB & Simulink,2,Published
+CFD Analyst,Python,2,Published
+CFD Analyst,Linux & Shell,2,Published
+CFD Analyst,Communication,3,Published
+Manufacturing Engineer,Manufacturing Processes,5,Published
+Manufacturing Engineer,CNC Machining & CAM,4,Published
+Manufacturing Engineer,Metrology & Quality Control,4,Published
+Manufacturing Engineer,GD&T,3,Published
+Manufacturing Engineer,Lean Six Sigma,3,Published
+Manufacturing Engineer,Materials Science,3,Published
+Manufacturing Engineer,AutoCAD,3,Published
+Manufacturing Engineer,Industrial Engineering & Operations,3,Published
+Manufacturing Engineer,Additive Manufacturing,2,Published
+Automotive Engineer,Automotive Engineering,5,Published
+Automotive Engineer,Thermodynamics,4,Published
+Automotive Engineer,Theory of Machines,4,Published
+Automotive Engineer,Machine Design,3,Published
+Automotive Engineer,Fluid Mechanics,3,Published
+Automotive Engineer,Heat Transfer,3,Published
+Automotive Engineer,Materials Science,3,Published
+Automotive Engineer,CATIA,3,Published
+Automotive Engineer,Electric Vehicle Technology,2,Published
+Electric Vehicle Engineer,Electric Vehicle Technology,5,Published
+Electric Vehicle Engineer,Power Electronics,4,Published
+Electric Vehicle Engineer,Electrical Machines & Drives,4,Published
+Electric Vehicle Engineer,MATLAB & Simulink,4,Published
+Electric Vehicle Engineer,Control Systems,3,Published
+Electric Vehicle Engineer,Automotive Engineering,3,Published
+Electric Vehicle Engineer,Embedded C,3,Published
+Electric Vehicle Engineer,Thermodynamics,3,Published
+Electric Vehicle Engineer,Circuit Analysis,3,Published
+Thermal & HVAC Engineer,HVAC & Refrigeration,5,Published
+Thermal & HVAC Engineer,Thermodynamics,5,Published
+Thermal & HVAC Engineer,Heat Transfer,5,Published
+Thermal & HVAC Engineer,Fluid Mechanics,4,Published
+Thermal & HVAC Engineer,AutoCAD,3,Published
+Thermal & HVAC Engineer,Computational Fluid Dynamics,2,Published
+Thermal & HVAC Engineer,Renewable Energy Systems,2,Published
+Thermal & HVAC Engineer,Communication,3,Published
+Mechatronics Engineer,Mechatronics,5,Published
+Mechatronics Engineer,Control Systems,4,Published
+Mechatronics Engineer,Microprocessors & Microcontrollers,4,Published
+Mechatronics Engineer,Sensors & Instrumentation,4,Published
+Mechatronics Engineer,Embedded C,3,Published
+Mechatronics Engineer,SolidWorks,3,Published
+Mechatronics Engineer,PLC & SCADA,3,Published
+Mechatronics Engineer,Robotics & ROS,3,Published
+Mechatronics Engineer,Python,3,Published
+Quality Engineer,Metrology & Quality Control,5,Published
+Quality Engineer,Lean Six Sigma,4,Published
+Quality Engineer,Statistics,4,Published
+Quality Engineer,GD&T,4,Published
+Quality Engineer,Manufacturing Processes,3,Published
+Quality Engineer,Materials Science,3,Published
+Quality Engineer,Excel,3,Published
+Quality Engineer,Communication,3,Published
+Operations & Supply Chain Analyst,Supply Chain Management,4,Published
+Operations & Supply Chain Analyst,Industrial Engineering & Operations,4,Published
+Operations & Supply Chain Analyst,Excel,4,Published
+Operations & Supply Chain Analyst,Lean Six Sigma,3,Published
+Operations & Supply Chain Analyst,Statistics,3,Published
+Operations & Supply Chain Analyst,Business Analytics,3,Published
+Operations & Supply Chain Analyst,Project Management,3,Published
+Operations & Supply Chain Analyst,SQL,2,Published
+Operations & Supply Chain Analyst,Communication,3,Published
+Maintenance & Reliability Engineer,Maintenance & Reliability Engineering,5,Published
+Maintenance & Reliability Engineer,Theory of Machines,4,Published
+Maintenance & Reliability Engineer,Hydraulics & Pneumatics,4,Published
+Maintenance & Reliability Engineer,Materials Science,3,Published
+Maintenance & Reliability Engineer,Statistics,3,Published
+Maintenance & Reliability Engineer,PLC & SCADA,3,Published
+Maintenance & Reliability Engineer,Engineering Drawing,3,Published
+Maintenance & Reliability Engineer,Lean Six Sigma,2,Published
+Renewable Energy Engineer,Renewable Energy Systems,5,Published
+Renewable Energy Engineer,Thermodynamics,4,Published
+Renewable Energy Engineer,Heat Transfer,3,Published
+Renewable Energy Engineer,Fluid Mechanics,3,Published
+Renewable Energy Engineer,Power Electronics,3,Published
+Renewable Energy Engineer,Electrical Machines & Drives,3,Published
+Renewable Energy Engineer,MATLAB & Simulink,3,Published
+Renewable Energy Engineer,Project Management,3,Published
+Industrial Engineer,Industrial Engineering & Operations,5,Published
+Industrial Engineer,Lean Six Sigma,4,Published
+Industrial Engineer,Statistics,4,Published
+Industrial Engineer,Excel,4,Published
+Industrial Engineer,Supply Chain Management,3,Published
+Industrial Engineer,Manufacturing Processes,3,Published
+Industrial Engineer,Project Management,3,Published
+Industrial Engineer,Business Analytics,2,Published
+Industrial Engineer,Python,2,Published
+Additive Manufacturing Engineer,Additive Manufacturing,5,Published
+Additive Manufacturing Engineer,SolidWorks,4,Published
+Additive Manufacturing Engineer,Materials Science,4,Published
+Additive Manufacturing Engineer,Manufacturing Processes,4,Published
+Additive Manufacturing Engineer,GD&T,3,Published
+Additive Manufacturing Engineer,Product Design & Development,3,Published
+Additive Manufacturing Engineer,Engineering Drawing,3,Published
+Additive Manufacturing Engineer,Finite Element Analysis (ANSYS),2,Published
+Campus Placement Aspirant,Aptitude & Logical Reasoning,4,Published
+Campus Placement Aspirant,Resume & Interview Preparation,4,Published
+Campus Placement Aspirant,Communication,4,Published
+Campus Placement Aspirant,Problem Solving,3,Published
+Campus Placement Aspirant,Teamwork & Collaboration,3,Published
+Campus Placement Aspirant,Presentation Skills,3,Published
+Campus Placement Aspirant,Time Management,3,Published
+Research Scholar (MS/PhD Aspirant),Research Methodology,4,Published
+Research Scholar (MS/PhD Aspirant),Technical Writing,4,Published
+Research Scholar (MS/PhD Aspirant),Critical Thinking,4,Published
+Research Scholar (MS/PhD Aspirant),Calculus,3,Published
+Research Scholar (MS/PhD Aspirant),Linear Algebra,3,Published
+Research Scholar (MS/PhD Aspirant),Probability Theory,3,Published
+Research Scholar (MS/PhD Aspirant),Communication,3,Published
+Research Scholar (MS/PhD Aspirant),Presentation Skills,3,Published

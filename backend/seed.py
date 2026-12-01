@@ -417,3 +417,13 @@ def seed_all(db: Session | None = None) -> None:
 if __name__ == "__main__":
     seed_all()
     print("Seed completed successfully.")
+
+    # Load the starter catalog from data/csv (all branches' skills, career goals, goal skills, prerequisites).
+    from app.services.catalog_loader import load_catalog
+
+    _db = SessionLocal()
+    try:
+        for _table, _counts in load_catalog(_db).items():
+            print(f"catalog {_table:14s} {_counts}")
+    finally:
+        _db.close()

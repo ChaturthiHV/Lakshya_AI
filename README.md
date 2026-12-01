@@ -26,6 +26,17 @@ Open `http://localhost:5173`. Click **Sign in / Demo** in the top bar for one-cl
 - **College Admin**: `admin@lakshya.edu` / `Admin@123`
 - **Super Admin**: `superadmin@lakshya.edu` / `Admin@123`
 
+### Starter catalog (skills, career goals, prerequisites)
+`data/csv/` holds the starter catalog for CSE, ISE, AIML, AIDS, ECE, Mechanical, CSD and CSBS:
+181 skills, 70 career goals, 597 goal-skill requirements (levels 1-5) and 182 skill prerequisites.
+```bash
+cd backend
+python seed.py                              # seeds demo data, then loads data/csv
+python -m app.services.catalog_loader       # (re)load only the CSVs into an existing database
+```
+Rows refer to each other by name, the load is all-or-nothing, prerequisite cycles are rejected, and re-running
+updates matching rows instead of duplicating them. Edit the CSVs and run the loader again to change the catalog.
+
 ### 3. Tests
 ```bash
 pytest backend/tests -v
