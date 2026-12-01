@@ -10,7 +10,7 @@ function AdminGuard({ children }) {
     return (
       <Empty
         t="Admin access required"
-        d="Click 'Sign in / Demo' in the top bar and choose RVIT College Admin or Super Admin (or sign in with an admin account)."
+        d="Sign in with an admin account to manage content."
       />
     )
   }

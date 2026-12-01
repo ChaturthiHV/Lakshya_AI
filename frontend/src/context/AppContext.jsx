@@ -51,15 +51,22 @@ export function AppProvider({ children }) {
     refreshMe()
   }, [refreshMeta, refreshMe])
 
-  const login = async (email, password) => {
-    const res = await api('/api/auth/login', { method: 'POST', body: { email, password } })
+  const login = async (email, password, portal) => {
+    const res = await api('/api/auth/login', { method: 'POST', body: { email, password, portal } })
     setToken(res.access_token)
     setUser(res.user)
     return res.user
   }
 
-  const register = async (payload) => {
-    const res = await api('/api/auth/register', { method: 'POST', body: payload })
+  const registerStudent = async (payload) => {
+    const res = await api('/api/auth/student/register', { method: 'POST', body: payload })
+    setToken(res.access_token)
+    setUser(res.user)
+    return res.user
+  }
+
+  const registerAdmin = async (payload) => {
+    const res = await api('/api/auth/admin/register', { method: 'POST', body: payload })
     setToken(res.access_token)
     setUser(res.user)
     return res.user
@@ -101,7 +108,8 @@ export function AppProvider({ children }) {
         toastMsg,
         toast,
         login,
-        register,
+        registerStudent,
+        registerAdmin,
         logout,
         refreshMe,
         refreshMeta,

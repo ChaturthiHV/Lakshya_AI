@@ -1,5 +1,4 @@
 """Student Career features (K1-K22): Skills, Diagnostic quiz, Prerequisite graph, Drives, Campus Fit, Off-campus, Paste JD, Courses, Projects."""
-from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional

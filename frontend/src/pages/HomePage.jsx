@@ -31,7 +31,7 @@ export function HomePage() {
     return (
       <Empty
         t="Welcome to Lakshya AI"
-        d="Academic and Career Balance Planner. Click 'Sign in / Demo' in the top bar to open the seeded student or admin workspace."
+        d="Academic and Career Balance Planner. Sign in to open your workspace."
       />
     )
   }

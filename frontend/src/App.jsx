@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react'
-import { NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api } from './api'
 import { useApp } from './context/AppContext'
 import { Modal } from './ui'
 import { AuthModal } from './pages/AuthModal'
+import { AuthPage } from './pages/AuthPage'
 import { HomePage } from './pages/HomePage'
 import { StudyPage } from './pages/StudyPage'
 import { SkillsPage } from './pages/SkillsPage'
@@ -43,7 +44,7 @@ const TITLES = {
 }
 
 export default function App() {
-  const { user, theme, setTheme, toggleAI, toastMsg, toast } = useApp()
+  const { user, loading, theme, setTheme, toggleAI, logout, toastMsg, toast } = useApp()
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const isAdminRoute = pathname.startsWith('/admin')
@@ -64,18 +65,6 @@ export default function App() {
       .then((d) => setNotices(d.notices || []))
       .catch(() => {})
   }, [user, pathname])
-
-  const switchRole = (target) => {
-    if (target === 'admin') {
-      if (user && !['college_admin', 'super_admin'].includes(user.role)) {
-        toast('Switch to an Admin demo account in Sign in / Demo to edit admin tables.')
-        setAuthOpen(true)
-      }
-      navigate('/admin')
-    } else {
-      navigate('/')
-    }
-  }
 
   const runSearch = async (e) => {
     e.preventDefault()
@@ -110,6 +99,13 @@ export default function App() {
     ['Free Stack', 'React + FastAPI + Neon + Gemini'],
   ]
 
+  if (loading) return <div className="p-6 mut">Loading...</div>
+  if (!user) return <AuthPage />
+
+  const isAdminUser = ['college_admin', 'super_admin'].includes(user.role)
+  if (isAdminUser && !isAdminRoute) return <Navigate to="/admin" replace />
+  if (!isAdminUser && isAdminRoute) return <Navigate to="/" replace />
+
   return (
     <div className="app">
       <aside>
@@ -118,14 +114,10 @@ export default function App() {
           Lakshya AI
         </div>
 
-        <div className={`role ${roleTab === 'admin' ? 'adm' : ''}`}>
-          <b />
-          <button type="button" className={roleTab === 'student' ? 'on' : ''} onClick={() => switchRole('student')}>
-            Student
-          </button>
-          <button type="button" className={roleTab === 'admin' ? 'on' : ''} onClick={() => switchRole('admin')}>
-            Admin
-          </button>
+        <div className="side-role">
+          <span className={`chip ${isAdminUser ? 'car' : 'ok'}`} style={{ transform: 'none' }}>
+            {isAdminUser ? 'Admin dashboard' : 'Student dashboard'}
+          </span>
         </div>
 
         <nav>
@@ -134,6 +126,13 @@ export default function App() {
               {lbl}
             </NavLink>
           ))}
+          <div className="nav-sep" />
+          <button type="button" className="nav-btn" onClick={() => setAuthOpen(true)}>
+            Profile
+          </button>
+          <button type="button" className="nav-btn logout" onClick={logout}>
+            Logout
+          </button>
         </nav>
 
         <div className="side-foot">
@@ -187,7 +186,7 @@ export default function App() {
           </button>
 
           <button type="button" className="pill" onClick={() => setAuthOpen(true)}>
-            {user ? 'Profile / Account' : 'Sign in / Demo'}
+            Profile / Account
           </button>
         </div>
 
@@ -211,6 +210,12 @@ export default function App() {
             {lbl}
           </NavLink>
         ))}
+        <button type="button" onClick={() => setAuthOpen(true)}>
+          Profile
+        </button>
+        <button type="button" onClick={logout}>
+          Logout
+        </button>
       </nav>
 
       <div id="cop">

@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
+from pathlib import Path
+import sys
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,13 +21,24 @@ from .models import User
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    backend_dir = str(Path(__file__).resolve().parents[1])
+    if backend_dir not in sys.path:
+        sys.path.insert(0, backend_dir)
     db = SessionLocal()
     try:
-        if not db.query(User).first():
-            from seed import seed_all
-            seed_all(db)
+        from seed import ensure_roster_branches, seed_all
+        seed_all(db)  # catalog content only; no demo accounts
+        ensure_roster_branches(db)
+        # Remove demo accounts left over from older databases.
+        for email in ("ananya@lakshya.edu", "admin@lakshya.edu", "superadmin@lakshya.edu"):
+            old = db.query(User).filter(User.email == email).first()
+            if old:
+                db.delete(old)
+        db.commit()
+        from .services.roster_loader import load_roster
+        load_roster(db)
     except Exception:
-        pass
+        logging.exception("Startup seed/roster sync failed")
     finally:
         db.close()
     yield

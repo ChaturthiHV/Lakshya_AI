@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
@@ -68,7 +71,7 @@ class Settings(BaseSettings):
             elif url.startswith("postgresql://") and "+psycopg" not in url:
                 url = url.replace("postgresql://", "postgresql+psycopg://", 1)
             return url
-        return "sqlite:///./lakshya_dev.db"
+        return f"sqlite:///{(BACKEND_DIR / 'lakshya_dev.db').as_posix()}"
 
     @property
     def cors_origin_list(self) -> list[str]:

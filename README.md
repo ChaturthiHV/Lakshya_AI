@@ -21,10 +21,14 @@ cd frontend
 npm install
 npm run dev
 ```
-Open `http://localhost:5173`. Click **Sign in / Demo** in the top bar for one-click access to:
-- **Student**: `ananya@lakshya.edu` / `Student@123`
-- **College Admin**: `admin@lakshya.edu` / `Admin@123`
-- **Super Admin**: `superadmin@lakshya.edu` / `Admin@123`
+Open `http://localhost:5173`. You land on the Login / Register page (Student and Admin tabs).
+
+**Registration**
+- Student: pick Semester, Branch, search your USN; name, phone and email fill in from `data/csv/05_student_roster.csv` (loaded automatically on backend start), then set a password.
+- Admin: only Chaturthi (chaturthihvphotos@gmail.com) can register; she sets her own password.
+- If you already have a `lakshya_dev.db`, delete it (or run `alembic upgrade head`) so the new columns/table exist.
+
+There are no demo accounts. The student list comes from the college sheet and the admin is Chaturthi, who registers on first use.
 
 ### Starter catalog (skills, career goals, prerequisites)
 `data/csv/` holds the starter catalog for CSE, ISE, AIML, AIDS, ECE, Mechanical, CSD and CSBS:

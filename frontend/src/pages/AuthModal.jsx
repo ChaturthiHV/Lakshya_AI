@@ -3,13 +3,8 @@ import { api } from '../api'
 import { useApp } from '../context/AppContext'
 
 export function AuthModal({ onClose }) {
-  const { user, meta, login, register, logout, refreshMe, toast } = useApp()
-  const [tab, setTab] = useState(user ? 'profile' : 'login')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [name, setName] = useState('')
-  const [consent, setConsent] = useState(true)
-  const [aiOn, setAiOn] = useState(true)
+  const { user, meta, logout, refreshMe, toast } = useApp()
+  const [tab, setTab] = useState(user?.role === 'student' ? 'profile' : 'account')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
@@ -30,56 +25,6 @@ export function AuthModal({ onClose }) {
     career_goal_text: '',
     target_package_lpa: p.target_package_lpa ?? '',
   })
-
-  const quickDemo = async (demoEmail, demoPass) => {
-    setBusy(true)
-    setErr('')
-    try {
-      await login(demoEmail, demoPass)
-      toast(`Signed in as ${demoEmail}`)
-      onClose()
-    } catch (e) {
-      setErr(e.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleLogin = async (e) => {
-    e.preventDefault()
-    setBusy(true)
-    setErr('')
-    try {
-      await login(email, password)
-      toast('Signed in!')
-      onClose()
-    } catch (ex) {
-      setErr(ex.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleRegister = async (e) => {
-    e.preventDefault()
-    setBusy(true)
-    setErr('')
-    try {
-      await register({
-        email,
-        name,
-        password,
-        consent_accepted: consent,
-        ai_enabled: aiOn,
-      })
-      toast('Account created! Subjects auto-loaded.')
-      onClose()
-    } catch (ex) {
-      setErr(ex.message)
-    } finally {
-      setBusy(false)
-    }
-  }
 
   const saveProfile = async (e) => {
     e.preventDefault()
@@ -120,91 +65,28 @@ export function AuthModal({ onClose }) {
   return (
     <div className="grid gap-4">
       <div className="tabs mb-0">
-        {!user && (
-          <>
-            <button type="button" className={tab === 'login' ? 'on' : ''} onClick={() => setTab('login')}>
-              Sign in
-            </button>
-            <button type="button" className={tab === 'register' ? 'on' : ''} onClick={() => setTab('register')}>
-              Student sign up
-            </button>
-          </>
+        {user?.role === 'student' && (
+          <button type="button" className={tab === 'profile' ? 'on' : ''} onClick={() => setTab('profile')}>
+            My profile & data
+          </button>
         )}
-        {user && (
-          <>
-            <button type="button" className={tab === 'profile' ? 'on' : ''} onClick={() => setTab('profile')}>
-              My profile & data
-            </button>
-            <button type="button" className={tab === 'login' ? 'on' : ''} onClick={() => setTab('login')}>
-              Switch account
-            </button>
-          </>
-        )}
+        <button type="button" className={tab === 'account' ? 'on' : ''} onClick={() => setTab('account')}>
+          Account
+        </button>
       </div>
 
       {err && <div className="alert text-sm font-semibold">{err}</div>}
 
-      <div className="p-3 rounded-lg border-2 border-[var(--bd)] bg-[var(--bg)]">
-        <div className="text-xs font-semibold mut mb-2">One-click demo accounts (seeded in DB):</div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn s" disabled={busy} onClick={() => quickDemo('ananya@lakshya.edu', 'Student@123')}>
-            Ananya (Student)
-          </button>
-          <button type="button" className="btn s g" disabled={busy} onClick={() => quickDemo('admin@lakshya.edu', 'Admin@123')}>
-            RVIT College Admin
-          </button>
-          <button type="button" className="btn s g" disabled={busy} onClick={() => quickDemo('superadmin@lakshya.edu', 'Admin@123')}>
-            Super Admin
-          </button>
-        </div>
-      </div>
-
-      {tab === 'login' && (
-        <form className="grid gap-3" onSubmit={handleLogin}>
-          <label className="grid gap-1 text-sm font-semibold">
-            Email
-            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ananya@lakshya.edu" />
-          </label>
-          <label className="grid gap-1 text-sm font-semibold">
-            Password
-            <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
-          </label>
-          <div className="flex gap-2">
-            <button className="btn" disabled={busy}>Sign in</button>
-            {user && (
-              <button type="button" className="btn r" onClick={() => { logout(); onClose() }}>
-                Sign out
-              </button>
-            )}
+      {tab === 'account' && (
+        <div className="grid gap-3 text-sm">
+          <div><b>{user?.name}</b> ({user?.role})</div>
+          <div className="mut">{user?.email}{user?.phone ? ` · ${user.phone}` : ''}{user?.usn ? ` · ${user.usn}` : ''}</div>
+          <div>
+            <button type="button" className="btn r" onClick={() => { logout(); onClose() }}>
+              Sign out
+            </button>
           </div>
-        </form>
-      )}
-
-      {tab === 'register' && (
-        <form className="grid gap-3" onSubmit={handleRegister}>
-          <label className="grid gap-1 text-sm font-semibold">
-            Full name
-            <input type="text" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Ananya Sharma" />
-          </label>
-          <label className="grid gap-1 text-sm font-semibold">
-            Email
-            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
-          </label>
-          <label className="grid gap-1 text-sm font-semibold">
-            Password (min 6 chars)
-            <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} />
-          </label>
-          <div className="ai text-xs">{meta.consent_text}</div>
-          <label className="flex items-center gap-2 text-sm font-semibold">
-            <input type="checkbox" className="w-4 h-4" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-            I understand the consent note (pseudonym ID only sent to Gemini)
-          </label>
-          <label className="flex items-center gap-2 text-sm font-semibold">
-            <input type="checkbox" className="w-4 h-4" checked={aiOn} onChange={(e) => setAiOn(e.target.checked)} />
-            Enable AI explanations, quizzes, translation & copilot
-          </label>
-          <button className="btn" disabled={busy}>Create student account</button>
-        </form>
+        </div>
       )}
 
       {tab === 'profile' && user?.role === 'student' && (

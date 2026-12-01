@@ -48,6 +48,8 @@ class User(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     name: Mapped[str] = mapped_column(String(150), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    usn: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(30), default="student", nullable=False)  # student | college_admin | super_admin
     college_id: Mapped[int | None] = mapped_column(ForeignKey("colleges.id"), nullable=True)
@@ -58,6 +60,22 @@ class User(Base):
     profile: Mapped["StudentProfile | None"] = relationship(
         back_populates="user", uselist=False, cascade="all, delete-orphan"
     )
+
+
+class StudentRoster(Base):
+    """College-provided list of students (from the Student Contacts sheet). Registration picks a row from here."""
+
+    __tablename__ = "student_roster"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    batch_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    semester: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    branch: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    usn: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    phone: Mapped[str] = mapped_column(String(20), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    registered_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
 
 class StudentProfile(Base):

@@ -27,7 +27,7 @@ def db_and_client(tmp_path):
     Base.metadata.create_all(bind=engine)
 
     db = TestingSession()
-    seed_all(db)
+    seed_all(db, demo_users=True)
     db.close()
 
     def override_get_db():

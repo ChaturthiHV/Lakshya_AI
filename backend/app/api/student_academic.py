@@ -1,5 +1,4 @@
 """Student Academic features (S4-S19): subjects, Drive viewer, AI explain/quiz/translate, question bank, bookmarks, reports."""
-from __future__ import annotations
 
 from typing import Optional
 

@@ -46,14 +46,51 @@ from app.models import (
 from app.services.scheduler import today_ist
 
 
-def seed_all(db: Session | None = None) -> None:
+ROSTER_BRANCHES = [
+    ("CSE", "Computer Science & Engineering"),
+    ("ISE", "Information Science & Engineering"),
+    ("AIML", "Artificial Intelligence & Machine Learning"),
+    ("CSBS", "Computer Science & Business Systems"),
+    ("CSD", "Computer Science & Design"),
+    ("ECE", "Electronics & Communication Engineering"),
+]
+
+
+def ensure_roster_branches(db: Session) -> dict[str, Branch]:
+    """Ensure all 6 college roster branches exist under the primary VTU scheme (idempotent)."""
+    scheme = (
+        db.query(Scheme).filter(Scheme.kind == "VTU", Scheme.is_deleted == False).first()
+        or db.query(Scheme).filter(Scheme.is_deleted == False).first()
+    )
+    if not scheme:
+        return {}
+    existing = {
+        b.code: b
+        for b in db.query(Branch).filter(Branch.scheme_id == scheme.id, Branch.is_deleted == False).all()
+    }
+    created = False
+    for code, name in ROSTER_BRANCHES:
+        if code not in existing:
+            b = Branch(scheme_id=scheme.id, code=code, name=name)
+            db.add(b)
+            existing[code] = b
+            created = True
+    if created:
+        db.commit()
+        for b in existing.values():
+            db.refresh(b)
+    return existing
+
+
+def seed_all(db: Session | None = None, demo_users: bool = False) -> None:
     own_session = db is None
     if db is None:
         Base.metadata.create_all(bind=engine)
         db = SessionLocal()
 
     try:
-        if db.query(User).first():
+        if db.query(College).first():
+            ensure_roster_branches(db)
             return
 
         today = today_ist()
@@ -72,8 +109,12 @@ def seed_all(db: Session | None = None) -> None:
 
         b_cse = Branch(scheme_id=s_vtu.id, code="CSE", name="Computer Science & Engineering")
         b_ise = Branch(scheme_id=s_vtu.id, code="ISE", name="Information Science & Engineering")
+        b_aiml = Branch(scheme_id=s_vtu.id, code="AIML", name="Artificial Intelligence & Machine Learning")
+        b_csbs = Branch(scheme_id=s_vtu.id, code="CSBS", name="Computer Science & Business Systems")
+        b_csd = Branch(scheme_id=s_vtu.id, code="CSD", name="Computer Science & Design")
+        b_ece = Branch(scheme_id=s_vtu.id, code="ECE", name="Electronics & Communication Engineering")
         b_auto = Branch(scheme_id=s_auto.id, code="CSE", name="Computer Science (Autonomous)")
-        db.add_all([b_cse, b_ise, b_auto])
+        db.add_all([b_cse, b_ise, b_aiml, b_csbs, b_csd, b_ece, b_auto])
         db.flush()
 
         # 2. Skills, Prerequisites & Goals
@@ -109,58 +150,60 @@ def seed_all(db: Session | None = None) -> None:
             GoalSkillReq(goal_id=g_wd.id, skill_id=sk_git.id, required_level=2),
         ])
 
-        # 3. Admin & Demo Student Accounts (AD1: admin created by seed script)
-        super_admin = User(
-            email="superadmin@lakshya.edu",
-            name="Super Admin",
-            password_hash=hash_password("Admin@123"),
-            role="super_admin",
-            pseudonym_id=generate_pseudonym_id("superadmin"),
-        )
-        college_admin = User(
-            email="admin@lakshya.edu",
-            name="RVIT Placement & Dept Admin",
-            password_hash=hash_password("Admin@123"),
-            role="college_admin",
-            college_id=c1.id,
-            pseudonym_id=generate_pseudonym_id("collegeadmin"),
-        )
-        student = User(
-            email="ananya@lakshya.edu",
-            name="Ananya Sharma",
-            password_hash=hash_password("Student@123"),
-            role="student",
-            college_id=c1.id,
-            pseudonym_id=generate_pseudonym_id("ananya"),
-        )
-        db.add_all([super_admin, college_admin, student])
-        db.flush()
-
-        db.add(
-            StudentProfile(
-                user_id=student.id,
-                consent_accepted=True,
-                consent_at=datetime.now(timezone.utc),
-                ai_enabled=True,
-                college_id=c1.id,
-                scheme_id=s_vtu.id,
-                branch_id=b_cse.id,
-                semester=4,
-                section="A",
-                lab_batch="B1",
-                preferred_language="Kannada",
-                weekly_study_hours=24,
-                cgpa=8.1,
-                backlogs=0,
-                placement_mode="both",
-                career_goal_id=g_da.id,
-                target_package_lpa=6.0,
-                ics_token=secrets.token_urlsafe(24),
+        # 3. Demo accounts - only when demo_users=True (tests). Real app has none.
+        student = None
+        if demo_users:
+            super_admin = User(
+                email="superadmin@lakshya.edu",
+                name="Super Admin",
+                password_hash=hash_password("Admin@123"),
+                role="super_admin",
+                pseudonym_id=generate_pseudonym_id("superadmin"),
             )
-        )
-        db.add(DailyRoutineProfile(user_id=student.id, profile_kind="college_day"))
-        db.add(DailyRoutineProfile(user_id=student.id, profile_kind="weekend", travel_to_mins=0, travel_from_mins=0))
-        db.add(StudyPreference(user_id=student.id))
+            college_admin = User(
+                email="admin@lakshya.edu",
+                name="RVIT Placement & Dept Admin",
+                password_hash=hash_password("Admin@123"),
+                role="college_admin",
+                college_id=c1.id,
+                pseudonym_id=generate_pseudonym_id("collegeadmin"),
+            )
+            student = User(
+                email="ananya@lakshya.edu",
+                name="Ananya Sharma",
+                password_hash=hash_password("Student@123"),
+                role="student",
+                college_id=c1.id,
+                pseudonym_id=generate_pseudonym_id("ananya"),
+            )
+            db.add_all([super_admin, college_admin, student])
+            db.flush()
+
+            db.add(
+                StudentProfile(
+                    user_id=student.id,
+                    consent_accepted=True,
+                    consent_at=datetime.now(timezone.utc),
+                    ai_enabled=True,
+                    college_id=c1.id,
+                    scheme_id=s_vtu.id,
+                    branch_id=b_cse.id,
+                    semester=4,
+                    section="A",
+                    lab_batch="B1",
+                    preferred_language="Kannada",
+                    weekly_study_hours=24,
+                    cgpa=8.1,
+                    backlogs=0,
+                    placement_mode="both",
+                    career_goal_id=g_da.id,
+                    target_package_lpa=6.0,
+                    ics_token=secrets.token_urlsafe(24),
+                )
+            )
+            db.add(DailyRoutineProfile(user_id=student.id, profile_kind="college_day"))
+            db.add(DailyRoutineProfile(user_id=student.id, profile_kind="weekend", travel_to_mins=0, travel_from_mins=0))
+            db.add(StudyPreference(user_id=student.id))
 
         # 4. Subjects, Modules, Notes, YouTube, Question Papers
         sub_dbms = Subject(
@@ -284,21 +327,23 @@ def seed_all(db: Session | None = None) -> None:
         ])
 
         # Student Subject States
-        db.add_all([
-            StudentSubjectState(user_id=student.id, subject_id=sub_dbms.id, difficulty="Hard", internal_marks=62, exam_date=d_plus(17), completed_module_ids=[dbms_mods[0].id, dbms_mods[1].id], weak_topics=["BCNF"]),
-            StudentSubjectState(user_id=student.id, subject_id=sub_os.id, difficulty="Medium", internal_marks=74, exam_date=d_plus(22), completed_module_ids=[os_mods[0].id]),
-            StudentSubjectState(user_id=student.id, subject_id=sub_m4.id, difficulty="Hard", internal_marks=58, exam_date=d_plus(26), completed_module_ids=[]),
-            StudentSubjectState(user_id=student.id, subject_id=sub_se.id, difficulty="Easy", internal_marks=88, exam_date=d_plus(30), completed_module_ids=[se_mods[0].id, se_mods[1].id, se_mods[2].id]),
-        ])
+        if demo_users:
+            db.add_all([
+                StudentSubjectState(user_id=student.id, subject_id=sub_dbms.id, difficulty="Hard", internal_marks=62, exam_date=d_plus(17), completed_module_ids=[dbms_mods[0].id, dbms_mods[1].id], weak_topics=["BCNF"]),
+                StudentSubjectState(user_id=student.id, subject_id=sub_os.id, difficulty="Medium", internal_marks=74, exam_date=d_plus(22), completed_module_ids=[os_mods[0].id]),
+                StudentSubjectState(user_id=student.id, subject_id=sub_m4.id, difficulty="Hard", internal_marks=58, exam_date=d_plus(26), completed_module_ids=[]),
+                StudentSubjectState(user_id=student.id, subject_id=sub_se.id, difficulty="Easy", internal_marks=88, exam_date=d_plus(30), completed_module_ids=[se_mods[0].id, se_mods[1].id, se_mods[2].id]),
+            ])
 
         # 5. Student Skill States & Diagnostic Quiz Questions
-        db.add_all([
-            StudentSkillState(user_id=student.id, skill_id=sk_sql.id, claimed_level=1, verified_level=2),
-            StudentSkillState(user_id=student.id, skill_id=sk_excel.id, claimed_level=3, verified_level=3),
-            StudentSkillState(user_id=student.id, skill_id=sk_py.id, claimed_level=3, verified_level=1),
-            StudentSkillState(user_id=student.id, skill_id=sk_stats.id, claimed_level=1, verified_level=1),
-            StudentSkillState(user_id=student.id, skill_id=sk_pbi.id, claimed_level=1, verified_level=None),
-        ])
+        if demo_users:
+            db.add_all([
+                StudentSkillState(user_id=student.id, skill_id=sk_sql.id, claimed_level=1, verified_level=2),
+                StudentSkillState(user_id=student.id, skill_id=sk_excel.id, claimed_level=3, verified_level=3),
+                StudentSkillState(user_id=student.id, skill_id=sk_py.id, claimed_level=3, verified_level=1),
+                StudentSkillState(user_id=student.id, skill_id=sk_stats.id, claimed_level=1, verified_level=1),
+                StudentSkillState(user_id=student.id, skill_id=sk_pbi.id, claimed_level=1, verified_level=None),
+            ])
 
         db.add_all([
             DiagnosticQuestion(skill_id=sk_sql.id, level=2, q_type="mcq", prompt="Which SQL join returns all rows from the left table and matching rows from the right table?", options=["INNER JOIN", "LEFT JOIN", "CROSS JOIN"], correct_answer="LEFT JOIN", explanation="LEFT JOIN preserves unmatched left rows with NULLs on the right.", status="Published"),
@@ -374,38 +419,42 @@ def seed_all(db: Session | None = None) -> None:
             ),
         ])
 
-        # 7. College Calendar & Section Timetable
-        db.add_all([
-            CalendarEvent(scope="college", college_id=c1.id, scheme_id=s_vtu.id, semester=4, title="Internal Assessment 1: DBMS", event_type="internal test", start_date=d_plus(4), end_date=d_plus(4), subject_code="BCS403"),
-            CalendarEvent(scope="college", college_id=c1.id, scheme_id=s_vtu.id, semester=4, title="College Holiday", event_type="holiday", start_date=d_plus(8), end_date=d_plus(8)),
-            CalendarEvent(scope="college", college_id=c1.id, scheme_id=s_vtu.id, semester=4, title="DBMS Lab Record Submission", event_type="submission", start_date=d_plus(11), end_date=d_plus(11), subject_code="BCS403"),
-            CalendarEvent(scope="college", college_id=c1.id, scheme_id=s_vtu.id, semester=4, title="Semester Theory Exam Window", event_type="theory exam", start_date=d_plus(16), end_date=d_plus(28)),
-        ])
-
-        for dow in range(0, 5):
+        # 7. College Calendar & Section Timetable (demo/test fixtures only; real app starts clean)
+        if demo_users:
             db.add_all([
-                TimetableSlot(scope="section", college_id=c1.id, branch_id=b_cse.id, semester=4, section="A", day_of_week=dow, start_time="09:00", end_time="11:00", subject_id=sub_dbms.id, label="DBMS & OS Lectures"),
-                TimetableSlot(scope="section", college_id=c1.id, branch_id=b_cse.id, semester=4, section="A", day_of_week=dow, start_time="11:15", end_time="13:00", subject_id=sub_m4.id, label="Algorithms & SE"),
-                TimetableSlot(scope="section", college_id=c1.id, branch_id=b_cse.id, semester=4, section="A", day_of_week=dow, start_time="13:45", end_time="16:00", subject_id=sub_dbms.id, label="DBMS (LAB) B1", lab_batch="B1"),
+                CalendarEvent(scope="college", college_id=c1.id, scheme_id=s_vtu.id, semester=4, title="Internal Assessment 1: DBMS", event_type="internal test", start_date=d_plus(4), end_date=d_plus(4), subject_code="BCS403"),
+                CalendarEvent(scope="college", college_id=c1.id, scheme_id=s_vtu.id, semester=4, title="College Holiday", event_type="holiday", start_date=d_plus(8), end_date=d_plus(8)),
+                CalendarEvent(scope="college", college_id=c1.id, scheme_id=s_vtu.id, semester=4, title="DBMS Lab Record Submission", event_type="submission", start_date=d_plus(11), end_date=d_plus(11), subject_code="BCS403"),
+                CalendarEvent(scope="college", college_id=c1.id, scheme_id=s_vtu.id, semester=4, title="Semester Theory Exam Window", event_type="theory exam", start_date=d_plus(16), end_date=d_plus(28)),
             ])
 
-        # 8. Today's Tasks & Learning Target
+            for dow in range(0, 5):
+                db.add_all([
+                    TimetableSlot(scope="section", college_id=c1.id, branch_id=b_cse.id, semester=4, section="A", day_of_week=dow, start_time="09:00", end_time="11:00", subject_id=sub_dbms.id, label="DBMS & OS Lectures"),
+                    TimetableSlot(scope="section", college_id=c1.id, branch_id=b_cse.id, semester=4, section="A", day_of_week=dow, start_time="11:15", end_time="13:00", subject_id=sub_m4.id, label="Algorithms & SE"),
+                    TimetableSlot(scope="section", college_id=c1.id, branch_id=b_cse.id, semester=4, section="A", day_of_week=dow, start_time="13:45", end_time="16:00", subject_id=sub_dbms.id, label="DBMS (LAB) B1", lab_batch="B1"),
+                ])
+
         today_iso = today.isoformat()
-        db.add_all([
-            TaskItem(user_id=student.id, title="DBMS Module 3: normalisation", kind="academic", scheduled_date=today_iso, duration_minutes=75, priority_score=8.6, hard_deadline=d_plus(17), subject_id=sub_dbms.id, module_id=dbms_mods[2].id),
-            TaskItem(user_id=student.id, title="SQL practice: joins (Data Analyst gap)", kind="career", scheduled_date=today_iso, duration_minutes=60, priority_score=7.8, hard_deadline=d_plus(18)),
-            TaskItem(user_id=student.id, title="OS Module 2 quiz", kind="academic", scheduled_date=today_iso, duration_minutes=30, priority_score=6.9, hard_deadline=d_plus(22), subject_id=sub_os.id, module_id=os_mods[1].id),
-            TaskItem(user_id=student.id, title="Course: Power BI dashboards, week 1", kind="career", scheduled_date=d_plus(1), duration_minutes=45, priority_score=6.2),
-        ])
+        # 8. Today's Tasks & Learning Target
+        if demo_users:
+            db.add_all([
+                TaskItem(user_id=student.id, title="DBMS Module 3: normalisation", kind="academic", scheduled_date=today_iso, duration_minutes=75, priority_score=8.6, hard_deadline=d_plus(17), subject_id=sub_dbms.id, module_id=dbms_mods[2].id),
+                TaskItem(user_id=student.id, title="SQL practice: joins (Data Analyst gap)", kind="career", scheduled_date=today_iso, duration_minutes=60, priority_score=7.8, hard_deadline=d_plus(18)),
+                TaskItem(user_id=student.id, title="OS Module 2 quiz", kind="academic", scheduled_date=today_iso, duration_minutes=30, priority_score=6.9, hard_deadline=d_plus(22), subject_id=sub_os.id, module_id=os_mods[1].id),
+                TaskItem(user_id=student.id, title="Course: Power BI dashboards, week 1", kind="career", scheduled_date=d_plus(1), duration_minutes=45, priority_score=6.2),
+            ])
 
-        db.add(LearningTarget(user_id=student.id, target_type="skill", ref_id=sk_sql.id, title="SQL joins & subqueries", mode="finish_in_days", value=14, total_hours_needed=24.0, hard_deadline=d_plus(18)))
+            db.add(LearningTarget(user_id=student.id, target_type="skill", ref_id=sk_sql.id, title="SQL joins & subqueries", mode="finish_in_days", value=14, total_hours_needed=24.0, hard_deadline=d_plus(18)))
 
-        # 9. Sample Reports, Notices & Job Feed Settings
-        db.add_all([
-            StudentReport(user_id=student.id, target_type="translation", target_id=1, summary="Kannada translation phrasing on Module 2", details="Technical term 'semaphore' was partially translated.", status="open"),
-            StudentReport(user_id=student.id, target_type="note", target_id=2, summary="Verify OS Module 4 Drive sharing", details="Check if Anyone with the link is active.", status="open"),
-        ])
-        db.add(InAppNotice(college_id=c1.id, title="College calendar loaded for Sem 4", message="4 semester events synced automatically.", kind="calendar_update"))
+            db.add_all([
+                StudentReport(user_id=student.id, target_type="translation", target_id=1, summary="Kannada translation phrasing on Module 2", details="Technical term 'semaphore' was partially translated.", status="open"),
+                StudentReport(user_id=student.id, target_type="note", target_id=2, summary="Verify OS Module 4 Drive sharing", details="Check if Anyone with the link is active.", status="open"),
+            ])
+
+        # 9. Notices & Job Feed Settings
+        if demo_users:
+            db.add(InAppNotice(college_id=c1.id, title="College calendar loaded for Sem 4", message="4 semester events synced automatically.", kind="calendar_update"))
         db.add(JobFeedSettings())
 
         db.commit()

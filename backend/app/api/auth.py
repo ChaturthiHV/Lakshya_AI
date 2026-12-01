@@ -1,12 +1,12 @@
 """Authentication, consent & AI opt-out, student profile, and account deletion (S1-S3, A8, AD1)."""
-from __future__ import annotations
 
 from datetime import datetime, timezone
 import secrets
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..core.config import SUPPORTED_LANGUAGES
@@ -25,6 +25,7 @@ from ..models import (
     DailyRoutineProfile,
     Scheme,
     StudentProfile,
+    StudentRoster,
     StudyPreference,
     User,
 )
@@ -42,21 +43,34 @@ CONSENT_TEXT = (
 )
 
 
-class RegisterReq(BaseModel):
-    email: str = Field(min_length=4, max_length=255)
-    name: str = Field(min_length=2, max_length=150)
-    password: str = Field(min_length=6, max_length=128)
+class StudentRegisterReq(BaseModel):
+    roster_id: int
+    password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
     consent_accepted: bool = True
     ai_enabled: bool = True
-    college_id: Optional[int] = None
-    scheme_id: Optional[int] = None
-    branch_id: Optional[int] = None
-    semester: int = 4
+
+
+class AdminRegisterReq(BaseModel):
+    name: str
+    email: str
+    phone: str
+    password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
+
+
+# The one admin allowed to register through the sign-up page.
+ALLOWED_ADMIN = {
+    "name": "Chaturthi",
+    "email": "chaturthihvphotos@gmail.com",
+    "phone": "8105406326",
+}
 
 
 class LoginReq(BaseModel):
     email: str
     password: str
+    portal: Optional[str] = None  # "student" | "admin" - which login tab was used
 
 
 class ConsentReq(BaseModel):
@@ -89,6 +103,8 @@ def _user_payload(user: User, db: Session) -> dict:
         "id": user.id,
         "email": user.email,
         "name": user.name,
+        "phone": user.phone,
+        "usn": user.usn,
         "role": user.role,
         "college_id": user.college_id,
         "pseudonym_id": user.pseudonym_id,
@@ -134,50 +150,193 @@ def public_meta(db: Session = Depends(get_db)):
     }
 
 
-@router.post("/register", status_code=status.HTTP_201_CREATED)
+@router.get("/roster/options")
+def roster_options(db: Session = Depends(get_db)):
+    """Semesters, branches, and counts available in the college student list."""
+    rows = (
+        db.query(
+            StudentRoster.semester,
+            StudentRoster.batch_year,
+            StudentRoster.branch,
+            func.count(StudentRoster.id),
+        )
+        .group_by(StudentRoster.semester, StudentRoster.batch_year, StudentRoster.branch)
+        .all()
+    )
+    by_sem: dict[int, dict] = {}
+    branch_totals: dict[str, int] = {}
+    total_students = 0
+    for sem, batch_year, br, cnt in rows:
+        total_students += cnt
+        branch_totals[br] = branch_totals.get(br, 0) + cnt
+        entry = by_sem.setdefault(
+            sem,
+            {"semester": sem, "batch_year": batch_year, "total": 0, "branches": [], "branch_counts": {}},
+        )
+        entry["total"] += cnt
+        if br not in entry["branches"]:
+            entry["branches"].append(br)
+        entry["branch_counts"][br] = entry["branch_counts"].get(br, 0) + cnt
+
+    semesters_out = []
+    for k in sorted(by_sem):
+        item = by_sem[k]
+        item["branches"] = sorted(item["branches"])
+        semesters_out.append(item)
+
+    return {
+        "total_students": total_students,
+        "all_branches": sorted(branch_totals.keys()),
+        "branch_totals": dict(sorted(branch_totals.items())),
+        "semesters": semesters_out,
+    }
+
+
+@router.get("/roster/search")
+@limiter.limit("60/minute")
+def roster_search(
+    request: Request,
+    semester: Optional[int] = Query(None),
+    branch: Optional[str] = Query(None),
+    q: str = Query("", max_length=80),
+    limit: int = Query(500, ge=1, le=2000),
+    db: Session = Depends(get_db),
+):
+    """Search students across semester/branch (or all) by USN, name, or email. Contact details come only after one is picked."""
+    query = db.query(StudentRoster)
+    if semester is not None:
+        query = query.filter(StudentRoster.semester == semester)
+    if branch and branch.strip().upper() != "ALL":
+        query = query.filter(StudentRoster.branch == branch.strip().upper())
+    q = q.strip()
+    if q:
+        like = f"%{q}%"
+        query = query.filter(
+            (StudentRoster.usn.ilike(like))
+            | (StudentRoster.name.ilike(like))
+            | (StudentRoster.email.ilike(like))
+        )
+    rows = query.order_by(StudentRoster.semester, StudentRoster.branch, StudentRoster.usn, StudentRoster.name).limit(limit).all()
+    return [
+        {
+            "id": r.id,
+            "usn": r.usn,
+            "name": r.name,
+            "branch": r.branch,
+            "semester": r.semester,
+            "batch_year": r.batch_year,
+            "registered": r.registered_user_id is not None,
+        }
+        for r in rows
+    ]
+
+
+@router.get("/roster/{roster_id}")
+@limiter.limit("60/minute")
+def roster_detail(request: Request, roster_id: int, db: Session = Depends(get_db)):
+    r = db.get(StudentRoster, roster_id)
+    if not r:
+        raise HTTPException(status_code=404, detail="Student not found in the college list")
+    return {
+        "id": r.id, "usn": r.usn, "name": r.name, "phone": r.phone, "email": r.email,
+        "semester": r.semester, "branch": r.branch, "registered": r.registered_user_id is not None,
+    }
+
+
+@router.post("/student/register", status_code=status.HTTP_201_CREATED)
 @limiter.limit("12/minute")
-def register_student(request: Request, req: RegisterReq = Body(...), db: Session = Depends(get_db)):
-    """Register a student account only (admin accounts come from seed script, PDF AD1)."""
-    email = req.email.strip().lower()
-    if db.query(User).filter(User.email == email).first():
-        raise HTTPException(status_code=400, detail="Email is already registered")
+def register_student(request: Request, req: StudentRegisterReq = Body(...), db: Session = Depends(get_db)):
+    """Student registers by picking their own row from the college list; name/phone/email come from it."""
+    if req.password != req.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match")
+    r = db.get(StudentRoster, req.roster_id)
+    if not r:
+        raise HTTPException(status_code=404, detail="Student not found in the college list")
+    if r.registered_user_id is not None or db.query(User).filter(User.email == r.email).first():
+        raise HTTPException(status_code=400, detail="This student is already registered. Please sign in.")
 
     default_college = db.query(College).filter(College.is_deleted == False).first()
-    default_scheme = db.query(Scheme).filter(Scheme.is_deleted == False).first()
-    default_branch = db.query(Branch).filter(Branch.is_deleted == False).first()
-
-    college_id = req.college_id or (default_college.id if default_college else None)
-    scheme_id = req.scheme_id or (default_scheme.id if default_scheme else None)
-    branch_id = req.branch_id or (default_branch.id if default_branch else None)
+    college_id = default_college.id if default_college else None
+    branch = db.query(Branch).filter(Branch.code == r.branch, Branch.is_deleted == False).first()
+    if not branch:
+        scheme = db.query(Scheme).filter(Scheme.kind == "VTU", Scheme.is_deleted == False).first() or \
+            db.query(Scheme).filter(Scheme.is_deleted == False).first()
+        if scheme:
+            branch = Branch(scheme_id=scheme.id, code=r.branch, name=r.branch)
+            db.add(branch)
+            db.flush()
+    if not branch:
+        branch = db.query(Branch).filter(Branch.is_deleted == False).first()
+    scheme_id = branch.scheme_id if branch else None
 
     user = User(
-        email=email,
-        name=req.name.strip(),
+        email=r.email,
+        name=r.name,
+        phone=r.phone,
+        usn=r.usn if r.usn != "(NOT GIVEN)" else None,
         password_hash=hash_password(req.password),
         role="student",
         college_id=college_id,
-        pseudonym_id=generate_pseudonym_id(email),
+        pseudonym_id=generate_pseudonym_id(r.email),
     )
     db.add(user)
     db.flush()
+    r.registered_user_id = user.id
 
-    profile = StudentProfile(
+    db.add(StudentProfile(
         user_id=user.id,
         consent_accepted=req.consent_accepted,
         consent_at=datetime.now(timezone.utc) if req.consent_accepted else None,
         ai_enabled=req.ai_enabled,
         college_id=college_id,
         scheme_id=scheme_id,
-        branch_id=branch_id,
-        semester=req.semester,
+        branch_id=branch.id if branch else None,
+        semester=r.semester,
         ics_token=secrets.token_urlsafe(24),
-    )
-    db.add(profile)
+    ))
     db.add(DailyRoutineProfile(user_id=user.id, profile_kind="college_day"))
     db.add(StudyPreference(user_id=user.id))
     db.commit()
     db.refresh(user)
+    token = create_access_token(user.id, user.role, user.college_id)
+    return {"access_token": token, "token_type": "bearer", "user": _user_payload(user, db)}
 
+
+@router.get("/admin/prefill")
+def admin_prefill(db: Session = Depends(get_db)):
+    """Details shown on the admin register page, and whether that admin already has an account."""
+    exists = db.query(User).filter(User.email == ALLOWED_ADMIN["email"]).first() is not None
+    return {**ALLOWED_ADMIN, "registered": exists}
+
+
+@router.post("/admin/register", status_code=status.HTTP_201_CREATED)
+@limiter.limit("6/minute")
+def register_admin(request: Request, req: AdminRegisterReq = Body(...), db: Session = Depends(get_db)):
+    """Only the pre-approved admin (Chaturthi) can register; she chooses the password."""
+    if (
+        req.email.strip().lower() != ALLOWED_ADMIN["email"]
+        or req.name.strip().lower() != ALLOWED_ADMIN["name"].lower()
+        or "".join(ch for ch in req.phone if ch.isdigit())[-10:] != ALLOWED_ADMIN["phone"]
+    ):
+        raise HTTPException(status_code=403, detail="Admin registration is only open to the approved admin.")
+    if req.password != req.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match")
+    if db.query(User).filter(User.email == ALLOWED_ADMIN["email"]).first():
+        raise HTTPException(status_code=400, detail="Admin is already registered. Please sign in.")
+
+    default_college = db.query(College).filter(College.is_deleted == False).first()
+    user = User(
+        email=ALLOWED_ADMIN["email"],
+        name=ALLOWED_ADMIN["name"],
+        phone=ALLOWED_ADMIN["phone"],
+        password_hash=hash_password(req.password),
+        role="college_admin",
+        college_id=default_college.id if default_college else None,
+        pseudonym_id=generate_pseudonym_id(ALLOWED_ADMIN["email"]),
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
     token = create_access_token(user.id, user.role, user.college_id)
     return {"access_token": token, "token_type": "bearer", "user": _user_payload(user, db)}
 
@@ -189,6 +348,11 @@ def login(request: Request, req: LoginReq = Body(...), db: Session = Depends(get
     user = db.query(User).filter(User.email == email).first()
     if not user or not verify_password(req.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+    is_admin = user.role in ("college_admin", "super_admin")
+    if req.portal == "admin" and not is_admin:
+        raise HTTPException(status_code=403, detail="This is a student account. Use the Student login.")
+    if req.portal == "student" and is_admin:
+        raise HTTPException(status_code=403, detail="This is an admin account. Use the Admin login.")
     token = create_access_token(user.id, user.role, user.college_id)
     return {"access_token": token, "token_type": "bearer", "user": _user_payload(user, db)}
 
@@ -246,6 +410,7 @@ def delete_my_account(user: User = Depends(get_current_user), db: Session = Depe
     """Student 'delete my account and data' control (PDF A8)."""
     if user.role != "student":
         raise HTTPException(status_code=403, detail="Only student accounts can self-delete")
+    db.query(StudentRoster).filter(StudentRoster.registered_user_id == user.id).update({"registered_user_id": None})
     db.delete(user)
     db.commit()
     return {"deleted": True}

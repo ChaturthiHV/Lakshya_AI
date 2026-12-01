@@ -193,15 +193,22 @@ aside::before {
   color: var(--pa);
 }
 
+.side-role {
+  padding: 0 6px 10px;
+}
+
 nav {
   display: grid;
   gap: 4px;
 }
 
-nav a {
+nav a,
+nav .nav-btn {
   display: flex;
   gap: 10px;
   align-items: center;
+  width: 100%;
+  text-align: left;
   padding: 9px 12px;
   border-radius: 6px;
   color: var(--ink);
@@ -209,9 +216,11 @@ nav a {
   text-decoration: none;
   background: linear-gradient(var(--ac2), var(--ac2)) no-repeat left / 0% 100%;
   transition: background-size 0.35s, transform 0.3s;
+  cursor: pointer;
 }
 
-nav a::before {
+nav a::before,
+nav .nav-btn::before {
   content: '';
   width: 9px;
   height: 9px;
@@ -222,16 +231,41 @@ nav a::before {
 }
 
 nav a:hover,
-nav a.active {
+nav a.active,
+nav .nav-btn:hover {
   background-size: 100% 100%;
   color: #0e1a4f;
   transform: translateX(6px) rotate(-1deg);
 }
 
 nav a:hover::before,
-nav a.active::before {
+nav a.active::before,
+nav .nav-btn:hover::before {
   background: #0e1a4f;
   transform: rotate(225deg) scale(1.2);
+}
+
+nav .nav-btn.logout {
+  color: var(--bad);
+  background: linear-gradient(var(--bad), var(--bad)) no-repeat left / 0% 100%;
+}
+
+nav .nav-btn.logout::before {
+  border-color: var(--bad);
+}
+
+nav .nav-btn.logout:hover {
+  color: #fff;
+}
+
+nav .nav-btn.logout:hover::before {
+  background: #fff;
+  border-color: #fff;
+}
+
+.nav-sep {
+  border-top: 2px dashed var(--ln);
+  margin: 6px 4px;
 }
 
 .side-foot {
@@ -834,6 +868,129 @@ tr.hid td:not(:last-child) {
   display: none;
 }
 
+/* Clean 2-Dashboard Auth Shell (matches homepage neo-brutalist notebook style) */
+.auth-shell {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 24px 20px 56px;
+}
+
+.portal-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-bottom: 22px;
+}
+
+.portal-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 13px 16px;
+  background: var(--pa);
+  color: var(--ink);
+  border: 2px solid var(--bd);
+  border-radius: 4px 16px 4px 16px;
+  box-shadow: 4px 4px 0 var(--bd);
+  font-family: 'Young Serif', Georgia, serif;
+  font-size: 18px;
+  cursor: pointer;
+  transition: transform 0.2s, box-shadow 0.2s, background 0.2s;
+}
+
+.portal-btn:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0 var(--ac2);
+}
+
+.portal-btn.on.stu {
+  background: var(--ac);
+  color: var(--on);
+  box-shadow: 6px 6px 0 var(--bd);
+}
+
+.portal-btn.on.adm {
+  background: var(--ac2);
+  color: #0e1a4f;
+  box-shadow: 6px 6px 0 var(--bd);
+}
+
+.branch-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.branch-pill {
+  padding: 5px 10px;
+  border: 2px solid var(--bd);
+  border-radius: 7px;
+  background: var(--pa);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 2px 2px 0 var(--bd);
+  transition: transform 0.18s, box-shadow 0.18s, background 0.18s;
+}
+
+.branch-pill:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 var(--ac2);
+}
+
+.branch-pill.on {
+  background: var(--ink);
+  color: var(--pa);
+}
+
+.branch-pill.empty {
+  opacity: 0.52;
+}
+
+.roster-list {
+  border: 2px solid var(--bd);
+  border-radius: 8px;
+  background: var(--pa);
+  max-height: 240px;
+  overflow: auto;
+}
+
+.roster-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  padding: 9px 12px;
+  font-size: 13px;
+  border-bottom: 1px dashed var(--ln);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.roster-row:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ac) 12%, var(--pa));
+}
+
+.roster-row.picked {
+  background: var(--ac2);
+  color: #0e1a4f;
+}
+
+.roster-row:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 900px) {
+  .auth-shell {
+    padding: 14px 14px 48px;
+  }
+}
+
 @media (max-width: 860px) {
   .app {
     grid-template-columns: 1fr;
@@ -861,13 +1018,17 @@ tr.hid td:not(:last-child) {
     padding: 8px;
     gap: 6px;
   }
-  .mnav a {
+  .mnav a,
+  .mnav button {
     color: #c4c8f5;
     text-decoration: none;
     padding: 7px 12px;
     border-radius: 8px;
     white-space: nowrap;
     font-weight: 600;
+    background: transparent;
+    border: none;
+    cursor: pointer;
   }
   .mnav a.active {
     background: var(--ac);
