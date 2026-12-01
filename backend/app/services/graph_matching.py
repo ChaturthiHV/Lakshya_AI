@@ -86,6 +86,222 @@ def compute_prerequisite_state(
     }
 
 
+_SKILL_TOPIC_BANK: dict[str, list[str]] = {
+    "sql": ["SELECT, WHERE & Filtering", "INNER / LEFT / RIGHT JOINs", "GROUP BY & Aggregate Functions", "Subqueries & CTEs", "Indexes & Normalization (1NF–3NF)"],
+    "python": ["Variables, Loops & Functions", "Lists, Dicts, Sets & Comprehensions", "Object-Oriented Programming", "File Handling & Modules", "Exception Handling & Unit Tests"],
+    "javascript": ["ES6+ Variables, Scope & Closures", "DOM Manipulation & Events", "Promises, Async/Await & Event Loop", "Array Methods (map, filter, reduce)", "Fetch API & Error Handling"],
+    "html & css": ["Semantic HTML5 Elements", "Forms & Accessibility", "Flexbox & CSS Grid Layouts", "Responsive Media Queries", "CSS Variables & Specificity"],
+    "react": ["JSX, Props & Component Composition", "useState & useEffect Hooks", "Lists, Keys & Conditional Rendering", "React Router & Context API", "Performance & Memoization"],
+    "git": ["init, clone, status, add & commit", "Branching & Merging", "Resolving Merge Conflicts", "Rebase, Stash & Cherry-pick", "Pull Requests & Team Workflows"],
+    "docker": ["Images vs Containers", "Writing Clean Dockerfiles", "Volumes & Port Mapping", "Docker Compose Multi-Service Apps", "Multi-stage Builds & Optimization"],
+    "data structures": ["Arrays, Strings & Linked Lists", "Stacks & Queues", "Trees, BST & Heaps", "Hash Maps & Sets", "Graphs & BFS/DFS Traversal"],
+    "algorithms": ["Time & Space Complexity (Big-O)", "Sorting & Binary Search", "Recursion & Backtracking", "Greedy Algorithms", "Dynamic Programming"],
+    "machine learning": ["Train/Test Split & Cross-Validation", "Linear & Logistic Regression", "Decision Trees, Random Forests & XGBoost", "Clustering & PCA", "Evaluation Metrics (F1, ROC-AUC)"],
+    "deep learning": ["Perceptrons & Activation Functions", "Backpropagation & Optimizers", "CNNs for Vision", "RNNs, LSTMs & Transformers", "Regularization & Dropout"],
+    "pandas & numpy": ["NumPy Arrays & Vectorization", "DataFrames & Indexing (loc/iloc)", "Handling Missing Data & Cleaning", "GroupBy, Merge & Pivot Tables", "Time Series & Performance"],
+    "statistics": ["Mean, Median, Variance & Distributions", "Probability & Bayes Theorem", "Hypothesis Testing & p-values", "Confidence Intervals", "Correlation vs Causation"],
+    "excel": ["Formulas (SUM, IF, COUNTIFS)", "XLOOKUP / INDEX-MATCH", "Data Cleaning & Conditional Formatting", "PivotTables & PivotCharts", "Dashboard KPI Design"],
+    "power bi": ["Connecting & Transforming Data (Power Query)", "Star Schema Data Modelling", "DAX Measures & Calculated Columns", "Interactive Visuals & Slicers", "Publishing & Row-Level Security"],
+    "rest apis": ["HTTP Methods & Status Codes", "REST Resource & URL Design", "JSON Validation & Pagination", "Auth (JWT, OAuth2) & Rate Limiting", "API Documentation (OpenAPI/Swagger)"],
+    "database management systems": ["ER Modelling & Relational Algebra", "SQL Queries & Views", "Normalization (1NF–BCNF)", "ACID Transactions & Locking", "B+ Tree Indexing & Recovery"],
+    "operating systems": ["Processes, Threads & Context Switching", "CPU Scheduling Algorithms", "Mutexes, Semaphores & Deadlocks", "Paging, Segmentation & Virtual Memory", "File Systems & Disk Scheduling"],
+    "system design": ["Load Balancing & Reverse Proxies", "Caching (Redis) & CDNs", "Database Sharding & Replication", "Message Queues & Async Workers", "Scalability, CAP Theorem & Monitoring"],
+    "node.js": ["Event Loop & Non-Blocking I/O", "Modules & npm Ecosystem", "Express/Fastify Routing & Middleware", "Database Integration & Streams", "Authentication & Error Handling"],
+    "flask & fastapi": ["Routing & Pydantic Request Validation", "Dependency Injection & Auth", "SQLAlchemy ORM & Migrations", "Async Endpoints & Background Tasks", "Testing & Production Deployment"],
+}
+
+_CATEGORY_TOPIC_DEFAULTS: dict[str, list[str]] = {
+    "programming": ["Core Syntax & Control Flow", "Functions & Modular Code", "Data Structures & Standard Library", "Debugging & Testing", "Mini Project Practice"],
+    "data": ["Data Types & Ingestion", "Cleaning & Transformation", "Querying & Aggregation", "Analysis & Visualization", "Real Dataset Case Study"],
+    "bi": ["Data Connection & Modelling", "Calculated Metrics & Measures", "Interactive Dashboards", "Storytelling with KPIs", "Sharing & Governance"],
+    "frontend": ["Core Markup & Styling", "Component Architecture", "State & Data Fetching", "Responsive & Accessible UI", "Build & Performance"],
+    "backend": ["Routing & Request Lifecycle", "Data Persistence & Schemas", "Auth & Security", "Error Handling & Testing", "Deployment & Logging"],
+    "ai/ml": ["Foundational Math & Intuition", "Data Prep & Feature Engineering", "Model Training & Validation", "Evaluation & Tuning", "Deployment & Monitoring"],
+    "cloud": ["Core Services & IAM", "Compute & Storage", "Networking & Security", "Containers & CI/CD", "Cost & Monitoring"],
+    "tools": ["Installation & Core Commands", "Configuration & Workflows", "Automation & Shortcuts", "Team Collaboration", "Troubleshooting"],
+}
+
+
+def topics_for_skill(
+    skill_name: str,
+    category: str = "Technical",
+    extra_topics: Optional[list[str]] = None,
+) -> list[str]:
+    """Return 4-5 concrete topics to study for a skill."""
+    if extra_topics:
+        cleaned = [t.strip() for t in extra_topics if t and t.strip()]
+        if cleaned:
+            return cleaned[:5]
+    key = skill_name.strip().lower()
+    if key in _SKILL_TOPIC_BANK:
+        return _SKILL_TOPIC_BANK[key]
+    cat_key = (category or "").strip().lower()
+    for k, vals in _CATEGORY_TOPIC_DEFAULTS.items():
+        if k in cat_key:
+            return [f"{skill_name}: {v}" for v in vals]
+    return [
+        f"{skill_name} Fundamentals & Setup",
+        f"Core Concepts & Syntax of {skill_name}",
+        f"Practical Patterns & Problem Solving",
+        f"Testing, Debugging & Best Practices",
+        f"Hands-on Mini Project with {skill_name}",
+    ]
+
+
+def _tier_label(level: int) -> str:
+    if level <= 0:
+        return "New"
+    if level == 1:
+        return "Beginner"
+    if level <= 3:
+        return "Intermediate"
+    return "Advanced"
+
+
+def build_learning_roadmap(
+    skills: list[dict[str, Any]],
+    edges: list[tuple[int, int]],
+    levels: dict[int, int],
+    goal_skill_ids: list[int],
+    known_skill_ids: list[int],
+    hours_by_skill: Optional[dict[int, float]] = None,
+    extra_topics_by_skill: Optional[dict[int, list[str]]] = None,
+) -> dict[str, Any]:
+    """Build a focused prerequisite graph + staged learning roadmap mapping known skills to skills to learn."""
+    g = build_prerequisite_graph(skills, edges)
+    skills_map = {s["id"]: s for s in skills}
+    goal_set = {int(sid) for sid in goal_skill_ids if int(sid) in g}
+    known_set = {int(sid) for sid in known_skill_ids if int(sid) in g} | {
+        sid for sid, lvl in levels.items() if lvl > 0 and sid in g
+    }
+
+    focus_ids: set[int] = set(goal_set) | set(known_set)
+    # Include all prerequisite ancestors of selected goals/skills
+    for nid in list(focus_ids):
+        focus_ids.update(nx.ancestors(g, nid))
+    # Include immediate next skills unlocked by what the student already knows
+    for kid in list(known_set):
+        focus_ids.update(g.successors(kid))
+
+    # If user hasn't picked any skills or goals yet, show a clean starter subset of connected skills
+    is_starter_preview = False
+    if not focus_ids:
+        is_starter_preview = True
+        connected = [nid for nid in g.nodes if g.in_degree(nid) > 0 or g.out_degree(nid) > 0]
+        roots = [nid for nid in connected if g.in_degree(nid) == 0][:4]
+        for r in roots:
+            focus_ids.add(r)
+            for succ in list(g.successors(r))[:2]:
+                focus_ids.add(succ)
+                for succ2 in list(g.successors(succ))[:2]:
+                    focus_ids.add(succ2)
+
+    sub = g.subgraph(focus_ids).copy()
+    try:
+        topo_order = list(nx.topological_sort(sub))
+    except nx.NetworkXUnfeasible:
+        topo_order = list(sub.nodes())
+
+    depth: dict[int, int] = {}
+    for nid in topo_order:
+        preds = list(sub.predecessors(nid))
+        depth[nid] = max((depth.get(p, 0) for p in preds), default=-1) + 1
+
+    by_depth: dict[int, list[int]] = defaultdict(list)
+    for nid in topo_order:
+        by_depth[depth[nid]].append(nid)
+
+    max_row_len = max((len(v) for v in by_depth.values()), default=1)
+    x_step = 240
+    y_step = 140
+
+    nodes = []
+    roadmap_items = []
+    for d in sorted(by_depth.keys()):
+        row = by_depth[d]
+        row_offset = ((max_row_len - len(row)) * x_step) / 2.0
+        for col, nid in enumerate(row):
+            s_info = skills_map.get(nid, {})
+            sname = s_info.get("name", str(nid))
+            cat = s_info.get("category", "Technical")
+            lvl = levels.get(nid, 0)
+            is_known = nid in known_set or lvl > 0
+            preds = list(g.predecessors(nid))
+            missing_prereqs = [
+                {"id": p, "name": skills_map[p]["name"]}
+                for p in preds
+                if p in skills_map and p not in known_set and levels.get(p, 0) <= 0
+            ]
+            if is_known:
+                status = "known"
+            elif not missing_prereqs:
+                status = "ready"
+            else:
+                status = "locked"
+
+            tier = _tier_label(lvl if lvl > 0 else (1 if is_known else 0))
+            unlocks = [skills_map[v]["name"] for v in g.successors(nid) if v in skills_map and v in sub]
+            prereq_names = [skills_map[p]["name"] for p in preds if p in skills_map]
+            topics = topics_for_skill(sname, cat, (extra_topics_by_skill or {}).get(nid))
+            hrs = (hours_by_skill or {}).get(nid, 6.0)
+
+            nodes.append({
+                "id": nid,
+                "name": sname,
+                "category": cat,
+                "level": lvl if lvl > 0 else (1 if is_known else 0),
+                "tier": tier,
+                "status": status,
+                "in_goal": nid in goal_set,
+                "locked": status == "locked",
+                "missing_prerequisites": missing_prereqs,
+                "prerequisites": prereq_names,
+                "unlocks": unlocks,
+                "topics": topics,
+                "depth": d,
+                "x": round(row_offset + col * x_step),
+                "y": d * y_step,
+            })
+
+            roadmap_items.append({
+                "skill_id": nid,
+                "skill_name": sname,
+                "category": cat,
+                "stage": d + 1,
+                "status": status,
+                "tier": tier,
+                "in_goal": nid in goal_set,
+                "prerequisites": prereq_names,
+                "missing_prerequisites": [m["name"] for m in missing_prereqs],
+                "unlocks": unlocks,
+                "topics_to_study": topics,
+                "estimated_hours": hrs,
+            })
+
+    stages = []
+    for d in sorted(by_depth.keys()):
+        stage_items = [it for it in roadmap_items if it["stage"] == d + 1]
+        stages.append({
+            "stage_number": d + 1,
+            "title": "Stage 1: Foundations & Known Anchors" if d == 0 else f"Stage {d + 1}: Next Step in Path",
+            "items": stage_items,
+        })
+
+    return {
+        "is_starter_preview": is_starter_preview,
+        "nodes": nodes,
+        "edges": [{"source": u, "target": v} for u, v in sub.edges()],
+        "learning_order": topo_order,
+        "stages": stages,
+        "summary": {
+            "total_in_path": len(nodes),
+            "known_count": sum(1 for n in nodes if n["status"] == "known"),
+            "ready_next_count": sum(1 for n in nodes if n["status"] == "ready"),
+            "locked_count": sum(1 for n in nodes if n["status"] == "locked"),
+        },
+    }
+
+
 def match_goal_by_text(query: str, goals: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
     """Map free-typed goal text to the nearest admin career goal using RapidFuzz (PDF K1)."""
     if not query.strip() or not goals:

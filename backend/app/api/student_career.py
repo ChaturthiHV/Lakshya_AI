@@ -16,6 +16,7 @@ from ..models import (
     DiagnosticQuestion,
     Drive,
     GoalSkillReq,
+    Module,
     OffCampusOpening,
     Project,
     Skill,
@@ -39,6 +40,7 @@ from ..services.ai_service import (
 )
 from ..services.graph_matching import (
     KNOWN_LEVEL_THRESHOLD,
+    build_learning_roadmap,
     compute_prerequisite_state,
     compute_role_gap,
     extract_skills_with_rapidfuzz,
@@ -235,7 +237,36 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
         })
 
     goal_gap = goal_gaps[0] if goal_gaps else None
-    graph = compute_prerequisite_state(list(skills_by_id.values()), edges, effective)
+
+    # Focused prerequisite graph + staged learning roadmap with topics to study
+    goal_skill_ids = [
+        rk["skill_id"]
+        for gg in goal_gaps
+        for rk in gg["required_skills"]
+    ]
+    known_skill_ids = [s["id"] for s in skill_rows if s["is_known"]]
+    hours_by_skill = {s.id: s.estimated_hours_per_level for s in skills}
+
+    extra_topics_by_skill: dict[int, list[str]] = {}
+    sub_maps = db.query(SubjectSkillMap).filter(SubjectSkillMap.is_deleted == False).all()
+    if sub_maps:
+        mods_by_sub: dict[int, list[str]] = {}
+        for m in db.query(Module).filter(Module.is_deleted == False).all():
+            for tp in (m.topics or []):
+                mods_by_sub.setdefault(m.subject_id, []).append(str(tp))
+        for mp in sub_maps:
+            if mp.subject_id in mods_by_sub:
+                extra_topics_by_skill.setdefault(mp.skill_id, []).extend(mods_by_sub[mp.subject_id])
+
+    roadmap = build_learning_roadmap(
+        skills=list(skills_by_id.values()),
+        edges=edges,
+        levels=effective,
+        goal_skill_ids=goal_skill_ids,
+        known_skill_ids=known_skill_ids,
+        hours_by_skill=hours_by_skill,
+        extra_topics_by_skill=extra_topics_by_skill,
+    )
 
     pending_skills = [
         {"id": s.id, "name": s.name, "category": s.category, "status": s.status}
@@ -253,7 +284,8 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
         "goal_gap": goal_gap,
         "goal_gaps": goal_gaps,
         "pending_requests": {"skills": pending_skills, "goals": pending_goals},
-        "prerequisite_graph": graph,
+        "prerequisite_graph": {"nodes": roadmap["nodes"], "edges": roadmap["edges"], "learning_order": roadmap["learning_order"]},
+        "learning_roadmap": roadmap,
     }
 
 

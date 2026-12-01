@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from 'react'
-import ReactFlow, { Background, Controls } from 'reactflow'
+import ReactFlow, { Background, Controls, MarkerType } from 'reactflow'
 import 'reactflow/dist/style.css'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
@@ -17,6 +17,7 @@ export function SkillsPage() {
   const [quizAns, setQuizAns] = useState({})
   const [quizResult, setQuizResult] = useState(null)
   const [quizBusy, setQuizBusy] = useState(false)
+  const [selectedNode, setSelectedNode] = useState(null)
 
   // Student suggest new skill / career goal (pending admin approval)
   const [addSkillOpen, setAddSkillOpen] = useState(false)
@@ -66,24 +67,37 @@ export function SkillsPage() {
     if (!data?.prerequisite_graph) return { nodes: [], edges: [] }
     const g = data.prerequisite_graph
     return {
-      nodes: g.nodes.map((n) => ({
-        id: String(n.id),
-        position: { x: n.x, y: n.y },
-        data: { label: `${n.locked ? 'Locked: ' : ''}${n.name} (L${n.level})` },
-        style: {
-          border: `2px ${n.locked ? 'dashed' : 'solid'} #0e1a4f`,
-          borderRadius: 6,
-          fontWeight: 600,
-          background: n.locked ? '#e6eefb' : '#ffffff',
-          color: '#0e1a4f',
-          width: 175,
-        },
-      })),
+      nodes: g.nodes.map((n) => {
+        const isKnown = n.status === 'known'
+        const isReady = n.status === 'ready'
+        const bg = isKnown ? '#d9f7ea' : isReady ? '#fff4cc' : '#fde8ee'
+        const borderColor = isKnown ? '#00a86b' : isReady ? '#0e1a4f' : '#f0436a'
+        const prefix = isKnown ? '✓ ' : isReady ? '→ ' : '🔒 '
+        const suffix = isKnown ? ` (${n.tier})` : isReady ? ' (Next)' : ''
+        return {
+          id: String(n.id),
+          position: { x: n.x, y: n.y },
+          data: { label: `${prefix}${n.name}${suffix}` },
+          style: {
+            border: `2px ${n.locked ? 'dashed' : 'solid'} ${borderColor}`,
+            borderRadius: 8,
+            fontWeight: 700,
+            fontSize: 12,
+            background: bg,
+            color: '#0e1a4f',
+            width: 205,
+            padding: '8px 10px',
+            boxShadow: n.in_goal ? '3px 3px 0 #0e1a4f' : 'none',
+          },
+        }
+      }),
       edges: g.edges.map((e) => ({
         id: `${e.source}-${e.target}`,
         source: String(e.source),
         target: String(e.target),
         animated: true,
+        style: { stroke: '#2f4bff', strokeWidth: 2 },
+        markerEnd: { type: MarkerType.ArrowClosed, color: '#2f4bff' },
       })),
     }
   }, [data])
@@ -397,13 +411,25 @@ export function SkillsPage() {
         )}
       </div>
 
-      {/* Section 3: Full-Width Prerequisite Graph */}
+      {/* Section 3: Focused Prerequisite Graph */}
       <div className="card">
-        <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
-          <h3 className="mb-0">Prerequisite graph</h3>
-          <small className="mut">Locked skills open after completing their prerequisites. Tap any node.</small>
+        <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+          <div>
+            <h3 className="mb-0">Prerequisite graph</h3>
+            <small className="mut">
+              {data.learning_roadmap?.is_starter_preview
+                ? 'Starter preview — select your skills or career goals above to map your personal learning path.'
+                : 'Maps the skills you know, prerequisites, and skills to learn in order. Click any node to view topics.'}
+            </small>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <span className="clean-chip ok">✓ Known ({data.learning_roadmap?.summary?.known_count ?? 0})</span>
+            <span className="clean-chip warn">→ Ready Next ({data.learning_roadmap?.summary?.ready_next_count ?? 0})</span>
+            <span className="clean-chip bad">🔒 Needs Prereq ({data.learning_roadmap?.summary?.locked_count ?? 0})</span>
+          </div>
         </div>
-        <div className="h-[380px] border-2 border-[var(--bd)] rounded-lg bg-[var(--bg)]">
+
+        <div className="h-[420px] border-2 border-[var(--bd)] rounded-lg bg-[var(--bg)]">
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -411,10 +437,15 @@ export function SkillsPage() {
             nodesDraggable={false}
             onNodeClick={(_, node) => {
               const found = data.prerequisite_graph.nodes.find((x) => String(x.id) === node.id)
-              if (found?.locked) {
-                toast(`Locked: learn ${found.missing_prerequisites.map((m) => m.name).join(', ')} first`)
-              } else if (found) {
-                toast(`${found.name}: Open & ready to learn`)
+              if (found) {
+                setSelectedNode(found)
+                if (found.locked) {
+                  toast(`Learn ${found.missing_prerequisites.map((m) => m.name).join(', ')} before ${found.name}`)
+                } else if (found.status === 'known') {
+                  toast(`${found.name}: Known (${found.tier})`)
+                } else {
+                  toast(`${found.name}: Prerequisites met — ready to study next!`)
+                }
               }
             }}
           >
@@ -422,7 +453,117 @@ export function SkillsPage() {
             <Controls showInteractive={false} />
           </ReactFlow>
         </div>
+
+        {selectedNode && (
+          <div className="ai mt-3 text-sm grid gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <b>
+                {selectedNode.name} ·{' '}
+                {selectedNode.status === 'known'
+                  ? `Known (${selectedNode.tier})`
+                  : selectedNode.status === 'ready'
+                    ? 'Ready to learn next'
+                    : `Locked (learn ${selectedNode.missing_prerequisites.map((m) => m.name).join(', ')} first)`}
+              </b>
+              <button type="button" className="btn s g" onClick={() => setSelectedNode(null)}>
+                Close
+              </button>
+            </div>
+            <div className="text-xs">
+              <b>Topics to study:</b> {(selectedNode.topics || []).join(' · ')}
+            </div>
+            {(selectedNode.unlocks || []).length > 0 && (
+              <div className="text-xs mut">
+                <b>Unlocks next:</b> {selectedNode.unlocks.join(', ')}
+              </div>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Section 4: Step-by-Step Learning Roadmap & Topics to Study */}
+      {(data.learning_roadmap?.stages || []).length > 0 && (
+        <div className="card">
+          <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+            <div>
+              <h3 className="mb-0">Learning roadmap &amp; topics to study</h3>
+              <small className="mut">
+                Follow the stages in order from your current skills to your target career goals.
+              </small>
+            </div>
+            <span className="clean-chip">
+              {data.learning_roadmap.stages.length} stage(s) · {data.learning_roadmap.summary?.total_in_path || 0} skills
+            </span>
+          </div>
+
+          <div className="grid gap-4">
+            {data.learning_roadmap.stages.map((st, idx) => (
+              <div key={st.stage_number} className="p-4 border-2 border-[var(--bd)] rounded-xl bg-[var(--bg)] grid gap-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <b className="text-base">{st.title}</b>
+                  <span className="clean-chip">{st.items.length} skill(s)</span>
+                </div>
+
+                <div className="grid md:grid-cols-2 gap-3 items-start">
+                  {st.items.map((it) => {
+                    const chipTone =
+                      it.status === 'known' ? 'ok' : it.status === 'ready' ? 'warn' : 'bad'
+                    const statusText =
+                      it.status === 'known'
+                        ? `Known · ${it.tier}`
+                        : it.status === 'ready'
+                          ? 'Ready Next'
+                          : `After: ${it.missing_prerequisites.join(', ')}`
+                    return (
+                      <div key={it.skill_id} className={`clean-row ${it.status === 'ready' ? 'car' : ''}`}>
+                        <div className="w-full grid gap-2">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <b>{it.skill_name}</b>
+                              {it.in_goal && <span className="clean-chip">Goal skill</span>}
+                            </div>
+                            <span className={`clean-chip ${chipTone}`}>{statusText}</span>
+                          </div>
+
+                          {it.prerequisites.length > 0 && (
+                            <div className="text-xs mut">
+                              <b>From:</b> {it.prerequisites.join(', ')}
+                            </div>
+                          )}
+
+                          <div className="text-xs">
+                            <b>Topics to study:</b>
+                            <ul className="list-disc pl-5 mt-1 grid gap-0.5 mut">
+                              {(it.topics_to_study || []).map((tp) => (
+                                <li key={tp}>{tp}</li>
+                              ))}
+                            </ul>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-dashed border-[var(--ln)] text-xs">
+                            <span className="mut">
+                              {it.unlocks.length > 0 ? `→ Unlocks: ${it.unlocks.join(', ')}` : 'Goal milestone skill'}
+                            </span>
+                            {it.status === 'known' && (
+                              <button type="button" className="btn s g" onClick={() => startDiagnostic(it.skill_id)}>
+                                Quiz
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {idx < data.learning_roadmap.stages.length - 1 && (
+                  <div className="text-center text-xs font-bold mut">↓ Next Stage in Flow ↓</div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Diagnostic Quiz Modal */}
       <Modal open={!!quiz} onClose={() => setQuiz(null)} title={quiz ? `${quiz.skill_name} Level Quiz` : ''}>

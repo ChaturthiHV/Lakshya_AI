@@ -66,6 +66,15 @@ def test_student_register_flow(db_and_client):
     assert any(s["skill_name"] == "Git" and s["current_tier"] in {"Beginner", "Intermediate", "Advanced"} for s in wd_gap["skills_i_know"])
     assert any(s["skill_name"] == "React" for s in wd_gap["skills_to_learn"])
 
+    # Focused learning roadmap maps known skills -> ready/locked skills with topics to study
+    rm = sk_dash2["learning_roadmap"]
+    assert rm["is_starter_preview"] is False
+    assert rm["summary"]["known_count"] >= 1
+    assert len(rm["stages"]) >= 1
+    all_rm_items = [it for st in rm["stages"] for it in st["items"]]
+    assert any(it["skill_name"] == "React" and it["status"] == "ready" and len(it["topics_to_study"]) >= 4 for it in all_rm_items)
+    assert any(it["skill_name"] == "Git" and it["status"] == "known" for it in all_rm_items)
+
     # Student proposes a new skill & career goal; hidden until admin accepts
     sug_s = client.post("/api/student/career/skills/suggest", headers=h, json={"name": "FastAPI", "category": "Backend"})
     assert sug_s.status_code == 200 and sug_s.json()["status"] == "pending_approval"
