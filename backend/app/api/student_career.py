@@ -22,6 +22,7 @@ from ..models import (
     SkillPrerequisite,
     StudentDriveRegistration,
     StudentProfile,
+    StudentReport,
     StudentSavedJD,
     StudentSkillState,
     StudentSubjectState,
@@ -29,7 +30,13 @@ from ..models import (
     TaskItem,
     User,
 )
-from ..services.ai_service import AI_LABEL, AI_PROJECT_LABEL, extract_jd_skills_with_ai, grade_short_answer
+from ..services.ai_service import (
+    AI_LABEL,
+    AI_PROJECT_LABEL,
+    extract_jd_skills_with_ai,
+    generate_skill_diagnostic_questions,
+    grade_short_answer,
+)
 from ..services.graph_matching import (
     KNOWN_LEVEL_THRESHOLD,
     compute_prerequisite_state,
@@ -67,8 +74,40 @@ def _prereq_edges(db: Session) -> list[tuple[int, int]]:
     return [(r.prerequisite_skill_id, r.skill_id) for r in rows]
 
 
+def tier_for_level(level: Optional[int]) -> str:
+    if not level or level <= 0:
+        return "Not started"
+    if level == 1:
+        return "Beginner"
+    if level <= 3:
+        return "Intermediate"
+    return "Advanced"
+
+
+def _selected_goal_ids(prof: StudentProfile) -> list[int]:
+    ids = [int(g) for g in (prof.career_goal_ids or []) if g]
+    if not ids and prof.career_goal_id:
+        ids = [int(prof.career_goal_id)]
+    return ids
+
+
 class ClaimSkillsReq(BaseModel):
     claims: dict[int, int]  # skill_id -> claimed_level (0..5)
+
+
+class KnownSkillsReq(BaseModel):
+    skill_ids: list[int]
+
+
+class SuggestSkillReq(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    category: str = Field(default="Technical", max_length=80)
+
+
+class SuggestGoalReq(BaseModel):
+    name: str = Field(min_length=2, max_length=140)
+    description: str = Field(default="", max_length=500)
+    skill_ids: list[int] = []
 
 
 class DiagnosticSubmitReq(BaseModel):
@@ -127,52 +166,195 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
             "id": s.id,
             "name": s.name,
             "category": s.category,
+            "is_known": eff > 0 or claimed > 0,
             "claimed_level": claimed,
             "claimed_label": SKILL_LEVELS[claimed - 1] if claimed > 0 else "Not started",
             "verified_level": verified,
             "verified_label": SKILL_LEVELS[verified - 1] if verified else "Not tested",
+            "verified_tier": tier_for_level(verified) if verified else "Not tested",
             "effective_level": eff,
+            "effective_tier": tier_for_level(eff),
             "suggested_from_subjects": bridge_suggestions.get(s.id),
             "comparison_note": (
-                f"You said {SKILL_LEVELS[claimed - 1]}, quiz says {SKILL_LEVELS[verified - 1]}"
+                f"You said {SKILL_LEVELS[claimed - 1]}, quiz says {tier_for_level(verified)} ({SKILL_LEVELS[verified - 1]})"
                 if verified and claimed > 0 and verified != claimed
                 else None
             ),
         })
 
-    # Goal gap (K6)
-    goal_gap = None
-    if prof.career_goal_id:
-        goal = db.get(CareerGoal, prof.career_goal_id)
-        reqs = db.query(GoalSkillReq).filter(GoalSkillReq.goal_id == prof.career_goal_id, GoalSkillReq.is_deleted == False).all()
-        gaps = []
+    # Multiple career goals gap breakdown (K6)
+    selected_goal_ids = _selected_goal_ids(prof)
+    goal_gaps = []
+    for gid in selected_goal_ids:
+        goal = db.get(CareerGoal, gid)
+        if not goal or goal.is_deleted:
+            continue
+        reqs = db.query(GoalSkillReq).filter(GoalSkillReq.goal_id == gid, GoalSkillReq.is_deleted == False).all()
+        required_skills = []
+        known_skills = []
+        missing_skills = []
         for r in reqs:
             sk = skills_by_id.get(r.skill_id)
             if not sk:
                 continue
             cur = effective.get(r.skill_id, 0)
-            if cur < r.required_level:
-                gaps.append({
-                    "skill_id": r.skill_id,
-                    "skill_name": sk["name"],
-                    "current_level": cur,
-                    "required_level": r.required_level,
-                    "why_matters": f"{sk['name']} is core for {goal.name if goal else 'this role'} at level {r.required_level}.",
-                })
-        goal_gap = {
-            "goal_id": prof.career_goal_id,
-            "goal_name": goal.name if goal else "",
-            "gaps": gaps,
-        }
+            st_obj = states.get(r.skill_id)
+            is_known = cur > 0 or (st_obj is not None and st_obj.claimed_level > 0)
+            is_missing = not is_known
+            cur_tier = tier_for_level(cur) if cur > 0 else ("Beginner" if is_known else "New")
+            item = {
+                "skill_id": r.skill_id,
+                "skill_name": sk["name"],
+                "category": sk["category"],
+                "current_level": cur,
+                "current_tier": cur_tier,
+                "verified_level": st_obj.verified_level if st_obj else None,
+                "is_known": is_known,
+                "is_missing": is_missing,
+            }
+            required_skills.append(item)
+            if is_missing:
+                missing_skills.append(item)
+            else:
+                known_skills.append(item)
+        total_req = len(required_skills)
+        goal_gaps.append({
+            "goal_id": gid,
+            "goal_name": goal.name,
+            "description": goal.description,
+            "total_required": total_req,
+            "ready_count": len(known_skills),
+            "missing_count": len(missing_skills),
+            "readiness_pct": round((len(known_skills) / total_req) * 100) if total_req else 100,
+            "required_skills": required_skills,
+            "skills_i_know": known_skills,
+            "skills_to_learn": missing_skills,
+            "known_skills": known_skills,
+            "missing_skills": missing_skills,
+            "gaps": missing_skills,
+        })
 
+    goal_gap = goal_gaps[0] if goal_gaps else None
     graph = compute_prerequisite_state(list(skills_by_id.values()), edges, effective)
+
+    pending_skills = [
+        {"id": s.id, "name": s.name, "category": s.category, "status": s.status}
+        for s in db.query(Skill).filter(Skill.is_deleted == False, Skill.status == "Draft").all()
+    ]
+    pending_goals = [
+        {"id": g.id, "name": g.name, "description": g.description, "status": g.status}
+        for g in db.query(CareerGoal).filter(CareerGoal.is_deleted == False, CareerGoal.status == "Draft").all()
+    ]
 
     return {
         "levels": SKILL_LEVELS,
+        "selected_goal_ids": selected_goal_ids,
         "skills": skill_rows,
         "goal_gap": goal_gap,
+        "goal_gaps": goal_gaps,
+        "pending_requests": {"skills": pending_skills, "goals": pending_goals},
         "prerequisite_graph": graph,
     }
+
+
+@router.post("/skills/suggest")
+def suggest_skill(req: SuggestSkillReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Student proposes a new skill; stays Draft until Admin accepts it for all students."""
+    clean = " ".join(req.name.strip().split())
+    if len(clean) < 2:
+        raise HTTPException(status_code=400, detail="Skill name must be at least 2 characters")
+    existing = db.query(Skill).filter(Skill.name.ilike(clean), Skill.is_deleted == False).first()
+    if existing:
+        if existing.status == "Published":
+            st = db.query(StudentSkillState).filter(
+                StudentSkillState.user_id == user.id, StudentSkillState.skill_id == existing.id
+            ).first()
+            if not st:
+                db.add(StudentSkillState(user_id=user.id, skill_id=existing.id, claimed_level=1))
+                db.commit()
+            return {"status": "already_published", "message": f"'{existing.name}' already exists and was added to your skills.", "skill": {"id": existing.id, "name": existing.name, "category": existing.category}}
+        return {"status": "pending_approval", "message": f"'{existing.name}' is already waiting for admin approval.", "skill": {"id": existing.id, "name": existing.name, "category": existing.category}}
+
+    sk = Skill(name=clean, category=(req.category or "Technical").strip(), status="Draft")
+    db.add(sk)
+    db.flush()
+    db.add(
+        StudentReport(
+            user_id=user.id,
+            target_type="skill_request",
+            target_id=sk.id,
+            summary=f"New skill request: {sk.name} ({sk.category})",
+            details="Proposed by student; awaiting admin approval.",
+            status="open",
+        )
+    )
+    db.commit()
+    db.refresh(sk)
+    return {
+        "status": "pending_approval",
+        "message": f"'{sk.name}' sent to admin for approval. Once accepted, all students can see it.",
+        "skill": {"id": sk.id, "name": sk.name, "category": sk.category, "status": sk.status},
+    }
+
+
+@router.post("/goals/suggest")
+def suggest_goal(req: SuggestGoalReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Student proposes a new career goal with optional skills; stays Draft until Admin accepts it."""
+    clean = " ".join(req.name.strip().split())
+    if len(clean) < 2:
+        raise HTTPException(status_code=400, detail="Career goal name must be at least 2 characters")
+    existing = db.query(CareerGoal).filter(CareerGoal.name.ilike(clean), CareerGoal.is_deleted == False).first()
+    if existing:
+        if existing.status == "Published":
+            return {"status": "already_published", "message": f"'{existing.name}' already exists.", "goal": {"id": existing.id, "name": existing.name}}
+        return {"status": "pending_approval", "message": f"'{existing.name}' is already waiting for admin approval.", "goal": {"id": existing.id, "name": existing.name}}
+
+    g = CareerGoal(name=clean, description=req.description.strip(), status="Draft")
+    db.add(g)
+    db.flush()
+    for sid in set(int(x) for x in (req.skill_ids or [])):
+        if db.get(Skill, sid):
+            db.add(GoalSkillReq(goal_id=g.id, skill_id=sid, required_level=2, status="Draft"))
+    db.add(
+        StudentReport(
+            user_id=user.id,
+            target_type="goal_request",
+            target_id=g.id,
+            summary=f"New career goal request: {g.name}",
+            details=req.description.strip() or "Proposed by student; awaiting admin approval.",
+            status="open",
+        )
+    )
+    db.commit()
+    db.refresh(g)
+    return {
+        "status": "pending_approval",
+        "message": f"'{g.name}' sent to admin for approval. Once accepted, all students can see it.",
+        "goal": {"id": g.id, "name": g.name, "description": g.description, "status": g.status},
+    }
+
+
+@router.put("/skills/known")
+def save_known_skills(req: KnownSkillsReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Select multiple skills the student knows (defaults to Beginner until quiz verifies Beginner/Intermediate/Advanced)."""
+    selected = {int(sid) for sid in req.skill_ids}
+    existing = {
+        st.skill_id: st
+        for st in db.query(StudentSkillState).filter(StudentSkillState.user_id == user.id).all()
+    }
+    for sid in selected:
+        st = existing.get(sid)
+        if not st:
+            db.add(StudentSkillState(user_id=user.id, skill_id=sid, claimed_level=1))
+        elif st.claimed_level <= 0:
+            st.claimed_level = 1
+    for sid, st in existing.items():
+        if sid not in selected:
+            st.claimed_level = 0
+            if st.verified_level is None:
+                db.delete(st)
+    db.commit()
+    return {"saved": True, "selected_count": len(selected)}
 
 
 @router.put("/skills/claims")
@@ -192,21 +374,56 @@ def save_skill_claims(req: ClaimSkillsReq, user: User = Depends(get_current_user
 
 
 @router.get("/diagnostic/{skill_id}")
-def get_diagnostic_quiz(skill_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """K3: Approved diagnostic questions for a skill, reused across all students."""
+async def get_diagnostic_quiz(
+    skill_id: int,
+    refresh: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """K3: Approved diagnostic questions for a skill; generates AI questions when requested or missing."""
     sk = db.get(Skill, skill_id)
     if not sk:
         raise HTTPException(status_code=404, detail="Skill not found")
+    prof = _get_profile(db, user)
     qs = db.query(DiagnosticQuestion).filter(
         DiagnosticQuestion.skill_id == skill_id,
         DiagnosticQuestion.is_deleted == False,
         DiagnosticQuestion.status == "Published",
     ).order_by(DiagnosticQuestion.level).all()
+
+    has_old_boilerplate = any("primary first step when starting to use" in (q.prompt or "") for q in qs)
+    source = "Saved Skill Questions"
+    if not qs or refresh or has_old_boilerplate:
+        if refresh or has_old_boilerplate:
+            for old_q in qs:
+                old_q.is_deleted = True
+            db.flush()
+        generated, source = await generate_skill_diagnostic_questions(prof.ai_enabled, sk.name, sk.category)
+        for item in generated:
+            db.add(
+                DiagnosticQuestion(
+                    skill_id=skill_id,
+                    level=item["level"],
+                    q_type=item["q_type"],
+                    prompt=item["prompt"],
+                    options=item["options"],
+                    correct_answer=item["correct_answer"],
+                    explanation=item.get("explanation", ""),
+                    status="Published",
+                )
+            )
+        db.commit()
+        qs = db.query(DiagnosticQuestion).filter(
+            DiagnosticQuestion.skill_id == skill_id,
+            DiagnosticQuestion.is_deleted == False,
+            DiagnosticQuestion.status == "Published",
+        ).order_by(DiagnosticQuestion.level).all()
     return {
         "skill_id": skill_id,
         "skill_name": sk.name,
+        "source": source,
         "questions": [
-            {"id": q.id, "level": q.level, "q_type": q.q_type, "prompt": q.prompt, "options": q.options}
+            {"id": q.id, "level": q.level, "tier": tier_for_level(q.level), "q_type": q.q_type, "prompt": q.prompt, "options": q.options}
             for q in qs
         ],
     }
@@ -214,7 +431,7 @@ def get_diagnostic_quiz(skill_id: int, user: User = Depends(get_current_user), d
 
 @router.post("/diagnostic/submit")
 async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """K4 & K5: Code grades MCQs, AI grades short answers; verified level overrides claim."""
+    """K4 & K5: Code grades MCQs, AI grades short answers; verified Beginner/Intermediate/Advanced overrides claim."""
     prof = _get_profile(db, user)
     qs = db.query(DiagnosticQuestion).filter(
         DiagnosticQuestion.skill_id == req.skill_id,
@@ -242,13 +459,18 @@ async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(
         feedback_list.append({"question_id": q.id, "correct": ok, "feedback": fb})
 
     ratio = correct / len(qs)
-    verified_lvl = 1 if ratio < 0.4 else (min(5, highest_passed_lvl + (1 if ratio >= 0.85 else 0)))
+    if ratio < 0.4:
+        verified_lvl = 1
+    elif ratio < 0.8:
+        verified_lvl = max(2, min(3, highest_passed_lvl))
+    else:
+        verified_lvl = min(5, max(4, highest_passed_lvl + (1 if ratio >= 0.95 else 0)))
 
     st = db.query(StudentSkillState).filter(
         StudentSkillState.user_id == user.id, StudentSkillState.skill_id == req.skill_id
     ).first()
     if not st:
-        st = StudentSkillState(user_id=user.id, skill_id=req.skill_id, claimed_level=0)
+        st = StudentSkillState(user_id=user.id, skill_id=req.skill_id, claimed_level=1)
         db.add(st)
     st.verified_level = verified_lvl
     st.last_tested_at = datetime.now(timezone.utc)
@@ -260,6 +482,7 @@ async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(
         "total": len(qs),
         "verified_level": verified_lvl,
         "verified_label": SKILL_LEVELS[verified_lvl - 1],
+        "verified_tier": tier_for_level(verified_lvl),
         "feedback": feedback_list,
     }
 
@@ -301,7 +524,7 @@ def list_on_campus_drives(user: User = Depends(get_current_user), db: Session = 
             eligible = False
             reasons.append(f"Max {d.max_backlogs} backlogs allowed")
 
-        if prof.career_goal_id and d.goal_id == prof.career_goal_id:
+        if d.goal_id and d.goal_id in _selected_goal_ids(prof):
             goal_match_count += 1
         if prof.target_package_lpa and d.package_lpa and d.package_lpa >= prof.target_package_lpa:
             pkg_match_count += 1
@@ -433,8 +656,9 @@ def suggest_top_courses(user: User = Depends(get_current_user), db: Session = De
     skills = {s.id: s for s in db.query(Skill).filter(Skill.is_deleted == False).all()}
 
     gap_skill_ids: set[int] = set()
-    if prof.career_goal_id:
-        for req in db.query(GoalSkillReq).filter(GoalSkillReq.goal_id == prof.career_goal_id, GoalSkillReq.is_deleted == False).all():
+    sel_goals = _selected_goal_ids(prof)
+    if sel_goals:
+        for req in db.query(GoalSkillReq).filter(GoalSkillReq.goal_id.in_(sel_goals), GoalSkillReq.is_deleted == False).all():
             if effective.get(req.skill_id, 0) < req.required_level:
                 gap_skill_ids.add(req.skill_id)
 

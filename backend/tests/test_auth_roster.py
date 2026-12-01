@@ -34,6 +34,56 @@ def test_student_register_flow(db_and_client):
     assert ok.status_code == 201
     u = ok.json()["user"]
     assert u["role"] == "student" and u["profile"]["semester"] == 7 and u["usn"] == "4CB23CS001"
+    assert u["profile"]["profile_completed"] is False
+
+    # Complete profile + class timetable slot + academic calendar event
+    tok = ok.json()["access_token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    slot_res = client.post("/api/student/planning/timetable/slots", headers=h, json={"day_of_week": 0, "start_time": "09:00", "end_time": "10:00", "label": "DBMS"})
+    assert slot_res.status_code == 200
+    slots = client.get("/api/student/planning/timetable/slots", headers=h).json()
+    assert len(slots) == 1 and slots[0]["label"] == "DBMS"
+    assert client.delete(f"/api/student/planning/timetable/slots/{slots[0]['id']}", headers=h).status_code == 200
+    assert client.put("/api/auth/profile", headers=h, json={"weekly_study_hours": 28, "career_goal_ids": [1, 2], "profile_completed": True}).json()["profile"]["profile_completed"] is True
+
+    # Multiple known skills + multiple career goals gap + auto-generated skill quiz tier
+    assert client.put("/api/student/career/skills/known", headers=h, json={"skill_ids": [1, 6]}).status_code == 200
+    sk_dash = client.get("/api/student/career/skills", headers=h).json()
+    assert sk_dash["selected_goal_ids"] == [1, 2]
+    assert len(sk_dash["goal_gaps"]) == 2
+    assert all("missing_skills" in g and "required_skills" in g for g in sk_dash["goal_gaps"])
+
+    # Skill 6 (Git) has no pre-seeded questions -> auto-generates 3 Beginner/Intermediate/Advanced questions
+    git_quiz = client.get("/api/student/career/diagnostic/6", headers=h).json()
+    assert len(git_quiz["questions"]) == 3
+    git_ans = {str(q["id"]): q["options"][0] for q in git_quiz["questions"]}
+    git_res = client.post("/api/student/career/diagnostic/submit", headers=h, json={"skill_id": 6, "answers": git_ans}).json()
+    assert git_res["verified_tier"] in {"Beginner", "Intermediate", "Advanced"}
+
+    # Career goal breakdown splits into skills_i_know and skills_to_learn (completely new)
+    sk_dash2 = client.get("/api/student/career/skills", headers=h).json()
+    wd_gap = next(g for g in sk_dash2["goal_gaps"] if g["goal_id"] == 2)
+    assert any(s["skill_name"] == "Git" and s["current_tier"] in {"Beginner", "Intermediate", "Advanced"} for s in wd_gap["skills_i_know"])
+    assert any(s["skill_name"] == "React" for s in wd_gap["skills_to_learn"])
+
+    # Student proposes a new skill & career goal; hidden until admin accepts
+    sug_s = client.post("/api/student/career/skills/suggest", headers=h, json={"name": "FastAPI", "category": "Backend"})
+    assert sug_s.status_code == 200 and sug_s.json()["status"] == "pending_approval"
+    new_sid = sug_s.json()["skill"]["id"]
+    assert all(s["id"] != new_sid for s in client.get("/api/student/career/skills", headers=h).json()["skills"])
+
+    sug_g = client.post("/api/student/career/goals/suggest", headers=h, json={"name": "Backend API Engineer", "skill_ids": [1, new_sid]})
+    assert sug_g.status_code == 200 and sug_g.json()["status"] == "pending_approval"
+    new_gid = sug_g.json()["goal"]["id"]
+    assert all(g["id"] != new_gid for g in client.get("/api/auth/meta").json()["goals"])
+
+    # Admin accepts both -> now visible to all students
+    adm_tok = client.post("/api/auth/login", json={"email": "admin@lakshya.edu", "password": "Admin@123", "portal": "admin"}).json()["access_token"]
+    ah = {"Authorization": f"Bearer {adm_tok}"}
+    assert client.put(f"/api/admin/career/skills/{new_sid}/review?status_val=Published", headers=ah).status_code == 200
+    assert client.put(f"/api/admin/career/goals/{new_gid}/review?status_val=Published", headers=ah).status_code == 200
+    assert any(s["id"] == new_sid for s in client.get("/api/student/career/skills", headers=h).json()["skills"])
+    assert any(g["id"] == new_gid for g in client.get("/api/auth/meta").json()["goals"])
     # same student again is refused
     again = client.post("/api/auth/student/register", json={"roster_id": d["id"], "password": "Passw0rd!", "confirm_password": "Passw0rd!"})
     assert again.status_code == 400

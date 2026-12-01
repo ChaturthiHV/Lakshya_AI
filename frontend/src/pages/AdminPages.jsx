@@ -415,7 +415,7 @@ export function AdminContentPage() {
 }
 
 export function AdminCareerPage() {
-  const { user, toast } = useApp()
+  const { user, refreshMeta, toast } = useApp()
   const [tab, setTab] = useState(0)
   const [data, setData] = useState(null)
   const [calEvents, setCalEvents] = useState([])
@@ -460,6 +460,20 @@ export function AdminCareerPage() {
     } catch (err) {
       toast(err.message)
     }
+  }
+
+  const reviewSkill = async (id, st) => {
+    await api(`/api/admin/career/skills/${id}/review?status_val=${st}`, { method: 'PUT' })
+    toast(st === 'Published' ? 'Skill accepted & visible to all students!' : 'Skill request rejected')
+    await refreshMeta()
+    load()
+  }
+
+  const reviewGoal = async (id, st) => {
+    await api(`/api/admin/career/goals/${id}/review?status_val=${st}`, { method: 'PUT' })
+    toast(st === 'Published' ? 'Career goal accepted & visible to all students!' : 'Career goal request rejected')
+    await refreshMeta()
+    load()
   }
 
   const reviewQuiz = async (id, st) => {
@@ -533,31 +547,81 @@ export function AdminCareerPage() {
           )}
 
           {tab === 1 && (
-            <div className="grid lg:grid-cols-[320px_1fr] gap-6 items-start">
-              <form className="card grid gap-2" onSubmit={addSkill}>
-                <h3>Add skill (NetworkX cycle-checked)</h3>
-                <input type="text" required placeholder="Skill name" value={skillForm.name} onChange={(e) => setSkillForm({ ...skillForm, name: e.target.value })} />
-                <select
-                  multiple
-                  value={skillForm.prerequisite_ids}
-                  onChange={(e) => setSkillForm({ ...skillForm, prerequisite_ids: [...e.target.selectedOptions].map((o) => Number(o.value)) })}
-                >
-                  {data.skills.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      Prereq: {s.name}
-                    </option>
-                  ))}
-                </select>
-                <button className="btn s">Save skill</button>
-              </form>
-              <Table
-                rows={data.skills}
-                cols={[
-                  ['Skill', (r) => r.name],
-                  ['Category', (r) => r.category],
-                  ['Prerequisites', (r) => r.prerequisite_ids.length],
-                ]}
-              />
+            <div className="grid gap-6">
+              {(() => {
+                const pendingSkills = data.skills.filter((s) => s.status === 'Draft')
+                const pendingGoals = data.goals.filter((g) => g.status === 'Draft')
+                if (!pendingSkills.length && !pendingGoals.length) return null
+                return (
+                  <div className="card">
+                    <h3>Pending student requests ({pendingSkills.length + pendingGoals.length})</h3>
+                    <div className="grid gap-2">
+                      {pendingSkills.map((s) => (
+                        <div key={`ps-${s.id}`} className="clean-row">
+                          <div>
+                            <b>Skill: {s.name}</b>
+                            <div className="mut text-xs">Category: {s.category}</div>
+                          </div>
+                          <div className="flex gap-2">
+                            <button type="button" className="btn s" onClick={() => reviewSkill(s.id, 'Published')}>
+                              Accept &amp; Publish
+                            </button>
+                            <button type="button" className="btn s r" onClick={() => reviewSkill(s.id, 'Hidden')}>
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      {pendingGoals.map((g) => (
+                        <div key={`pg-${g.id}`} className="clean-row car">
+                          <div>
+                            <b>Career Goal: {g.name}</b>
+                            <div className="mut text-xs">
+                              {g.description || 'No description'} · {g.skill_reqs?.length || 0} skill(s) linked
+                            </div>
+                          </div>
+                          <div className="flex gap-2">
+                            <button type="button" className="btn s" onClick={() => reviewGoal(g.id, 'Published')}>
+                              Accept &amp; Publish
+                            </button>
+                            <button type="button" className="btn s r" onClick={() => reviewGoal(g.id, 'Hidden')}>
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })()}
+
+              <div className="grid lg:grid-cols-[320px_1fr] gap-6 items-start">
+                <form className="card grid gap-2" onSubmit={addSkill}>
+                  <h3>Add skill (NetworkX cycle-checked)</h3>
+                  <input type="text" required placeholder="Skill name" value={skillForm.name} onChange={(e) => setSkillForm({ ...skillForm, name: e.target.value })} />
+                  <select
+                    multiple
+                    value={skillForm.prerequisite_ids}
+                    onChange={(e) => setSkillForm({ ...skillForm, prerequisite_ids: [...e.target.selectedOptions].map((o) => Number(o.value)) })}
+                  >
+                    {data.skills.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        Prereq: {s.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button className="btn s">Save skill</button>
+                </form>
+                <Table
+                  rows={data.skills}
+                  cols={[
+                    ['Skill', (r) => r.name],
+                    ['Category', (r) => r.category],
+                    ['Prerequisites', (r) => r.prerequisite_ids.length],
+                    ['Status', (r) => <span className={`clean-chip ${r.status === 'Published' ? 'ok' : 'warn'}`}>{r.status}</span>],
+                  ]}
+                />
+              </div>
             </div>
           )}
 

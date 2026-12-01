@@ -594,6 +594,13 @@ def save_study_preferences(req: StudyPrefReq, user: User = Depends(get_current_u
     return {"saved": True}
 
 
+@router.get("/timetable/slots")
+def list_timetable_slots(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    prof = _get_profile(db, user)
+    slots = _all_class_slots(db, user.id, prof)
+    return sorted(slots, key=lambda s: (s["day_of_week"], s["start_time"]))
+
+
 @router.post("/timetable/slots")
 def add_timetable_slot(req: TimetableSlotReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     slot = TimetableSlot(
@@ -610,6 +617,20 @@ def add_timetable_slot(req: TimetableSlotReq, user: User = Depends(get_current_u
     db.commit()
     db.refresh(slot)
     return {"id": slot.id}
+
+
+@router.delete("/timetable/slots/{slot_id}")
+def delete_timetable_slot(slot_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    slot = (
+        db.query(TimetableSlot)
+        .filter(TimetableSlot.id == slot_id, TimetableSlot.user_id == user.id, TimetableSlot.scope == "student")
+        .first()
+    )
+    if not slot:
+        raise HTTPException(status_code=404, detail="Timetable slot not found")
+    db.delete(slot)
+    db.commit()
+    return {"deleted": True}
 
 
 @router.post("/timetable/upload-csv")

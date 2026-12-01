@@ -11,6 +11,7 @@ import { SkillsPage } from './pages/SkillsPage'
 import { JobsPage } from './pages/JobsPage'
 import { CalendarPage } from './pages/CalendarPage'
 import { DayPlanPage } from './pages/DayPlanPage'
+import { OnboardingPage } from './pages/OnboardingPage'
 import { AdminCareerPage, AdminContentPage, AdminOverviewPage, AdminReportsPage } from './pages/AdminPages'
 
 const NAV = {
@@ -32,6 +33,7 @@ const NAV = {
 
 const TITLES = {
   '/': 'Your Academic & Career Balance',
+  '/onboarding': 'Complete Your Profile',
   '/study': 'Study',
   '/skills': 'Skills & gap',
   '/jobs': 'Opportunities',
@@ -103,8 +105,11 @@ export default function App() {
   if (!user) return <AuthPage />
 
   const isAdminUser = ['college_admin', 'super_admin'].includes(user.role)
+  const needsOnboarding = !isAdminUser && Boolean(user.profile && !user.profile.profile_completed)
   if (isAdminUser && !isAdminRoute) return <Navigate to="/admin" replace />
-  if (!isAdminUser && isAdminRoute) return <Navigate to="/" replace />
+  if (!isAdminUser && isAdminRoute) return <Navigate to={needsOnboarding ? '/onboarding' : '/'} replace />
+  if (needsOnboarding && pathname !== '/onboarding') return <Navigate to="/onboarding" replace />
+  const navItems = needsOnboarding ? [['/onboarding', 'Complete profile']] : NAV[roleTab]
 
   return (
     <div className="app">
@@ -121,7 +126,7 @@ export default function App() {
         </div>
 
         <nav>
-          {NAV[roleTab].map(([to, lbl]) => (
+          {navItems.map(([to, lbl]) => (
             <NavLink key={to} to={to} end>
               {lbl}
             </NavLink>
@@ -192,6 +197,7 @@ export default function App() {
 
         <Routes>
           <Route path="/" element={<HomePage />} />
+          <Route path="/onboarding" element={<OnboardingPage />} />
           <Route path="/study" element={<StudyPage />} />
           <Route path="/skills" element={<SkillsPage />} />
           <Route path="/jobs" element={<JobsPage />} />
@@ -205,7 +211,7 @@ export default function App() {
       </main>
 
       <nav className="mnav">
-        {NAV[roleTab].map(([to, lbl]) => (
+        {navItems.map(([to, lbl]) => (
           <NavLink key={to} to={to} end>
             {lbl}
           </NavLink>

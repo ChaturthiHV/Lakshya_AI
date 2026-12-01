@@ -919,11 +919,24 @@ tr.hid td:not(:last-child) {
 .branch-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
+}
+
+.pill-box {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  border: 2px solid var(--bd);
+  border-radius: 10px;
+  background: var(--bg);
+  max-height: 210px;
+  overflow: auto;
+  align-content: flex-start;
 }
 
 .branch-pill {
-  padding: 5px 10px;
+  padding: 6px 11px;
   border: 2px solid var(--bd);
   border-radius: 7px;
   background: var(--pa);
@@ -932,11 +945,10 @@ tr.hid td:not(:last-child) {
   font-weight: 700;
   cursor: pointer;
   box-shadow: 2px 2px 0 var(--bd);
-  transition: transform 0.18s, box-shadow 0.18s, background 0.18s;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
 }
 
 .branch-pill:hover {
-  transform: translate(-1px, -1px);
   box-shadow: 3px 3px 0 var(--ac2);
 }
 
@@ -947,6 +959,36 @@ tr.hid td:not(:last-child) {
 
 .branch-pill.empty {
   opacity: 0.52;
+}
+
+.clean-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 2px solid var(--bd);
+  border-left: 8px solid var(--ac);
+  border-radius: 4px 12px 4px 12px;
+  background: var(--pa);
+  box-shadow: 3px 3px 0 var(--bd);
+}
+
+.clean-row.car {
+  border-left-color: var(--ac2);
+}
+
+.clean-chip {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border: 1.5px solid var(--bd);
+  background: color-mix(in srgb, var(--c, var(--ac)) 30%, var(--pa));
+  color: var(--ink);
+  border-radius: 5px;
+  white-space: nowrap;
 }
 
 .roster-list {

@@ -104,8 +104,10 @@ class StudentProfile(Base):
 
     placement_mode: Mapped[str] = mapped_column(String(20), default="both", nullable=False)  # on-campus | off-campus | both
     career_goal_id: Mapped[int | None] = mapped_column(ForeignKey("career_goals.id"), nullable=True)
+    career_goal_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     target_package_lpa: Mapped[float | None] = mapped_column(Float, nullable=True)
     ics_token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    profile_completed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     user: Mapped["User"] = relationship(back_populates="profile")
 

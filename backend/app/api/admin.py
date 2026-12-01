@@ -95,6 +95,12 @@ def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(g
     pending_q_drafts = db.query(QuestionItem).filter(
         QuestionItem.is_deleted == False, QuestionItem.status == "Draft"
     ).count()
+    pending_skill_drafts = db.query(Skill).filter(
+        Skill.is_deleted == False, Skill.status == "Draft"
+    ).count()
+    pending_goal_drafts = db.query(CareerGoal).filter(
+        CareerGoal.is_deleted == False, CareerGoal.status == "Draft"
+    ).count()
 
     broken_notes = db.query(NoteResource).filter(NoteResource.is_deleted == False, NoteResource.link_healthy == False).count()
     broken_yt = db.query(YouTubeLink).filter(YouTubeLink.is_deleted == False, YouTubeLink.link_healthy == False).count()
@@ -158,6 +164,10 @@ def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(g
         todo.append({"type": "review", "message": f"{pending_quiz_drafts} diagnostic quiz question(s) wait for review"})
     if pending_q_drafts:
         todo.append({"type": "review", "message": f"{pending_q_drafts} extracted exam question(s) wait for approval"})
+    if pending_skill_drafts:
+        todo.append({"type": "review", "message": f"{pending_skill_drafts} student-proposed skill(s) wait for approval"})
+    if pending_goal_drafts:
+        todo.append({"type": "review", "message": f"{pending_goal_drafts} student-proposed career goal(s) wait for approval"})
 
     unknown_jd_terms = Counter()
     for jd in db.query(StudentSavedJD).all():
@@ -168,7 +178,7 @@ def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(g
         "counts": {
             "students_anonymous": student_count,
             "upcoming_drives": len(drives),
-            "pending_reviews": pending_quiz_drafts + pending_q_drafts,
+            "pending_reviews": pending_quiz_drafts + pending_q_drafts + pending_skill_drafts + pending_goal_drafts,
             "broken_links": broken_notes + broken_yt + broken_courses,
             "open_reports": open_reports,
         },
@@ -783,7 +793,7 @@ def admin_career_data(admin: User = Depends(require_admin), db: Session = Depend
 
 
 @router.post("/career/skills")
-def create_skill(req: SkillReq, admin: User = Depends(require_super_admin), db: Session = Depends(get_db)):
+def create_skill(req: SkillReq, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     sk = Skill(name=req.name, category=req.category, estimated_hours_per_level=req.estimated_hours_per_level)
     db.add(sk)
     db.flush()
@@ -799,6 +809,31 @@ def create_skill(req: SkillReq, admin: User = Depends(require_super_admin), db: 
         edges.append((pid, sk.id))
     db.commit()
     return {"id": sk.id}
+
+
+@router.put("/career/skills/{skill_id}/review")
+def review_student_skill(
+    skill_id: int,
+    status_val: str = Query("Published"),
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Accept (Publish) or reject (Hide/delete) a student-proposed skill so all students can see valid ones."""
+    sk = db.get(Skill, skill_id)
+    if not sk:
+        raise HTTPException(status_code=404, detail="Skill not found")
+    if status_val == "Published":
+        sk.status = "Published"
+        sk.is_deleted = False
+    else:
+        sk.status = "Hidden"
+        sk.is_deleted = True
+    db.query(StudentReport).filter(
+        StudentReport.target_type == "skill_request", StudentReport.target_id == skill_id
+    ).update({"status": "resolved"})
+    log_edit(db, "skills", skill_id, f"review_{status_val.lower()}", admin.id, None, {"status": sk.status})
+    db.commit()
+    return {"id": sk.id, "status": sk.status}
 
 
 @router.post("/career/skills/{skill_id}/prerequisites/{prereq_id}")
@@ -819,7 +854,7 @@ def delete_skill(skill_id: int, admin: User = Depends(require_super_admin), db: 
 
 
 @router.post("/career/goals")
-def create_goal(req: GoalReq, admin: User = Depends(require_super_admin), db: Session = Depends(get_db)):
+def create_goal(req: GoalReq, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     g = CareerGoal(name=req.name, description=req.description)
     db.add(g)
     db.flush()
@@ -827,6 +862,32 @@ def create_goal(req: GoalReq, admin: User = Depends(require_super_admin), db: Se
         db.add(GoalSkillReq(goal_id=g.id, skill_id=sr["skill_id"], required_level=sr.get("required_level", 3)))
     db.commit()
     return {"id": g.id}
+
+
+@router.put("/career/goals/{goal_id}/review")
+def review_student_goal(
+    goal_id: int,
+    status_val: str = Query("Published"),
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Accept (Publish) or reject (Hide/delete) a student-proposed career goal so all students can see valid ones."""
+    g = db.get(CareerGoal, goal_id)
+    if not g:
+        raise HTTPException(status_code=404, detail="Career goal not found")
+    if status_val == "Published":
+        g.status = "Published"
+        g.is_deleted = False
+        db.query(GoalSkillReq).filter(GoalSkillReq.goal_id == goal_id, GoalSkillReq.is_deleted == False).update({"status": "Published"})
+    else:
+        g.status = "Hidden"
+        g.is_deleted = True
+    db.query(StudentReport).filter(
+        StudentReport.target_type == "goal_request", StudentReport.target_id == goal_id
+    ).update({"status": "resolved"})
+    log_edit(db, "career_goals", goal_id, f"review_{status_val.lower()}", admin.id, None, {"status": g.status})
+    db.commit()
+    return {"id": g.id, "status": g.status}
 
 
 @router.post("/career/companies")

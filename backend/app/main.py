@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy import inspect, text
 
 from .api import admin, auth, cron, student_academic, student_career, student_planning
 from .api.deps import limiter
@@ -21,6 +22,14 @@ from .models import User
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    insp = inspect(engine)
+    if "student_profiles" in insp.get_table_names():
+        cols = {c["name"] for c in insp.get_columns("student_profiles")}
+        with engine.begin() as conn:
+            if "profile_completed" not in cols:
+                conn.execute(text("ALTER TABLE student_profiles ADD COLUMN profile_completed BOOLEAN NOT NULL DEFAULT 0"))
+            if "career_goal_ids" not in cols:
+                conn.execute(text("ALTER TABLE student_profiles ADD COLUMN career_goal_ids JSON NOT NULL DEFAULT '[]'"))
     backend_dir = str(Path(__file__).resolve().parents[1])
     if backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)

@@ -93,8 +93,10 @@ class ProfileUpdateReq(BaseModel):
     backlogs: Optional[int] = Field(default=None, ge=0, le=30)
     placement_mode: Optional[str] = None
     career_goal_id: Optional[int] = None
+    career_goal_ids: Optional[list[int]] = None
     career_goal_text: Optional[str] = None
     target_package_lpa: Optional[float] = Field(default=None, ge=0, le=200)
+    profile_completed: Optional[bool] = None
 
 
 def _user_payload(user: User, db: Session) -> dict:
@@ -125,8 +127,10 @@ def _user_payload(user: User, db: Session) -> dict:
             "backlogs": prof.backlogs,
             "placement_mode": prof.placement_mode,
             "career_goal_id": prof.career_goal_id,
+            "career_goal_ids": prof.career_goal_ids if prof.career_goal_ids else ([prof.career_goal_id] if prof.career_goal_id else []),
             "target_package_lpa": prof.target_package_lpa,
             "ics_token": prof.ics_token,
+            "profile_completed": prof.profile_completed,
         }
         if prof
         else None,
@@ -396,6 +400,22 @@ def update_profile(req: ProfileUpdateReq, user: User = Depends(get_current_user)
         matched = match_goal_by_text(goal_text, goals)
         if matched:
             data["career_goal_id"] = matched["id"]
+
+    if "career_goal_ids" in data and data["career_goal_ids"] is not None:
+        cleaned_ids = []
+        for gid in data["career_goal_ids"]:
+            if int(gid) not in cleaned_ids:
+                cleaned_ids.append(int(gid))
+        data["career_goal_ids"] = cleaned_ids
+        if "career_goal_id" not in data:
+            data["career_goal_id"] = cleaned_ids[0] if cleaned_ids else None
+    elif "career_goal_id" in data:
+        gid = data["career_goal_id"]
+        cur_ids = list(prof.career_goal_ids or [])
+        if gid and gid not in cur_ids:
+            data["career_goal_ids"] = [gid, *cur_ids]
+        elif not gid:
+            data["career_goal_ids"] = []
 
     for k, v in data.items():
         setattr(prof, k, v)
