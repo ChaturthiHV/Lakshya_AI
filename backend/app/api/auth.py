@@ -352,6 +352,8 @@ def login(request: Request, req: LoginReq = Body(...), db: Session = Depends(get
     user = db.query(User).filter(User.email == email).first()
     if not user or not verify_password(req.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="This account has been removed by the admin.")
     is_admin = user.role in ("college_admin", "super_admin")
     if req.portal == "admin" and not is_admin:
         raise HTTPException(status_code=403, detail="This is a student account. Use the Student login.")

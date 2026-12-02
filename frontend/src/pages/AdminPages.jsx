@@ -3,6 +3,7 @@ import { BarChart, Bar as RBar, XAxis, YAxis, Tooltip, ResponsiveContainer } fro
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
 import { Bar, Empty, Modal, Stat, Table } from '../ui'
+import { ModuleEditor, downloadText } from './AdminManage'
 
 function AdminGuard({ children }) {
   const { user } = useApp()
@@ -125,49 +126,81 @@ export function AdminContentPage() {
   const [csvDryRun, setCsvDryRun] = useState(null)
   const [depWarn, setDepWarn] = useState(null)
 
-  const [subForm, setSubForm] = useState({ scheme_id: 1, branch_id: 1, semester: 4, code: '', name: '', credits: 4, subject_type: 'Theory', status: 'Published' })
-  const [modForm, setModForm] = useState({ module_number: 1, title: '', description: '' })
-  const [noteForm, setNoteForm] = useState({ module_id: '', title: '', drive_url: '', extracted_text: '' })
-  const [ytForm, setYtForm] = useState({ module_id: '', title: '', url: '' })
+  const [branchList, setBranchList] = useState([])
+  const blankSub = { branch_ids: [], semester: 4, code: '', name: '', credits: 4, description: '', subject_type: 'Theory', exam_date: '', status: 'Published' }
+  const [subForm, setSubForm] = useState(blankSub)
+  const [editId, setEditId] = useState(null)
   const [paperForm, setPaperForm] = useState({ title: '', drive_url: '', exam_month: 'Dec', exam_year: 2025, raw_text: '' })
   const [paperReview, setPaperReview] = useState(null)
 
   const load = async () => {
     if (!user || !['college_admin', 'super_admin'].includes(user.role)) return
-    const rows = await api('/api/admin/academic/subjects?include_deleted=true')
-    setSubjects(rows)
+    setSubjects(await api('/api/admin/academic/subject-groups?include_deleted=true'))
+    setBranchList(await api('/api/admin/branches'))
   }
 
   useEffect(() => {
     load()
   }, [user])
 
+  const exportContent = async () => {
+    const r = await api('/api/admin/export/content')
+    downloadText(r.filename, r.csv)
+  }
+
+  const fixCredits = async () => {
+    const r = await api('/api/admin/academic/sync-credits', { method: 'POST' })
+    toast(r.changed ? `Corrected credits on ${r.changed} subject(s)` : 'All credits already match the official scheme')
+    load()
+  }
+
+  const openAdd = () => {
+    setEditId(null)
+    setSubForm({ ...blankSub, branch_ids: branchList.slice(0, 1).map((b) => b.id) })
+    setAddModal(true)
+  }
+
+  const openEdit = (r) => {
+    setEditId(r.id)
+    setSubForm({
+      branch_ids: r.branches.map((b) => b.branch_id), semester: r.semester, code: r.code, name: r.name,
+      credits: r.credits, description: r.description || '', subject_type: r.subject_type, exam_date: r.exam_date || '', status: r.status,
+    })
+    setAddModal(true)
+  }
+
+  const toggleBranch = (id) =>
+    setSubForm({ ...subForm, branch_ids: subForm.branch_ids.includes(id) ? subForm.branch_ids.filter((x) => x !== id) : [...subForm.branch_ids, id] })
+
   const createSub = async (e) => {
     e.preventDefault()
-    await api('/api/admin/academic/subjects', {
-      method: 'POST',
-      body: { ...subForm, scheme_id: Number(subForm.scheme_id), branch_id: Number(subForm.branch_id), semester: Number(subForm.semester), credits: Number(subForm.credits) },
-    })
-    setAddModal(false)
-    toast('Subject saved')
-    load()
+    if (!subForm.branch_ids.length) return toast('Pick at least one branch')
+    const body = { ...subForm, semester: Number(subForm.semester), credits: Number(subForm.credits), exam_date: subForm.exam_date || null }
+    try {
+      await api(editId ? `/api/admin/academic/subject-groups/${editId}` : '/api/admin/academic/subject-groups', { method: editId ? 'PUT' : 'POST', body })
+      setAddModal(false)
+      toast(editId ? 'Subject updated for all its branches' : 'Subject saved')
+      load()
+    } catch (err) {
+      toast(err.message)
+    }
   }
 
   const toggleHide = async (r) => {
     const hide = r.status !== 'Hidden'
-    await api(`/api/admin/academic/subjects/${r.id}/visibility?hide=${hide}`, { method: 'PUT' })
+    await api(`/api/admin/academic/subject-groups/${r.id}/visibility?hide=${hide}`, { method: 'PUT' })
     toast(hide ? 'Subject & its modules/notes hidden' : 'Subject published')
     load()
   }
 
   const askDelete = async (r) => {
-    const dep = await api(`/api/admin/dependents/subjects/${r.id}`)
+    const dep = await api(`/api/admin/academic/subject-groups/${r.id}/dependents`)
     setDepWarn({ row: r, ...dep })
   }
 
   const confirmDelete = async (force = false) => {
     try {
-      await api(`/api/admin/academic/subjects/${depWarn.row.id}?force=${force}`, { method: 'DELETE' })
+      await api(`/api/admin/academic/subject-groups/${depWarn.row.id}`, { method: 'DELETE' })
       setDepWarn(null)
       toast('Soft deleted (restorable for 30 days)')
       load()
@@ -177,7 +210,7 @@ export function AdminContentPage() {
   }
 
   const restoreSub = async (id) => {
-    await api(`/api/admin/academic/subjects/${id}/restore`, { method: 'POST' })
+    await api(`/api/admin/academic/subject-groups/${id}/restore`, { method: 'POST' })
     toast('Subject restored')
     load()
   }
@@ -196,39 +229,6 @@ export function AdminContentPage() {
     const res = await api('/api/admin/academic/subjects/bulk-csv-confirm', { method: 'POST', body: rows })
     setCsvDryRun(null)
     toast(`Imported ${res.created} subject(s)`)
-    load()
-  }
-
-  const addModule = async (e) => {
-    e.preventDefault()
-    await api('/api/admin/academic/modules', {
-      method: 'POST',
-      body: { subject_id: noteModal.id, module_number: Number(modForm.module_number), title: modForm.title, description: modForm.description },
-    })
-    setModForm({ module_number: 1, title: '', description: '' })
-    toast('Module added')
-    load()
-  }
-
-  const addNote = async (e) => {
-    e.preventDefault()
-    await api('/api/admin/academic/notes', {
-      method: 'POST',
-      body: { subject_id: noteModal.id, module_id: Number(noteForm.module_id || noteModal.modules[0]?.id), title: noteForm.title, drive_url: noteForm.drive_url, extracted_text: noteForm.extracted_text },
-    })
-    setNoteForm({ module_id: '', title: '', drive_url: '', extracted_text: '' })
-    toast('Drive note saved (preview ready)')
-    load()
-  }
-
-  const addYT = async (e) => {
-    e.preventDefault()
-    await api('/api/admin/academic/youtube', {
-      method: 'POST',
-      body: { subject_id: noteModal.id, module_id: ytForm.module_id ? Number(ytForm.module_id) : null, title: ytForm.title, url: ytForm.url },
-    })
-    setYtForm({ module_id: '', title: '', url: '' })
-    toast('YouTube reference saved')
     load()
   }
 
@@ -260,11 +260,13 @@ export function AdminContentPage() {
             <small className="mut">Add, edit, hide (cascades), soft-delete (30 days), or bulk import CSV with dry-run.</small>
           </div>
           <div className="flex flex-wrap gap-2 items-center">
+            <button type="button" className="btn g s" onClick={exportContent}>Export all (CSV)</button>
+            <button type="button" className="btn g s" onClick={fixCredits}>Fix credits</button>
             <label className="btn g s cursor-pointer">
               Import CSV
               <input type="file" accept=".csv" className="hidden" onChange={handleBulkCsv} />
             </label>
-            <button type="button" className="btn s" onClick={() => setAddModal(true)}>
+            <button type="button" className="btn s" onClick={openAdd}>
               + Add subject
             </button>
           </div>
@@ -276,7 +278,11 @@ export function AdminContentPage() {
             ['Name', (r) => r.name],
             ['Code', (r) => r.code],
             ['Sem', (r) => `Sem ${r.semester}`],
-            ['Modules', (r) => r.modules.length],
+            ['Credits', (r) => r.credits],
+            ['Branches', (r) => <span className="flex gap-1 flex-wrap">{r.branches.map((b) => <span key={b.subject_id} className="chip">{b.code}</span>)}</span>],
+            ['Modules', (r) => r.modules],
+            ['Notes', (r) => r.notes],
+            ['Links', (r) => r.resources],
             ['Status', (r) => <span className={`chip ${r.is_deleted ? 'bad' : r.status === 'Published' ? 'ok' : r.status === 'Draft' ? 'warn' : ''}`}>{r.is_deleted ? 'Deleted' : r.status}</span>],
           ]}
           act={(r) =>
@@ -286,8 +292,11 @@ export function AdminContentPage() {
               </button>
             ) : (
               <>
+                <button type="button" className="btn s g" onClick={() => openEdit(r)}>
+                  Edit
+                </button>
                 <button type="button" className="btn s g" onClick={() => setNoteModal(r)}>
-                  Modules & notes
+                  Modules
                 </button>
                 <button type="button" className="btn s g" onClick={() => { setPaperModal(r); setPaperReview(null) }}>
                   Papers
@@ -303,18 +312,42 @@ export function AdminContentPage() {
           }
         />
 
-        <Modal open={addModal} onClose={() => setAddModal(false)} title="Add Subject">
+        <Modal open={addModal} onClose={() => setAddModal(false)} title={editId ? 'Edit Subject' : 'Add Subject'}>
           <form className="grid gap-3" onSubmit={createSub}>
             <input type="text" required placeholder="Subject name" value={subForm.name} onChange={(e) => setSubForm({ ...subForm, name: e.target.value })} />
             <div className="grid grid-cols-2 gap-2">
               <input type="text" required placeholder="Code (e.g. BCS406)" value={subForm.code} onChange={(e) => setSubForm({ ...subForm, code: e.target.value })} />
-              <input type="number" min={1} max={8} value={subForm.semester} onChange={(e) => setSubForm({ ...subForm, semester: e.target.value })} />
+              <input type="number" min={1} max={8} title="Semester" value={subForm.semester} onChange={(e) => setSubForm({ ...subForm, semester: e.target.value })} />
             </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="col-span-2">
+                <small className="mut">Branches that study this subject (one subject, one code)</small>
+                <div className="flex flex-wrap gap-3 mt-1">
+                  {branchList.map((b) => (
+                    <label key={b.id} className="flex items-center gap-1 text-sm">
+                      <input type="checkbox" checked={subForm.branch_ids.includes(b.id)} onChange={() => toggleBranch(b.id)} />
+                      {b.code}
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <input type="number" min={0} max={30} title="Credits" placeholder="Credits" className="col-span-2" value={subForm.credits} onChange={(e) => setSubForm({ ...subForm, credits: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <select value={subForm.subject_type} onChange={(e) => setSubForm({ ...subForm, subject_type: e.target.value })}>
+                <option>Theory</option>
+                <option>Lab</option>
+                <option>Non-credit</option>
+              </select>
+              <input type="date" title="Exam date" value={subForm.exam_date} onChange={(e) => setSubForm({ ...subForm, exam_date: e.target.value })} />
+            </div>
+            <textarea rows={3} placeholder="Subject description" value={subForm.description} onChange={(e) => setSubForm({ ...subForm, description: e.target.value })} />
             <select value={subForm.status} onChange={(e) => setSubForm({ ...subForm, status: e.target.value })}>
-              <option value="Draft">Save as Draft</option>
-              <option value="Published">Publish now</option>
+              <option value="Draft">Draft</option>
+              <option value="Published">Published</option>
+              <option value="Hidden">Hidden</option>
             </select>
-            <button className="btn">Save subject</button>
+            <button className="btn">{editId ? 'Save changes' : 'Save subject'}</button>
           </form>
         </Modal>
 
@@ -347,37 +380,8 @@ export function AdminContentPage() {
           )}
         </Modal>
 
-        <Modal open={!!noteModal} onClose={() => setNoteModal(null)} title={noteModal ? `${noteModal.name} · Modules, Drive Notes & YouTube` : ''}>
-          {noteModal && (
-            <div className="grid gap-4">
-              <form className="grid gap-2 p-3 border border-[var(--bd)] rounded-lg" onSubmit={addModule}>
-                <b className="text-sm">Add Module</b>
-                <div className="grid grid-cols-[80px_1fr] gap-2">
-                  <input type="number" min={1} max={10} value={modForm.module_number} onChange={(e) => setModForm({ ...modForm, module_number: e.target.value })} />
-                  <input type="text" required placeholder="Module title" value={modForm.title} onChange={(e) => setModForm({ ...modForm, title: e.target.value })} />
-                </div>
-                <button className="btn s">Add module</button>
-              </form>
-
-              <form className="grid gap-2 p-3 border border-[var(--bd)] rounded-lg" onSubmit={addNote}>
-                <b className="text-sm">Add Google Drive Note (Set sharing to Anyone with the link)</b>
-                <select value={noteForm.module_id} onChange={(e) => setNoteForm({ ...noteForm, module_id: e.target.value })}>
-                  {noteModal.modules.map((m) => <option key={m.id} value={m.id}>Module {m.module_number}: {m.title}</option>)}
-                </select>
-                <input type="text" required placeholder="Note title" value={noteForm.title} onChange={(e) => setNoteForm({ ...noteForm, title: e.target.value })} />
-                <input type="text" required placeholder="Paste Google Drive link or file ID" value={noteForm.drive_url} onChange={(e) => setNoteForm({ ...noteForm, drive_url: e.target.value })} />
-                <textarea rows={2} placeholder="Extracted text for AI (optional)" value={noteForm.extracted_text} onChange={(e) => setNoteForm({ ...noteForm, extracted_text: e.target.value })} />
-                <button className="btn s">Save Drive note</button>
-              </form>
-
-              <form className="grid gap-2 p-3 border border-[var(--bd)] rounded-lg" onSubmit={addYT}>
-                <b className="text-sm">Add YouTube Reference</b>
-                <input type="text" required placeholder="Video title" value={ytForm.title} onChange={(e) => setYtForm({ ...ytForm, title: e.target.value })} />
-                <input type="text" required placeholder="YouTube URL" value={ytForm.url} onChange={(e) => setYtForm({ ...ytForm, url: e.target.value })} />
-                <button className="btn s">Save YouTube link</button>
-              </form>
-            </div>
-          )}
+        <Modal open={!!noteModal} onClose={() => setNoteModal(null)} title={noteModal ? `${noteModal.name} · Modules` : ''}>
+          {noteModal && <ModuleEditor subject={noteModal} onChanged={load} />}
         </Modal>
 
         <Modal open={!!paperModal} onClose={() => setPaperModal(null)} title={paperModal ? `${paperModal.name} · Question Paper Review` : ''}>

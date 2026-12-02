@@ -219,6 +219,21 @@ class QuestionItem(AdminEntityMixin, Base):
     topic: Mapped[str] = mapped_column(String(150), default="General", nullable=False)
 
 
+class SubjectResource(AdminEntityMixin, Base):
+    """Drive resources that are not module notes: question banks, papers, textbooks, lab files, folders, slides."""
+    __tablename__ = "subject_resources"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    subject_id: Mapped[int] = mapped_column(ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False)
+    module_id: Mapped[int | None] = mapped_column(ForeignKey("modules.id", ondelete="SET NULL"), nullable=True)
+    kind: Mapped[str] = mapped_column(String(30), default="notes", nullable=False)  # notes|question_bank|question_paper|textbook|lab|syllabus|resource_folder
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    link_type: Mapped[str] = mapped_column(String(12), default="file", nullable=False)  # file|folder|gdoc|gslides|ytsearch
+    drive_id: Mapped[str] = mapped_column(String(120), nullable=False)  # Drive ID, or "yt:<hash>" for YouTube search links
+    url: Mapped[str | None] = mapped_column(String(600), nullable=True)  # only for link_type "ytsearch"
+    link_healthy: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
 class StudentSubjectState(Base):
     __tablename__ = "student_subject_states"
     __table_args__ = (UniqueConstraint("user_id", "subject_id", name="uq_student_subject"),)

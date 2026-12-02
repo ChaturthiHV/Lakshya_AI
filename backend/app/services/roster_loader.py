@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from ..models import StudentRoster
+from ..models import EditHistory, StudentRoster
 
 ROSTER_CSV = Path(__file__).resolve().parents[3] / "data" / "csv" / "05_student_roster.csv"
 
@@ -20,18 +20,27 @@ def load_roster(db: Session, path: Path = ROSTER_CSV) -> int:
         (StudentRoster.usn == "") | (StudentRoster.usn.ilike("%NOT GIVEN%")),
     ).delete(synchronize_session=False)
     existing = {e for (e,) in db.query(StudentRoster.email).all()}
+    existing_usn = {u.strip().upper() for (u,) in db.query(StudentRoster.usn).all()}
+    # Students the admin removed or changed in the dashboard must not come back from the CSV.
+    for h in db.query(EditHistory).filter(EditHistory.table_name == "student_roster", EditHistory.action.in_(["delete", "edit"])).all():
+        old = h.old_value or {}
+        if old.get("email"):
+            existing.add(str(old["email"]).strip().lower())
+        if old.get("usn"):
+            existing_usn.add(str(old["usn"]).strip().upper())
     added = 0
     with open(path, newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             email = r["email"].strip().lower()
             usn = r["usn"].strip()
-            if not email or not usn or "not given" in usn.lower() or email in existing:
+            if not email or not usn or "not given" in usn.lower() or email in existing or usn.upper() in existing_usn:
                 continue
             db.add(StudentRoster(
                 batch_year=int(r["batch_year"]), semester=int(r["semester"]), branch=r["branch"],
                 usn=usn, name=r["name"], phone=r["phone"], email=email,
             ))
             existing.add(email)
+            existing_usn.add(usn.upper())
             added += 1
     db.commit()
     return added

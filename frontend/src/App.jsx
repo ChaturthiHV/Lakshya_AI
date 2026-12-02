@@ -12,6 +12,7 @@ import { JobsPage } from './pages/JobsPage'
 import { CalendarPage } from './pages/CalendarPage'
 import { DayPlanPage } from './pages/DayPlanPage'
 import { OnboardingPage } from './pages/OnboardingPage'
+import { AdminStudentsPage } from './pages/AdminManage'
 import { AdminCareerPage, AdminContentPage, AdminOverviewPage, AdminReportsPage } from './pages/AdminPages'
 
 const NAV = {
@@ -26,6 +27,7 @@ const NAV = {
   admin: [
     ['/admin', 'Overview'],
     ['/admin/data', 'Content'],
+    ['/admin/students', 'Students'],
     ['/admin/career', 'Career & calendar'],
     ['/admin/reports', 'Reports inbox'],
   ],
@@ -41,6 +43,7 @@ const TITLES = {
   '/day': 'Daily Plan (IST)',
   '/admin': 'Admin overview',
   '/admin/data': 'Subjects, notes & papers',
+  '/admin/students': 'Students, branches & semesters',
   '/admin/career': 'Drives, goals, courses & calendar',
   '/admin/reports': 'Reports inbox',
 }
@@ -205,6 +208,7 @@ export default function App() {
           <Route path="/day" element={<DayPlanPage />} />
           <Route path="/admin" element={<AdminOverviewPage />} />
           <Route path="/admin/data" element={<AdminContentPage />} />
+          <Route path="/admin/students" element={<AdminStudentsPage />} />
           <Route path="/admin/career" element={<AdminCareerPage />} />
           <Route path="/admin/reports" element={<AdminReportsPage />} />
         </Routes>

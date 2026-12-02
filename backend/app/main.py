@@ -12,7 +12,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import inspect, text
 
-from .api import admin, auth, cron, student_academic, student_career, student_planning
+from .api import admin, admin_manage, auth, cron, student_academic, student_career, student_planning
 from .api.deps import limiter
 from .core.config import get_settings
 from .core.database import Base, SessionLocal, engine
@@ -30,6 +30,11 @@ async def lifespan(_app: FastAPI):
                 conn.execute(text("ALTER TABLE student_profiles ADD COLUMN profile_completed BOOLEAN NOT NULL DEFAULT 0"))
             if "career_goal_ids" not in cols:
                 conn.execute(text("ALTER TABLE student_profiles ADD COLUMN career_goal_ids JSON NOT NULL DEFAULT '[]'"))
+    if "subject_resources" in insp.get_table_names():
+        rcols = {c["name"] for c in insp.get_columns("subject_resources")}
+        if "url" not in rcols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE subject_resources ADD COLUMN url VARCHAR(600)"))
     backend_dir = str(Path(__file__).resolve().parents[1])
     if backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)
@@ -46,6 +51,14 @@ async def lifespan(_app: FastAPI):
         db.commit()
         from .services.roster_loader import load_roster
         load_roster(db)
+        from .services.subject_cleanup import cleanup_duplicate_subjects
+        cleanup_duplicate_subjects(db)
+        from .services.notes_loader import load_notes_catalog
+        load_notes_catalog(db)
+        from .services.modules_yt_loader import load_modules_yt
+        load_modules_yt(db)
+        from .services.credits_sync import sync_credits
+        sync_credits(db)
     except Exception:
         logging.exception("Startup seed/roster sync failed")
     finally:
@@ -81,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(student_career.router)
     app.include_router(student_planning.router)
     app.include_router(admin.router)
+    app.include_router(admin_manage.router)
     app.include_router(cron.router)
     return app
 

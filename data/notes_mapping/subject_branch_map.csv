@@ -1,0 +1,88 @@
+Subject key,Subject name,Sem,Branch,Code used for this branch,Confidence,Note
+BIS613D,Cloud Computing & Security,6,ISE,BIS613D,High,
+BEIKS609,Indian Knowledge System,6,CSE,BEIKS609,Verify,Check your college scheme PDF
+BEIKS609,Indian Knowledge System,6,ISE,BEIKS609,Verify,Check your college scheme PDF
+BEIKS609,Indian Knowledge System,6,AIML,BEIKS609,Verify,Check your college scheme PDF
+BEIKS609,Indian Knowledge System,6,CSD,BEIKS609,Verify,Check your college scheme PDF
+BEIKS609,Indian Knowledge System,6,CSBS,BEIKS609,Verify,Check your college scheme PDF
+BEIKS609,Indian Knowledge System,6,ECE,BEIKS609,Verify,Check your college scheme PDF
+BAI602,Machine Learning,6,AIML,BAI602,High,
+BAI601,Natural Language Processing,6,AIML,BAI601,High,
+BAI701,Deep Learning & Reinforcement Learning,7,AIML,BAI701,High,
+BME755A,Introduction to Non-Traditional Machining,7,CSE,BME755A,Verify,Check your college scheme PDF
+BME755A,Introduction to Non-Traditional Machining,7,ISE,BME755A,Verify,Check your college scheme PDF
+BME755A,Introduction to Non-Traditional Machining,7,AIML,BME755A,Verify,Check your college scheme PDF
+BME755A,Introduction to Non-Traditional Machining,7,CSD,BME755A,Verify,Check your college scheme PDF
+BME755A,Introduction to Non-Traditional Machining,7,CSBS,BME755A,Verify,Check your college scheme PDF
+BME755A,Introduction to Non-Traditional Machining,7,ECE,BME755A,Verify,Check your college scheme PDF
+BAI702,Machine Learning II,7,AIML,BAI702,High,
+BCS515B,Artificial Intelligence (AI),5,CSE,BCS515B,High,
+BCS515B,Artificial Intelligence (AI),5,ISE,BCS515B,Verify,Check your college scheme PDF
+BCS502,Computer Networks (CN),5,CSE,BCS502,High,
+BCS502,Computer Networks (CN),5,ISE,BCS502,High,
+BCS502,Computer Networks (CN),5,CSD,BCS502,High,
+BCS502,Computer Networks (CN),5,CSBS,BCS502,High,
+BCS502,Computer Networks (CN),5,AIML,BCS502,Verify,Check your college scheme PDF
+BRMK557,Research Methodology & IPR (RM),5,CSE,BRMK557,Verify,Check your college scheme PDF
+BRMK557,Research Methodology & IPR (RM),5,ISE,BRMK557,Verify,Check your college scheme PDF
+BRMK557,Research Methodology & IPR (RM),5,AIML,BRMK557,Verify,Check your college scheme PDF
+BRMK557,Research Methodology & IPR (RM),5,CSD,BRMK557,Verify,Check your college scheme PDF
+BRMK557,Research Methodology & IPR (RM),5,CSBS,BRMK557,Verify,Check your college scheme PDF
+BRMK557,Research Methodology & IPR (RM),5,ECE,BRMK557,Verify,Check your college scheme PDF
+BCS501,Software Engineering and Project Management (SEPM),5,CSE,BCS501,High,
+BCS501,Software Engineering and Project Management (SEPM),5,ISE,BCS501,High,
+BCS501,Software Engineering and Project Management (SEPM),5,AIML,BCS501,Verify,Check your college scheme PDF
+BCS501,Software Engineering and Project Management (SEPM),5,CSD,BCS501,Verify,Check your college scheme PDF
+BCS503,Theory of Computation (TOC),5,CSE,BCS503,High,
+BCS503,Theory of Computation (TOC),5,ISE,BCS503,High,
+BCS503,Theory of Computation (TOC),5,CSD,BCS503,High,
+BCS503,Theory of Computation (TOC),5,CSBS,BCS503,High,
+BCS503,Theory of Computation (TOC),5,AIML,BCS503,Verify,Check your college scheme PDF
+BCS401,Analysis and Design of Algorithms (ADA),4,CSE,BCS401,High,
+BCS401,Analysis and Design of Algorithms (ADA),4,ISE,BCS401,Verify,Check your college scheme PDF
+BCS401,Analysis and Design of Algorithms (ADA),4,AIML,BCS401,Verify,Check your college scheme PDF
+BCS401,Analysis and Design of Algorithms (ADA),4,CSD,BCS401,Verify,Check your college scheme PDF
+BCS402 / BAI402,Artificial Intelligence (AI),4,CSE,BCS402,High,
+BCS402 / BAI402,Artificial Intelligence (AI),4,ISE,BCS402,Verify,Check your college scheme PDF
+BCS402 / BAI402,Artificial Intelligence (AI),4,AIML,BAI402,High,
+BCS402 / BAI402,Artificial Intelligence (AI),4,CSD,BCS402,Verify,Check your college scheme PDF
+BBOC407 / 21BE45,Biology for Computer Engineers (BCE),4,CSE,BBOC407,High,
+BBOC407 / 21BE45,Biology for Computer Engineers (BCE),4,ISE,BBOC407,Verify,Check your college scheme PDF
+BBOC407 / 21BE45,Biology for Computer Engineers (BCE),4,AIML,BBOC407,Verify,Check your college scheme PDF
+BBOC407 / 21BE45,Biology for Computer Engineers (BCE),4,CSD,BBOC407,Verify,Check your college scheme PDF
+BCS403,Database Management System (DBMS),4,CSE,BCS403,High,
+BCS403,Database Management System (DBMS),4,ISE,BCS403,Verify,Check your college scheme PDF
+BCS403,Database Management System (DBMS),4,AIML,BCS403,Verify,Check your college scheme PDF
+BCS403,Database Management System (DBMS),4,CSD,BCS403,Verify,Check your college scheme PDF
+BCS405A,Discrete Mathematical Systems (DMS),4,CSE,BCS405A,High,
+BCS405A,Discrete Mathematical Systems (DMS),4,ISE,BCS405A,Verify,Check your college scheme PDF
+BCS405A,Discrete Mathematical Systems (DMS),4,AIML,BCS405A,Verify,Check your college scheme PDF
+BCS405A,Discrete Mathematical Systems (DMS),4,CSD,BCS405A,Verify,Check your college scheme PDF
+BUHK408,Universal Human Values (UHV),4,CSE,BUHK408,High,
+BUHK408,Universal Human Values (UHV),4,ISE,BUHK408,Verify,Check your college scheme PDF
+BUHK408,Universal Human Values (UHV),4,AIML,BUHK408,Verify,Check your college scheme PDF
+BUHK408,Universal Human Values (UHV),4,CSD,BUHK408,Verify,Check your college scheme PDF
+BCS303,Operating Systems (OS),3,CSE,BCS303,High,
+BCS303,Operating Systems (OS),3,ISE,BCS303,High,
+BCS303,Operating Systems (OS),3,AIML,BCS303,Verify,Check your college scheme PDF
+BCS303,Operating Systems (OS),3,CSD,BCS303,Verify,Check your college scheme PDF
+BCS304,Data Structures and Applications (DSA),3,CSE,BCS304,High,
+BCS304,Data Structures and Applications (DSA),3,ISE,BCS304,High,
+BCS304,Data Structures and Applications (DSA),3,AIML,BCS304,Verify,Check your college scheme PDF
+BCS304,Data Structures and Applications (DSA),3,CSD,BCS304,Verify,Check your college scheme PDF
+BCSL305,Data Structures Lab,3,CSE,BCSL305,High,
+BCSL305,Data Structures Lab,3,ISE,BCSL305,High,
+BCSL305,Data Structures Lab,3,AIML,BCSL305,Verify,Check your college scheme PDF
+BCSL305,Data Structures Lab,3,CSD,BCSL305,Verify,Check your college scheme PDF
+BCS302,Digital Design and Computer Organisation (DDCO),3,CSE,BCS302,High,
+BCS302,Digital Design and Computer Organisation (DDCO),3,ISE,BCS302,High,
+BCS302,Digital Design and Computer Organisation (DDCO),3,AIML,BCS302,Verify,Check your college scheme PDF
+BCS302,Digital Design and Computer Organisation (DDCO),3,CSD,BCS302,Verify,Check your college scheme PDF
+BMATS301,Mathematics-III (Maths-M3),3,CSE,BMATS301,High,
+BMATS301,Mathematics-III (Maths-M3),3,ISE,BMATS301,High,
+BMATS301,Mathematics-III (Maths-M3),3,AIML,BMATS301,High,
+BMATS301,Mathematics-III (Maths-M3),3,CSD,BMATS301,Verify,Check your college scheme PDF
+BCS306A,Object Oriented Programming with Java (OOPs),3,CSE,BCS306A,High,
+BCS306A,Object Oriented Programming with Java (OOPs),3,ISE,BCS306A,High,
+BCS306A,Object Oriented Programming with Java (OOPs),3,AIML,BCS306A,Verify,Check your college scheme PDF
+BCS306A,Object Oriented Programming with Java (OOPs),3,CSD,BCS306A,Verify,Check your college scheme PDF

@@ -273,6 +273,14 @@ export function StudyPage() {
                   </div>
                 ))}
 
+                {(detail.resources || [])
+                  .filter((r) => r.kind === 'youtube_search' && r.module_number === m.module_number)
+                  .map((r) => (
+                    <a key={r.id} className="btn s g justify-start" href={r.open_url} target="_blank" rel="noreferrer">
+                      YouTube: {r.title}
+                    </a>
+                  ))}
+
                 {m.videos.map((v) => (
                   <div key={v.id} className="mt-1">
                     <div className="text-xs font-semibold mb-1">Video: {v.title}</div>
@@ -286,6 +294,58 @@ export function StudyPage() {
                 ))}
               </div>
             ))}
+
+            {detail.resources && detail.resources.length > 0 && (
+              <div className="p-3 border-2 border-[var(--bd)] rounded-xl grid gap-2">
+                <h4 className="mb-0">More resources: question banks, papers, textbooks, lab files</h4>
+                {Object.entries(
+                  detail.resources.filter((r) => !(r.kind === 'youtube_search' && r.module_number)).reduce((acc, r) => {
+                    ;(acc[r.kind] = acc[r.kind] || []).push(r)
+                    return acc
+                  }, {}),
+                ).map(([kind, items]) => (
+                  <div key={kind}>
+                    <div className="text-xs font-semibold mb-1">
+                      {{
+                        notes: 'Notes (whole subject)',
+                        question_bank: 'Question banks',
+                        question_paper: 'Question papers / MQP',
+                        textbook: 'Textbooks',
+                        lab: 'Lab material',
+                        syllabus: 'Syllabus',
+                        resource_folder: 'Drive folders',
+                        youtube_search: 'YouTube (search links)',
+                      }[kind] || kind}
+                    </div>
+                    <div className="grid gap-1">
+                      {items.map((r) => (
+                        <div key={r.id} className="flex justify-between items-center gap-2 flex-wrap p-2 rounded-lg border border-[var(--ln)] bg-[var(--bg)]">
+                          <span className="text-sm">
+                            {r.title}
+                            {r.module_number ? ` (Module ${r.module_number})` : ''}
+                          </span>
+                          <div className="flex gap-2">
+                            {r.preview_url && (
+                              <button type="button" className="btn s g" onClick={() => setFullscreenUrl(r.preview_url)}>
+                                View
+                              </button>
+                            )}
+                            <a className="btn s g" href={r.open_url} target="_blank" rel="noreferrer">
+                              {r.link_type === 'folder' ? 'Open folder' : 'Open'}
+                            </a>
+                            {r.download_url && (
+                              <a className="btn s g" href={r.download_url} target="_blank" rel="noreferrer">
+                                Download
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <form className="flex gap-2" onSubmit={runDoubt}>
               <input

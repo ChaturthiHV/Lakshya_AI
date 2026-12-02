@@ -13,6 +13,7 @@ from ..models import (
     Bookmark,
     Module,
     NoteResource,
+    SubjectResource,
     QuestionItem,
     QuestionPaper,
     Skill,
@@ -198,6 +199,21 @@ def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depen
     return out
 
 
+def _resource_urls(rsc: SubjectResource) -> dict:
+    """Clean viewer/open URLs built from the Drive ID (no tracking params from the pasted link)."""
+    i = rsc.drive_id
+    if rsc.link_type == "ytsearch":
+        return {"open_url": rsc.url, "preview_url": None, "download_url": None}
+    if rsc.link_type == "folder":
+        return {"open_url": f"https://drive.google.com/drive/folders/{i}", "preview_url": None, "download_url": None}
+    if rsc.link_type == "gdoc":
+        return {"open_url": f"https://docs.google.com/document/d/{i}/edit", "preview_url": f"https://docs.google.com/document/d/{i}/preview", "download_url": f"https://docs.google.com/document/d/{i}/export?format=pdf"}
+    if rsc.link_type == "gslides":
+        return {"open_url": f"https://docs.google.com/presentation/d/{i}/edit", "preview_url": f"https://docs.google.com/presentation/d/{i}/preview", "download_url": f"https://docs.google.com/presentation/d/{i}/export/pdf"}
+    urls = build_drive_urls(i)
+    return {"open_url": f"https://drive.google.com/file/d/{i}/view", **urls}
+
+
 @router.get("/subjects/{subject_id}")
 def get_subject_detail(subject_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """S5-S8, S12: Modules, Drive viewer/download URLs, YouTube embeds, and question bank per module."""
@@ -229,6 +245,12 @@ def get_subject_detail(subject_id: int, user: User = Depends(get_current_user), 
     papers = (
         db.query(QuestionPaper)
         .filter(QuestionPaper.subject_id == subject_id, QuestionPaper.is_deleted == False, QuestionPaper.status == "Published")
+        .all()
+    )
+    res_rows = (
+        db.query(SubjectResource)
+        .filter(SubjectResource.subject_id == subject_id, SubjectResource.is_deleted == False, SubjectResource.status == "Published")
+        .order_by(SubjectResource.kind, SubjectResource.id)
         .all()
     )
     paper_map = {p.id: f"{p.exam_month} {p.exam_year}" for p in papers}
@@ -309,6 +331,17 @@ def get_subject_detail(subject_id: int, user: User = Depends(get_current_user), 
             for p in papers
         ],
         "question_bank": q_bank,
+        "resources": [
+            {
+                "id": rsc.id,
+                "kind": rsc.kind,
+                "title": rsc.title,
+                "link_type": rsc.link_type,
+                "module_number": mod_num_map.get(rsc.module_id),
+                **_resource_urls(rsc),
+            }
+            for rsc in res_rows
+        ],
     }
 
 

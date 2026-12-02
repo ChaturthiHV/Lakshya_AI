@@ -409,6 +409,8 @@ def create_branch(req: BranchReq, admin: User = Depends(require_super_admin), db
 
 @router.post("/academic/subjects")
 def create_subject(req: SubjectReq, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    if db.query(Subject).filter(Subject.code == req.code.strip(), Subject.branch_id == req.branch_id, Subject.is_deleted == False).first():
+        raise HTTPException(status_code=409, detail=f"Subject code {req.code} already exists for this branch.")
     obj = Subject(**req.model_dump())
     db.add(obj)
     db.commit()
