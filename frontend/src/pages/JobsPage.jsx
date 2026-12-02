@@ -10,6 +10,9 @@ export function JobsPage() {
   const [openings, setOpenings] = useState([])
   const [coursesData, setCoursesData] = useState(null)
   const [projects, setProjects] = useState([])
+  const [courseBusy, setCourseBusy] = useState(false)
+  const [projBusy, setProjBusy] = useState(false)
+
   const [jdTitle, setJdTitle] = useState('')
   const [jdText, setJdText] = useState('')
   const [jdResult, setJdResult] = useState(null)
@@ -38,7 +41,7 @@ export function JobsPage() {
     load()
   }, [user])
 
-  if (!user) return <Empty t="Opportunities" d="Sign in to view on-campus drives, off-campus openings, paste a JD, and get top 10 free courses & projects." />
+  if (!user) return <Empty t="Opportunities" d="Sign in to view on-campus drives, off-campus openings, paste a JD, AI free courses & upcoming cohorts, and AI project recommendations." />
 
   const toggleReg = async (id) => {
     const res = await api(`/api/student/career/drives/${id}/register`, { method: 'POST' })
@@ -56,17 +59,63 @@ export function JobsPage() {
     setJdResult(res)
   }
 
-  const addCoursePlan = async (courseId) => {
-    const res = await api('/api/student/career/courses/study-plan', {
-      method: 'POST',
-      body: { course_id: courseId, weeks: 3 },
-    })
-    toast(`Added ${res.created_tasks} weekly course tasks to your roadmap!`)
+  const refreshCourses = async () => {
+    setCourseBusy(true)
+    try {
+      const co = await api('/api/student/career/courses?refresh=true')
+      setCoursesData(co)
+      toast('AI refreshed your free & upcoming course picks!')
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setCourseBusy(false)
+    }
   }
 
-  const addProjectPlan = async (projectId) => {
-    const res = await api(`/api/student/career/projects/${projectId}/add-milestones`, { method: 'POST' })
-    toast(`Added ${res.created_milestones} project milestones to your roadmap!`)
+  const refreshProjects = async () => {
+    setProjBusy(true)
+    try {
+      const pr = await api('/api/student/career/projects?refresh=true')
+      setProjects(pr)
+      toast('AI generated fresh project recommendations!')
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setProjBusy(false)
+    }
+  }
+
+  const addCoursePlan = async (course) => {
+    if (typeof course.id === 'number') {
+      const res = await api('/api/student/career/courses/study-plan', {
+        method: 'POST',
+        body: { course_id: course.id, weeks: 3 },
+      })
+      toast(`Added ${res.created_tasks} weekly course tasks to your roadmap!`)
+    } else {
+      const res = await api('/api/student/career/courses/study-plan-custom', {
+        method: 'POST',
+        body: { title: course.title, duration_hours: course.duration_hours || 10, weeks: 3 },
+      })
+      toast(`Added ${res.created_tasks} weekly course tasks to your roadmap!`)
+    }
+  }
+
+  const addProjectPlan = async (project) => {
+    if (project.db_project_id) {
+      const res = await api(`/api/student/career/projects/${project.db_project_id}/add-milestones`, { method: 'POST' })
+      toast(`Added ${res.created_milestones} project milestones to your roadmap!`)
+    } else {
+      const res = await api('/api/student/career/projects/add-custom-milestones', {
+        method: 'POST',
+        body: {
+          title: project.title,
+          milestones: project.milestones || [],
+          estimated_hours: project.estimated_hours || 20,
+        },
+      })
+      toast(`Added ${res.created_milestones} project milestones to your roadmap!`)
+    }
   }
 
   const submitMock = async () => {
@@ -83,18 +132,36 @@ export function JobsPage() {
   }
 
   const submitProjCheck = async () => {
-    const res = await api('/api/student/career/projects/verify-check', {
-      method: 'POST',
-      body: { project_id: projCheck.id, answers: projAnswers },
-    })
+    let res
+    if (projCheck.db_project_id) {
+      res = await api('/api/student/career/projects/verify-check', {
+        method: 'POST',
+        body: { project_id: projCheck.db_project_id, answers: projAnswers },
+      })
+    } else {
+      res = await api('/api/student/career/projects/verify-custom', {
+        method: 'POST',
+        body: {
+          title: projCheck.title,
+          description: projCheck.description || '',
+          skills_covered: projCheck.skills_covered || [],
+          answers: projAnswers,
+        },
+      })
+    }
     setProjResult(res)
     if (res.skills_upgraded) toast('Skill levels upgraded after project verification!')
   }
 
+  const upcomingCourses = coursesData?.upcoming_courses || []
+  const selfPacedCourses = (coursesData?.top_courses || []).filter(
+    (c) => !c.is_upcoming && !c.start_date
+  )
+
   return (
     <div className="grid gap-6">
       <div className="tabs">
-        {['On-campus drives', 'Off-campus openings', 'Paste a JD', 'Top 10 free courses', 'Project ideas'].map((lbl, i) => (
+        {['On-campus drives', 'Off-campus openings', 'Paste a JD', 'AI Free Courses', 'AI Project Ideas'].map((lbl, i) => (
           <button key={lbl} type="button" className={tab === i ? 'on' : ''} onClick={() => setTab(i)}>
             {lbl}
           </button>
@@ -217,71 +284,153 @@ export function JobsPage() {
         </div>
       )}
 
+      {/* TAB 3: AI Free Courses + Upcoming Courses */}
       {tab === 3 && coursesData && (
-        <div className="grid g2">
-          {coursesData.top_courses.map((c) => (
-            <div key={c.id} className="card lift">
-              <div className="flex justify-between items-start gap-2">
-                <div>
-                  <h3 className="mb-0">{c.title}</h3>
-                  <small className="mut">
-                    {c.platform} · {c.duration_hours} hrs · {c.skill_name}
-                  </small>
-                </div>
-                <span className="chip ok">Free</span>
+        <div className="grid gap-6">
+          <div className="card grid gap-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="mb-0">AI Free Course Advisor</h3>
+                <small className="mut">Free &amp; upcoming courses matched to your skill gaps and verified tiers.</small>
               </div>
-              <AIBox text={c.why} label={c.label} />
-              <div className="flex gap-2 mt-3">
-                <button type="button" className="btn s" onClick={() => addCoursePlan(c.id)}>
-                  Add to weekly plan
-                </button>
-                <a className="btn s g" href={c.url} target="_blank" rel="noreferrer">
-                  Open course
-                </a>
+              <button type="button" className="btn s" disabled={courseBusy} onClick={refreshCourses}>
+                {courseBusy ? 'Refreshing...' : 'Refresh AI Course Picks'}
+              </button>
+            </div>
+            {coursesData.ai_summary && (
+              <AIBox text={coursesData.ai_summary} label={coursesData.ai_used ? 'AI Personalized Advice' : 'Skill-Gap Course Plan'} />
+            )}
+          </div>
+
+          {upcomingCourses.length > 0 && (
+            <div className="grid gap-3">
+              <div className="flex items-center gap-2">
+                <h3 className="mb-0">Upcoming Free Courses &amp; Cohorts ({upcomingCourses.length})</h3>
+                <span className="chip warn">Upcoming</span>
+              </div>
+              <div className="grid g2">
+                {upcomingCourses.map((c) => (
+                  <div key={c.id} className="card lift">
+                    <div className="flex justify-between items-start gap-2">
+                      <div>
+                        <h3 className="mb-0">{c.title}</h3>
+                        <small className="mut">
+                          {c.platform} · {c.duration_hours} hrs · {c.skill_name}
+                        </small>
+                      </div>
+                      <div className="flex flex-col items-end gap-1">
+                        <span className="chip ok">Free</span>
+                        <span className="clean-chip warn">
+                          {c.days_until_start != null && c.days_until_start >= 0
+                            ? `Starts in ${c.days_until_start}d (${c.start_date})`
+                            : `Starts ${c.start_date}`}
+                        </span>
+                      </div>
+                    </div>
+                    <AIBox text={c.why} label={c.ai_suggested ? 'AI-suggested upcoming course' : c.label} />
+                    <div className="flex gap-2 mt-3 flex-wrap">
+                      <button type="button" className="btn s" onClick={() => addCoursePlan(c)}>
+                        Add to weekly plan
+                      </button>
+                      <a className="btn s g" href={c.url} target="_blank" rel="noreferrer">
+                        Open course
+                      </a>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
-          ))}
+          )}
+
+          <div className="grid gap-3">
+            <h3 className="mb-0">Available Now · Self-Paced Free Courses ({selfPacedCourses.length})</h3>
+            <div className="grid g2">
+              {selfPacedCourses.map((c) => (
+                <div key={c.id} className="card lift">
+                  <div className="flex justify-between items-start gap-2">
+                    <div>
+                      <h3 className="mb-0">{c.title}</h3>
+                      <small className="mut">
+                        {c.platform} · {c.duration_hours} hrs · {c.skill_name}
+                      </small>
+                    </div>
+                    <div className="flex gap-1">
+                      {c.matches_gap && <span className="clean-chip warn">Closes Gap</span>}
+                      <span className="chip ok">Free</span>
+                    </div>
+                  </div>
+                  <AIBox text={c.why} label={c.ai_suggested ? 'AI-suggested free course' : c.label} />
+                  <div className="flex gap-2 mt-3 flex-wrap">
+                    <button type="button" className="btn s" onClick={() => addCoursePlan(c)}>
+                      Add to weekly plan
+                    </button>
+                    <a className="btn s g" href={c.url} target="_blank" rel="noreferrer">
+                      Open course
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
+      {/* TAB 4: AI Project Recommendations */}
       {tab === 4 && (
-        <div className="grid g2">
-          {projects.map((p) => (
-            <div key={p.id} className="card lift">
-              <div className="flex justify-between items-start gap-2">
-                <div>
-                  <h3 className="mb-0">{p.title}</h3>
-                  <small className="mut">
-                    {p.difficulty} · ~{p.estimated_hours} hrs · {p.skills_covered.join(', ')}
-                  </small>
-                </div>
-                <span className="chip car">{p.label}</span>
-              </div>
-              <p className="text-sm my-2">{p.why_it_fits}</p>
-              <small className="mut block">Semester note: {p.semester_guideline}</small>
-              <ul className="list-disc pl-5 text-xs my-2">
-                {p.milestones.map((m, i) => (
-                  <li key={i}>{m}</li>
-                ))}
-              </ul>
-              <div className="flex gap-2 mt-2">
-                <button type="button" className="btn s" onClick={() => addProjectPlan(p.id)}>
-                  Turn into milestones
-                </button>
-                <button
-                  type="button"
-                  className="btn s g"
-                  onClick={() => {
-                    setProjCheck(p)
-                    setProjAnswers(['', '', ''])
-                    setProjResult(null)
-                  }}
-                >
-                  Verify & upgrade skills
-                </button>
-              </div>
+        <div className="grid gap-5">
+          <div className="card flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <h3 className="mb-0">AI Project Recommendations</h3>
+              <small className="mut">
+                Personalized projects built around your semester, career goals, and skill gaps.
+              </small>
             </div>
-          ))}
+            <button type="button" className="btn s" disabled={projBusy} onClick={refreshProjects}>
+              {projBusy ? 'Generating Projects...' : 'Generate Fresh AI Projects'}
+            </button>
+          </div>
+
+          <div className="grid g2">
+            {projects.map((p) => (
+              <div key={p.id} className="card lift">
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <h3 className="mb-0">{p.title}</h3>
+                    <small className="mut">
+                      {p.difficulty} · ~{p.estimated_hours} hrs · {(p.skills_covered || []).join(', ')}
+                    </small>
+                  </div>
+                  <span className={`chip ${p.ai_generated ? 'warn' : 'car'}`}>
+                    {p.ai_generated ? 'AI Recommended' : p.label}
+                  </span>
+                </div>
+                {p.description && <p className="text-sm my-2">{p.description}</p>}
+                <AIBox text={`${p.why_it_fits}\nInterview tip: ${p.interview_tip}`} label={p.label} />
+                {p.semester_guideline && <small className="mut block mt-2">Semester note: {p.semester_guideline}</small>}
+                <ul className="list-disc pl-5 text-xs my-2">
+                  {(p.milestones || []).map((m, i) => (
+                    <li key={i}>{m}</li>
+                  ))}
+                </ul>
+                <div className="flex gap-2 mt-2 flex-wrap">
+                  <button type="button" className="btn s" onClick={() => addProjectPlan(p)}>
+                    Turn into milestones
+                  </button>
+                  <button
+                    type="button"
+                    className="btn s g"
+                    onClick={() => {
+                      setProjCheck(p)
+                      setProjAnswers(['', '', ''])
+                      setProjResult(null)
+                    }}
+                  >
+                    Verify &amp; upgrade skills
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

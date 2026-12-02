@@ -12,7 +12,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import inspect, text
 
-from .api import admin, admin_manage, auth, cron, student_academic, student_career, student_planning
+from .api import admin, admin_manage, auth, cron, student_academic, student_career, student_history, student_planning
 from .api.deps import limiter
 from .core.config import get_settings
 from .core.database import Base, SessionLocal, engine
@@ -93,6 +93,7 @@ def create_app() -> FastAPI:
     app.include_router(student_academic.router)
     app.include_router(student_career.router)
     app.include_router(student_planning.router)
+    app.include_router(student_history.router)
     app.include_router(admin.router)
     app.include_router(admin_manage.router)
     app.include_router(cron.router)

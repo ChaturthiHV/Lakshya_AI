@@ -12,6 +12,7 @@ from ..core.config import EVENT_TYPES, get_settings
 from ..core.database import get_db
 from ..core.security import get_current_user
 from ..models import (
+    AIInteractionHistory,
     CalendarEvent,
     DailyRoutineProfile,
     Drive,
@@ -1103,12 +1104,47 @@ def delete_learning_target(target_id: int, user: User = Depends(get_current_user
 
 # --- Copilot, Quick-Add, Estimate Correction ---
 
+@router.get("/copilot/history")
+def get_copilot_history(limit: int = 30, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = (
+        db.query(AIInteractionHistory)
+        .filter(AIInteractionHistory.user_id == user.id, AIInteractionHistory.feature == "copilot")
+        .order_by(AIInteractionHistory.created_at.desc())
+        .limit(max(1, min(100, limit)))
+        .all()
+    )
+    rows.reverse()
+    return [
+        {
+            "id": r.id,
+            "question": r.prompt_text,
+            "answer": r.response_text,
+            "ai_used": r.ai_used,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
 @router.post("/copilot")
 async def ask_copilot(req: CopilotReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """X6: Copilot answers using pseudonym ID and saved student numbers only."""
+    """X6: Copilot answers using pseudonym ID and saved student numbers only, and stores history."""
     prof = _get_profile(db, user)
     ctx = _dashboard_context(db, user)
-    return await copilot_answer(prof.ai_enabled, user.pseudonym_id, req.question, ctx)
+    res = await copilot_answer(prof.ai_enabled, user.pseudonym_id, req.question, ctx)
+    db.add(
+        AIInteractionHistory(
+            user_id=user.id,
+            feature="copilot",
+            title=f"Copilot: {req.question[:120]}",
+            prompt_text=req.question,
+            response_text=res.get("answer", ""),
+            source="Lakshya AI Copilot",
+            ai_used=bool(res.get("ai_used", False)),
+        )
+    )
+    db.commit()
+    return res
 
 
 @router.post("/quick-add")

@@ -11,6 +11,8 @@ from ..core.config import SKILL_LEVELS
 from ..core.database import get_db
 from ..core.security import get_current_user
 from ..models import (
+    AIInteractionHistory,
+    Branch,
     CareerGoal,
     Course,
     DiagnosticQuestion,
@@ -19,6 +21,7 @@ from ..models import (
     Module,
     OffCampusOpening,
     Project,
+    QuizAttempt,
     Skill,
     SkillPrerequisite,
     StudentDriveRegistration,
@@ -37,6 +40,8 @@ from ..services.ai_service import (
     extract_jd_skills_with_ai,
     generate_skill_diagnostic_questions,
     grade_short_answer,
+    recommend_courses_with_ai,
+    recommend_projects_with_ai,
 )
 from ..services.graph_matching import (
     KNOWN_LEVEL_THRESHOLD,
@@ -115,6 +120,20 @@ class SuggestGoalReq(BaseModel):
 class DiagnosticSubmitReq(BaseModel):
     skill_id: int
     answers: dict[int, str]  # question_id -> answer
+    attempt_id: Optional[int] = None
+
+
+class CustomProjectMilestonesReq(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    milestones: list[str] = Field(default_factory=list)
+    estimated_hours: float = 20.0
+
+
+class CustomProjectVerifyReq(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    description: str = ""
+    skills_covered: list[str] = Field(default_factory=list)
+    answers: list[str]
 
 
 class PasteJDReq(BaseModel):
@@ -408,95 +427,239 @@ def save_skill_claims(req: ClaimSkillsReq, user: User = Depends(get_current_user
 @router.get("/diagnostic/{skill_id}")
 async def get_diagnostic_quiz(
     skill_id: int,
+    count: int = 30,
     refresh: bool = False,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """K3: Approved diagnostic questions for a skill; generates AI questions when requested or missing."""
+    """K3: Up to 30 AI-generated diagnostic questions for a skill; questions change on each attempt."""
     sk = db.get(Skill, skill_id)
     if not sk:
         raise HTTPException(status_code=404, detail="Skill not found")
     prof = _get_profile(db, user)
-    qs = db.query(DiagnosticQuestion).filter(
-        DiagnosticQuestion.skill_id == skill_id,
-        DiagnosticQuestion.is_deleted == False,
-        DiagnosticQuestion.status == "Published",
-    ).order_by(DiagnosticQuestion.level).all()
 
-    has_old_boilerplate = any("primary first step when starting to use" in (q.prompt or "") for q in qs)
-    source = "Saved Skill Questions"
-    if not qs or refresh or has_old_boilerplate:
-        if refresh or has_old_boilerplate:
-            for old_q in qs:
-                old_q.is_deleted = True
-            db.flush()
-        generated, source = await generate_skill_diagnostic_questions(prof.ai_enabled, sk.name, sk.category)
-        for item in generated:
-            db.add(
-                DiagnosticQuestion(
-                    skill_id=skill_id,
-                    level=item["level"],
-                    q_type=item["q_type"],
-                    prompt=item["prompt"],
-                    options=item["options"],
-                    correct_answer=item["correct_answer"],
-                    explanation=item.get("explanation", ""),
-                    status="Published",
-                )
-            )
-        db.commit()
-        qs = db.query(DiagnosticQuestion).filter(
-            DiagnosticQuestion.skill_id == skill_id,
-            DiagnosticQuestion.is_deleted == False,
-            DiagnosticQuestion.status == "Published",
-        ).order_by(DiagnosticQuestion.level).all()
+    recent_attempts = (
+        db.query(QuizAttempt)
+        .filter(
+            QuizAttempt.user_id == user.id,
+            QuizAttempt.quiz_type == "skill_diagnostic",
+            QuizAttempt.skill_id == skill_id,
+        )
+        .order_by(QuizAttempt.created_at.desc())
+        .limit(3)
+        .all()
+    )
+    exclude_prompts: set[str] = set()
+    for att in recent_attempts:
+        for q in (att.questions_json or []):
+            if q.get("prompt"):
+                exclude_prompts.add(str(q["prompt"]).strip().lower())
+
+    attempt_seed = len(recent_attempts) + (100 if refresh else 1)
+    generated, source = await generate_skill_diagnostic_questions(
+        prof.ai_enabled,
+        sk.name,
+        sk.category,
+        count=count,
+        exclude_prompts=exclude_prompts,
+        attempt_seed=attempt_seed,
+        refresh=refresh,
+    )
+
+    stored_qs = []
+    for idx, item in enumerate(generated, start=1):
+        stored_qs.append({
+            "id": idx,
+            "level": item["level"],
+            "tier": tier_for_level(item["level"]),
+            "q_type": item.get("q_type", "mcq"),
+            "prompt": item["prompt"],
+            "options": item.get("options", []),
+            "correct_answer": item["correct_answer"],
+            "explanation": item.get("explanation", ""),
+        })
+
+    attempt = QuizAttempt(
+        user_id=user.id,
+        quiz_type="skill_diagnostic",
+        skill_id=skill_id,
+        title=f"{sk.name} Skill Assessment",
+        source=source,
+        questions_json=stored_qs,
+        total=len(stored_qs),
+        status="in_progress",
+    )
+    db.add(attempt)
+    db.commit()
+    db.refresh(attempt)
+
+    past_completed = (
+        db.query(QuizAttempt)
+        .filter(
+            QuizAttempt.user_id == user.id,
+            QuizAttempt.quiz_type == "skill_diagnostic",
+            QuizAttempt.skill_id == skill_id,
+            QuizAttempt.status == "completed",
+        )
+        .order_by(QuizAttempt.completed_at.desc())
+        .limit(5)
+        .all()
+    )
+
     return {
+        "attempt_id": attempt.id,
         "skill_id": skill_id,
         "skill_name": sk.name,
         "source": source,
+        "total_questions": len(stored_qs),
         "questions": [
-            {"id": q.id, "level": q.level, "tier": tier_for_level(q.level), "q_type": q.q_type, "prompt": q.prompt, "options": q.options}
-            for q in qs
+            {
+                "id": q["id"],
+                "level": q["level"],
+                "tier": q["tier"],
+                "q_type": q["q_type"],
+                "prompt": q["prompt"],
+                "options": q["options"],
+            }
+            for q in stored_qs
+        ],
+        "past_attempts": [
+            {
+                "id": p.id,
+                "score": p.score,
+                "total": p.total,
+                "accuracy_pct": p.accuracy_pct,
+                "assigned_tier": p.assigned_tier,
+                "completed_at": p.completed_at.isoformat() if p.completed_at else None,
+            }
+            for p in past_completed
         ],
     }
 
 
 @router.post("/diagnostic/submit")
 async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """K4 & K5: Code grades MCQs, AI grades short answers; verified Beginner/Intermediate/Advanced overrides claim."""
+    """K4 & K5: Grades up to 30 skill questions, stores score history, ranks Beginner / Intermediate / Advanced."""
     prof = _get_profile(db, user)
-    qs = db.query(DiagnosticQuestion).filter(
-        DiagnosticQuestion.skill_id == req.skill_id,
-        DiagnosticQuestion.is_deleted == False,
-        DiagnosticQuestion.status == "Published",
-    ).all()
-    if not qs:
-        raise HTTPException(status_code=404, detail="No published questions for this skill")
+    sk = db.get(Skill, req.skill_id)
+    if not sk:
+        raise HTTPException(status_code=404, detail="Skill not found")
+
+    attempt = None
+    if req.attempt_id:
+        attempt = db.query(QuizAttempt).filter(
+            QuizAttempt.id == req.attempt_id,
+            QuizAttempt.user_id == user.id,
+            QuizAttempt.skill_id == req.skill_id,
+        ).first()
+    if not attempt:
+        attempt = (
+            db.query(QuizAttempt)
+            .filter(
+                QuizAttempt.user_id == user.id,
+                QuizAttempt.quiz_type == "skill_diagnostic",
+                QuizAttempt.skill_id == req.skill_id,
+                QuizAttempt.status == "in_progress",
+            )
+            .order_by(QuizAttempt.created_at.desc())
+            .first()
+        )
+
+    if attempt and attempt.questions_json:
+        qs = attempt.questions_json
+    else:
+        db_qs = db.query(DiagnosticQuestion).filter(
+            DiagnosticQuestion.skill_id == req.skill_id,
+            DiagnosticQuestion.is_deleted == False,
+            DiagnosticQuestion.status == "Published",
+        ).all()
+        if not db_qs:
+            raise HTTPException(status_code=404, detail="No published questions for this skill")
+        qs = [
+            {
+                "id": q.id,
+                "level": q.level,
+                "tier": tier_for_level(q.level),
+                "q_type": q.q_type,
+                "prompt": q.prompt,
+                "options": q.options,
+                "correct_answer": q.correct_answer,
+                "explanation": q.explanation,
+            }
+            for q in db_qs
+        ]
+        attempt = QuizAttempt(
+            user_id=user.id,
+            quiz_type="skill_diagnostic",
+            skill_id=req.skill_id,
+            title=f"{sk.name} Skill Assessment",
+            source="Saved Skill Questions",
+            questions_json=qs,
+            total=len(qs),
+        )
+        db.add(attempt)
 
     correct = 0
-    highest_passed_lvl = 1
+    tier_counts = {
+        "beginner": {"correct": 0, "total": 0},
+        "intermediate": {"correct": 0, "total": 0},
+        "advanced": {"correct": 0, "total": 0},
+    }
     feedback_list = []
     for q in qs:
-        ans = req.answers.get(q.id, "") or req.answers.get(str(q.id), "")
-        if q.q_type == "mcq":
-            ok = ans.strip().lower() == q.correct_answer.strip().lower()
-            fb = "Correct" if ok else (q.explanation or f"Correct answer: {q.correct_answer}")
+        qid = q["id"]
+        ans = req.answers.get(qid, "") or req.answers.get(str(qid), "")
+        if q.get("q_type", "mcq") == "mcq":
+            ok = ans.strip().lower() == str(q["correct_answer"]).strip().lower()
+            fb = "Correct" if ok else (q.get("explanation") or f"Correct answer: {q['correct_answer']}")
         else:
-            res = await grade_short_answer(prof.ai_enabled, q.prompt, q.correct_answer, ans, max_marks=5)
+            res = await grade_short_answer(prof.ai_enabled, q["prompt"], q["correct_answer"], ans, max_marks=5)
             ok = res["passed"]
             fb = res["feedback"]
+
+        lvl = int(q.get("level") or 1)
+        bucket = "beginner" if lvl <= 2 else ("intermediate" if lvl == 3 else "advanced")
+        tier_counts[bucket]["total"] += 1
         if ok:
             correct += 1
-            highest_passed_lvl = max(highest_passed_lvl, q.level)
-        feedback_list.append({"question_id": q.id, "correct": ok, "feedback": fb})
+            tier_counts[bucket]["correct"] += 1
 
-    ratio = correct / len(qs)
-    if ratio < 0.4:
-        verified_lvl = 1
-    elif ratio < 0.8:
-        verified_lvl = max(2, min(3, highest_passed_lvl))
+        feedback_list.append({
+            "question_id": qid,
+            "tier": tier_for_level(lvl),
+            "prompt": q["prompt"],
+            "your_answer": ans,
+            "correct_answer": q["correct_answer"],
+            "correct": ok,
+            "feedback": fb,
+        })
+
+    total = max(1, len(qs))
+    ratio = correct / total
+    accuracy = round(ratio * 100, 1)
+    int_tot = tier_counts["intermediate"]["total"]
+    adv_tot = tier_counts["advanced"]["total"]
+    int_ratio = (tier_counts["intermediate"]["correct"] / int_tot) if int_tot else ratio
+    adv_ratio = (tier_counts["advanced"]["correct"] / adv_tot) if adv_tot else ratio
+
+    if ratio >= 0.75 and adv_ratio >= 0.5:
+        verified_lvl = 5 if ratio >= 0.9 else 4
+    elif ratio >= 0.45 and (int_ratio >= 0.4 or ratio >= 0.5):
+        verified_lvl = 3 if ratio >= 0.6 else 2
     else:
-        verified_lvl = min(5, max(4, highest_passed_lvl + (1 if ratio >= 0.95 else 0)))
+        verified_lvl = 1
+
+    assigned_tier = tier_for_level(verified_lvl)
+
+    attempt.answers_json = {str(k): v for k, v in req.answers.items()}
+    attempt.details_json = feedback_list
+    attempt.score = correct
+    attempt.total = total
+    attempt.accuracy_pct = accuracy
+    attempt.assigned_tier = assigned_tier
+    attempt.tier_breakdown = tier_counts
+    attempt.status = "completed"
+    attempt.completed_at = datetime.now(timezone.utc)
 
     st = db.query(StudentSkillState).filter(
         StudentSkillState.user_id == user.id, StudentSkillState.skill_id == req.skill_id
@@ -507,14 +670,19 @@ async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(
     st.verified_level = verified_lvl
     st.last_tested_at = datetime.now(timezone.utc)
     db.commit()
+    db.refresh(attempt)
 
     return {
+        "attempt_id": attempt.id,
         "skill_id": req.skill_id,
+        "skill_name": sk.name,
         "correct": correct,
-        "total": len(qs),
+        "total": total,
+        "accuracy_pct": accuracy,
         "verified_level": verified_lvl,
         "verified_label": SKILL_LEVELS[verified_lvl - 1],
-        "verified_tier": tier_for_level(verified_lvl),
+        "verified_tier": assigned_tier,
+        "tier_breakdown": tier_counts,
         "feedback": feedback_list,
     }
 
@@ -680,19 +848,38 @@ async def analyze_pasted_jd(request: Request, req: PasteJDReq = Body(...), user:
     }
 
 
+class CustomCoursePlanReq(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    duration_hours: float = 10.0
+    weeks: int = Field(default=3, ge=1, le=12)
+
+
 @router.get("/courses")
-def suggest_top_courses(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """K16-K17: Filter verified free healthy courses for student's biggest gaps; rank and explain."""
+async def suggest_top_courses(
+    refresh: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """K16-K17: AI-ranked verified free courses + upcoming free cohorts tailored to student's gaps."""
     prof = _get_profile(db, user)
     effective, _ = _student_effective_levels(db, user.id)
     skills = {s.id: s for s in db.query(Skill).filter(Skill.is_deleted == False).all()}
 
     gap_skill_ids: set[int] = set()
     sel_goals = _selected_goal_ids(prof)
+    goal_names: list[str] = []
     if sel_goals:
+        goal_names = [g.name for g in db.query(CareerGoal).filter(CareerGoal.id.in_(sel_goals)).all()]
         for req in db.query(GoalSkillReq).filter(GoalSkillReq.goal_id.in_(sel_goals), GoalSkillReq.is_deleted == False).all():
             if effective.get(req.skill_id, 0) < req.required_level:
                 gap_skill_ids.add(req.skill_id)
+
+    known_skills = [
+        {"name": skills[sid].name, "level": lvl, "tier": tier_for_level(lvl)}
+        for sid, lvl in effective.items()
+        if lvl > 0 and sid in skills
+    ]
+    missing_skills = [skills[sid].name for sid in gap_skill_ids if sid in skills]
 
     courses = db.query(Course).filter(
         Course.is_deleted == False,
@@ -701,11 +888,14 @@ def suggest_top_courses(user: User = Depends(get_current_user), db: Session = De
         Course.link_healthy == True,
     ).all()
 
+    today_str = today_ist().isoformat()
     scored = []
     for c in courses:
         is_gap = c.skill_id in gap_skill_ids
         sk_name = skills[c.skill_id].name if c.skill_id in skills else "Career Readiness"
         score = (10 if is_gap else 2) - abs(c.level - (effective.get(c.skill_id, 0) + 1))
+        d_start = days_until(c.start_date) if c.start_date else None
+        is_upcoming = bool(c.start_date and (d_start is None or d_start >= 0))
         why = (
             f"Directly closes your {sk_name} gap for your target role in {c.duration_hours} hours."
             if is_gap
@@ -721,14 +911,71 @@ def suggest_top_courses(user: User = Depends(get_current_user), db: Session = De
             "duration_hours": c.duration_hours,
             "is_free": c.is_free,
             "start_date": c.start_date,
+            "days_until_start": d_start,
+            "is_upcoming": is_upcoming,
             "matches_gap": is_gap,
             "why": why,
             "score": score,
+            "ai_suggested": False,
             "label": AI_LABEL,
         })
 
-    scored.sort(key=lambda x: (-x["score"], x["duration_hours"]))
-    return {"top_courses": scored[:10], "upcoming_courses": [c for c in scored if c["start_date"]]}
+    ai_rec = await recommend_courses_with_ai(
+        db,
+        pseudonym_id=user.pseudonym_id,
+        ai_enabled=prof.ai_enabled,
+        career_goals=goal_names,
+        known_skills=known_skills,
+        missing_skills=missing_skills,
+        catalog_courses=scored,
+        today_iso=today_str,
+        refresh=refresh,
+    )
+
+    reasons = ai_rec.get("catalog_reasons") or {}
+    for c in scored:
+        if str(c["id"]) in reasons:
+            c["why"] = reasons[str(c["id"])]
+
+    extra_courses = []
+    for sc in (ai_rec.get("suggested_courses") or []):
+        sd = sc.get("start_date")
+        d_start = days_until(sd) if sd else None
+        is_up = bool(sc.get("is_upcoming") or (sd and (d_start is None or d_start >= 0)))
+        extra_courses.append({
+            **sc,
+            "days_until_start": d_start,
+            "is_upcoming": is_up,
+        })
+
+    all_courses = scored + extra_courses
+    all_courses.sort(key=lambda x: (-x["score"], x["duration_hours"]))
+    upcoming = [c for c in all_courses if c.get("is_upcoming") or c.get("start_date")]
+    upcoming.sort(key=lambda x: str(x.get("start_date") or "9999-12-31"))
+
+    if refresh or not db.query(AIInteractionHistory).filter(
+        AIInteractionHistory.user_id == user.id, AIInteractionHistory.feature == "courses"
+    ).first():
+        db.add(
+            AIInteractionHistory(
+                user_id=user.id,
+                feature="courses",
+                title=f"AI Free Course Suggestions ({len(upcoming)} upcoming)",
+                prompt_text=", ".join(goal_names) or "General Career",
+                response_text=ai_rec.get("ai_summary", ""),
+                response_json=all_courses[:8],
+                source="AI Course Advisor",
+                ai_used=bool(ai_rec.get("ai_used", False)),
+            )
+        )
+        db.commit()
+
+    return {
+        "ai_summary": ai_rec.get("ai_summary", ""),
+        "ai_used": bool(ai_rec.get("ai_used", False)),
+        "top_courses": all_courses[:12],
+        "upcoming_courses": upcoming,
+    }
 
 
 @router.post("/courses/study-plan")
@@ -757,21 +1004,64 @@ def add_course_to_roadmap(req: CoursePlanReq, user: User = Depends(get_current_u
     return {"created_tasks": len(created)}
 
 
+@router.post("/courses/study-plan-custom")
+def add_custom_course_to_roadmap(req: CustomCoursePlanReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Add an AI-suggested free course into weekly roadmap tasks."""
+    base = today_ist()
+    mins_per_week = max(30, min(120, int((req.duration_hours * 60) / req.weeks)))
+    for w in range(req.weeks):
+        d = (base + timedelta(days=w * 7 + 1)).isoformat()
+        db.add(
+            TaskItem(
+                user_id=user.id,
+                title=f"Course: {req.title} (Week {w + 1}/{req.weeks})",
+                kind="career",
+                scheduled_date=d,
+                duration_minutes=mins_per_week,
+                priority_score=7.0,
+            )
+        )
+    db.commit()
+    return {"created_tasks": req.weeks}
+
+
 @router.get("/projects")
-def recommend_projects(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """K19: Project ideas matched to gaps, target role, and semester guidelines."""
+async def recommend_projects(
+    refresh: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """K19: AI-generated + curated project recommendations matched to gaps, skill ranks, and semester."""
     prof = _get_profile(db, user)
     effective, _ = _student_effective_levels(db, user.id)
     skills = {s.id: s.name for s in db.query(Skill).filter(Skill.is_deleted == False).all()}
     projects = db.query(Project).filter(Project.is_deleted == False, Project.status == "Published").all()
 
-    out = []
+    sel_goals = _selected_goal_ids(prof)
+    goal_names = [g.name for g in db.query(CareerGoal).filter(CareerGoal.id.in_(sel_goals)).all()] if sel_goals else []
+    branch_obj = db.get(Branch, prof.branch_id) if prof.branch_id else None
+    branch_name = branch_obj.name if branch_obj else "Engineering"
+
+    known_skills = [
+        {"name": skills[sid], "level": lvl, "tier": tier_for_level(lvl)}
+        for sid, lvl in effective.items()
+        if lvl > 0 and sid in skills
+    ]
+    gap_ids: set[int] = set()
+    if sel_goals:
+        for req in db.query(GoalSkillReq).filter(GoalSkillReq.goal_id.in_(sel_goals), GoalSkillReq.is_deleted == False).all():
+            if effective.get(req.skill_id, 0) < req.required_level:
+                gap_ids.add(req.skill_id)
+    missing_skills = [skills[sid] for sid in gap_ids if sid in skills]
+
+    existing_out = []
     for p in projects:
         sids = p.skill_ids or []
         gap_hits = [sid for sid in sids if effective.get(sid, 0) < KNOWN_LEVEL_THRESHOLD]
-        role_match = prof.career_goal_id is None or p.goal_id == prof.career_goal_id
-        out.append({
+        role_match = not sel_goals or (p.goal_id in sel_goals)
+        existing_out.append({
             "id": p.id,
+            "db_project_id": p.id,
             "title": p.title,
             "description": p.description,
             "skills_covered": [skills.get(sid, "") for sid in sids if sid in skills],
@@ -781,9 +1071,101 @@ def recommend_projects(user: User = Depends(get_current_user), db: Session = Dep
             "semester_guideline": p.semester_guideline,
             "why_it_fits": f"Covers {len(gap_hits)} gap skill(s) and aligns with your role." if role_match else "Good cross-role portfolio project.",
             "interview_tip": f"Demo the live architecture and explain trade-offs across {', '.join(skills.get(sid, '') for sid in sids[:2])}.",
+            "ai_generated": False,
             "label": AI_PROJECT_LABEL,
         })
-    return out
+
+    rec = await recommend_projects_with_ai(
+        db,
+        pseudonym_id=user.pseudonym_id,
+        ai_enabled=prof.ai_enabled,
+        semester=prof.semester,
+        branch_name=branch_name,
+        career_goals=goal_names,
+        known_skills=known_skills,
+        missing_skills=missing_skills,
+        existing_projects=existing_out,
+        refresh=refresh,
+    )
+    merged = rec.get("projects", existing_out)
+
+    if refresh or not db.query(AIInteractionHistory).filter(
+        AIInteractionHistory.user_id == user.id, AIInteractionHistory.feature == "projects"
+    ).first():
+        summary_lines = "\n".join(f"- {p['title']}: {p.get('why_it_fits', '')}" for p in merged[:4])
+        db.add(
+            AIInteractionHistory(
+                user_id=user.id,
+                feature="projects",
+                title=f"AI Project Recommendations ({len(merged)} ideas)",
+                prompt_text=", ".join(goal_names) or f"Sem {prof.semester} {branch_name}",
+                response_text=summary_lines,
+                response_json=merged[:5],
+                source="AI Project Mentor",
+                ai_used=bool(rec.get("ai_used", False)),
+            )
+        )
+        db.commit()
+
+    return merged
+
+
+@router.post("/projects/add-custom-milestones")
+def add_custom_project_milestones(
+    req: CustomProjectMilestonesReq,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Turn an AI-recommended project into scheduled roadmap milestone tasks."""
+    milestones = req.milestones or ["Design schema & architecture", "Build core features", "Testing & demo prep"]
+    base = today_ist()
+    for idx, ms in enumerate(milestones):
+        db.add(
+            TaskItem(
+                user_id=user.id,
+                title=f"Project ({req.title}): {ms}",
+                kind="career",
+                scheduled_date=(base + timedelta(days=idx * 3 + 1)).isoformat(),
+                duration_minutes=90,
+                priority_score=6.8,
+            )
+        )
+    db.commit()
+    return {"created_milestones": len(milestones)}
+
+
+@router.post("/projects/verify-custom")
+async def verify_custom_project(
+    req: CustomProjectVerifyReq,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """3-question check on an AI-recommended project updates matching verified skills."""
+    prof = _get_profile(db, user)
+    combined = " ".join(req.answers)
+    res = await grade_short_answer(
+        prof.ai_enabled,
+        f"Explain architecture, challenges and outcomes of {req.title}",
+        f"{req.description} {' '.join(req.skills_covered)}",
+        combined,
+        max_marks=10,
+    )
+    if res["passed"] and req.skills_covered:
+        all_skills = db.query(Skill).filter(Skill.is_deleted == False).all()
+        by_lower = {s.name.lower(): s.id for s in all_skills}
+        for s_name in req.skills_covered:
+            sid = by_lower.get(s_name.strip().lower())
+            if not sid:
+                continue
+            st = db.query(StudentSkillState).filter(
+                StudentSkillState.user_id == user.id, StudentSkillState.skill_id == sid
+            ).first()
+            if not st:
+                st = StudentSkillState(user_id=user.id, skill_id=sid, claimed_level=2)
+                db.add(st)
+            st.verified_level = max(st.verified_level or 0, 3)
+        db.commit()
+    return {**res, "skills_upgraded": res["passed"]}
 
 
 @router.post("/projects/{project_id}/add-milestones")

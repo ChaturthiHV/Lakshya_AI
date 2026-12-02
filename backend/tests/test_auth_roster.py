@@ -53,9 +53,9 @@ def test_student_register_flow(db_and_client):
     assert len(sk_dash["goal_gaps"]) == 2
     assert all("missing_skills" in g and "required_skills" in g for g in sk_dash["goal_gaps"])
 
-    # Skill 6 (Git) has no pre-seeded questions -> auto-generates 3 Beginner/Intermediate/Advanced questions
+    # Skill 6 (Git) auto-generates up to 30 Beginner/Intermediate/Advanced questions
     git_quiz = client.get("/api/student/career/diagnostic/6", headers=h).json()
-    assert len(git_quiz["questions"]) == 3
+    assert 3 <= len(git_quiz["questions"]) <= 30
     git_ans = {str(q["id"]): q["options"][0] for q in git_quiz["questions"]}
     git_res = client.post("/api/student/career/diagnostic/submit", headers=h, json={"skill_id": 6, "answers": git_ans}).json()
     assert git_res["verified_tier"] in {"Beginner", "Intermediate", "Advanced"}

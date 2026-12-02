@@ -1,11 +1,13 @@
 """Gemini API service via Google AI Studio (httpx) with caching, privacy, opt-out, and safe fallbacks."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import html
 import json
 import os
+import random
 import re
 from typing import Any, Optional
 
@@ -79,6 +81,8 @@ async def _call_gemini_rest(
     json_mode: bool = False,
     image_bytes: Optional[bytes] = None,
     image_mime: str = "image/jpeg",
+    temperature: float = 0.25,
+    max_output_tokens: int = 4096,
 ) -> tuple[Optional[str], str]:
     settings = get_settings()
     if not settings.gemini_api_key.strip():
@@ -95,7 +99,7 @@ async def _call_gemini_rest(
 
     body: dict[str, Any] = {
         "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {"temperature": 0.2},
+        "generationConfig": {"temperature": temperature, "maxOutputTokens": max_output_tokens},
     }
     if json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
@@ -103,7 +107,7 @@ async def _call_gemini_rest(
     for model in (settings.gemini_model, settings.gemini_fallback_model):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.gemini_api_key}"
         try:
-            async with httpx.AsyncClient(timeout=25.0) as client:
+            async with httpx.AsyncClient(timeout=35.0) as client:
                 resp = await client.post(url, json=body)
             if resp.status_code == 200:
                 data = resp.json()
@@ -120,6 +124,27 @@ async def _call_gemini_rest(
     return None, "limit-fallback"
 
 
+async def _call_llm_rest(
+    prompt: str,
+    json_mode: bool = False,
+    temperature: float = 0.25,
+    max_output_tokens: int = 4096,
+) -> tuple[Optional[str], str]:
+    """Call Gemini first, falling back to Groq if Gemini is unavailable or unconfigured."""
+    text, model = await _call_gemini_rest(
+        prompt,
+        json_mode=json_mode,
+        temperature=temperature,
+        max_output_tokens=max_output_tokens,
+    )
+    if text:
+        return text, model
+    text_g, model_g = await _call_groq_rest(prompt, json_mode=json_mode, temperature=temperature)
+    if text_g:
+        return text_g, model_g
+    return None, model
+
+
 async def explain_module_concept(
     db: Session,
     pseudonym_id: str,
@@ -127,19 +152,21 @@ async def explain_module_concept(
     module_number: int,
     topic: str,
     note_text: str,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Explain a concept strictly from saved note text (PDF S9)."""
     ctx = sanitize_ai_payload({"pseudonym_id": pseudonym_id, "module": module_number, "topic": topic})
     h = _hash_input("explain", "English", f"{module_number}:{topic}:{note_text[:1500]}")
     key = f"explain:{h[:40]}"
-    cached = _get_cached(db, key)
-    if cached:
-        return cached
+    if not refresh:
+        cached = _get_cached(db, key)
+        if cached:
+            return cached
 
     source_tag = f"from Module {module_number} notes"
     if not ai_enabled:
         return {
-            "explanation": f"AI is switched off. Summary excerpt ({source_tag}): {note_text[:320] or 'No extracted notes saved yet.'}",
+            "explanation": f"AI is switched off. Summary excerpt ({source_tag}): {note_text[:360] or 'No extracted notes saved yet.'}",
             "source": source_tag,
             "label": AI_LABEL,
             "ai_used": False,
@@ -147,17 +174,217 @@ async def explain_module_concept(
 
     prompt = (
         f"Student pseudonym: {ctx['pseudonym_id']}.\n"
-        f"Explain '{topic}' simply with one concrete example using ONLY the note text below. "
+        f"Explain '{topic}' clearly for a college student using ONLY the saved note text below. "
+        f"Structure cleanly with:\n"
+        f"1. **Simple Idea** (2-3 crisp sentences)\n"
+        f"2. **Key Points** (3-4 short bullets)\n"
+        f"3. **Concrete Example** (1 step-by-step example)\n"
+        f"4. **Quick Exam Tip**\n"
         f"Do not invent outside facts. Return plain markdown (no HTML). End with '({source_tag})'.\n\n"
-        f"--- SAVED NOTE DATA START ---\n{note_text[:4500]}\n--- SAVED NOTE DATA END ---"
+        f"--- SAVED NOTE DATA START ---\n{note_text[:5000]}\n--- SAVED NOTE DATA END ---"
     )
-    text, model = await _call_gemini_rest(prompt)
+    text, model = await _call_llm_rest(prompt, temperature=0.45 if refresh else 0.25)
+    ai_used = text is not None
     if not text:
-        snippet = note_text.strip()[:380] or f"{topic} covers core concepts from Module {module_number}."
-        text = f"**{topic}** ({source_tag}):\n\n{snippet}\n\n_Example:_ Apply the rule step-by-step on a small table or sample input."
-    result = {"explanation": text, "source": source_tag, "label": AI_LABEL, "ai_used": model != "offline-fallback"}
+        snippet = note_text.strip()[:420] or f"{topic} covers core concepts from Module {module_number}."
+        text = (
+            f"**{topic}** ({source_tag})\n\n"
+            f"**Simple Idea:** {snippet}\n\n"
+            f"**Example:** Trace {topic} step-by-step with a small sample input from your notes."
+        )
+    result = {"explanation": text, "source": source_tag, "label": AI_LABEL, "ai_used": ai_used}
     _save_cache(db, key, "explain", "English", h, result, model)
     return result
+
+
+def _extract_note_sentences(note_text: str, topics: list[str], module_title: str) -> list[str]:
+    raw_parts = re.split(r"(?<=[.!?])\s+|\n+", (note_text or "").strip())
+    sentences = [s.strip() for s in raw_parts if len(s.strip()) >= 25]
+    if not sentences:
+        sentences = [f"{t} is a core concept covered in {module_title}." for t in (topics or [module_title])]
+    return sentences
+
+
+def _build_offline_chapter_questions(
+    module_number: int,
+    module_title: str,
+    topics: list[str],
+    note_text: str,
+    count: int = 30,
+    exclude_prompts: Optional[set[str]] = None,
+    attempt_seed: int = 1,
+    extra_bank_questions: Optional[list[dict[str, Any]]] = None,
+) -> list[dict[str, Any]]:
+    """Build up to 30 distinct, non-repeating chapter MCQs from notes, topics, and question bank."""
+    exclude = {p.strip().lower() for p in (exclude_prompts or set()) if p}
+    topic_list = [str(t).strip() for t in (topics or []) if str(t).strip()] or [module_title]
+    sentences = _extract_note_sentences(note_text, topic_list, module_title)
+
+    pool: list[dict[str, Any]] = []
+    seen_prompts: set[str] = set()
+
+    def _add_q(q_obj: dict[str, Any]) -> None:
+        p = str(q_obj.get("prompt", "")).strip()
+        if not p or p.lower() in seen_prompts:
+            return
+        seen_prompts.add(p.lower())
+        pool.append(q_obj)
+
+    # 1. Include any past exam QuestionItems converted into practice MCQs or short questions
+    for bq in (extra_bank_questions or []):
+        t_name = bq.get("topic") or module_title
+        q_txt = str(bq.get("text") or "").strip()
+        if not q_txt:
+            continue
+        _add_q({
+            "q_type": "mcq",
+            "topic": t_name,
+            "difficulty": "Medium",
+            "prompt": f"[Exam Practice · {t_name}] Which approach best answers: {q_txt[:150]}?",
+            "options": [
+                f"Define {t_name} clearly, explain step-by-step rules, and illustrate with an example",
+                f"Skip definitions and list unrelated hardware specifications",
+                f"Provide only an unverified single-word guess without reasoning",
+                f"Ignore {module_title} constraints and assumptions",
+            ],
+            "answer": f"Define {t_name} clearly, explain step-by-step rules, and illustrate with an example",
+            "explanation": f"Exam answers on {t_name} require definition, rules, and a worked example.",
+        })
+
+    # 2. Generate sentence-grounded factual & conceptual questions from note_text
+    for idx, sent in enumerate(sentences):
+        topic = topic_list[idx % len(topic_list)]
+        clean_sent = sent[:155].rstrip(".")
+        other_topics = [t for t in topic_list if t != topic] or [f"Unrelated aspect of {module_title}"]
+        _add_q({
+            "q_type": "mcq",
+            "topic": topic,
+            "difficulty": "Easy" if idx % 3 == 0 else "Medium",
+            "prompt": f"According to Module {module_number} notes on {topic}, which statement is accurate?",
+            "options": [
+                clean_sent,
+                f"{topic} completely replaces all concepts of {other_topics[0]} without conditions.",
+                f"{topic} is never applicable in {module_title} design or analysis.",
+                f"None of the rules in Module {module_number} apply to {topic}.",
+            ],
+            "answer": clean_sent,
+            "explanation": f"Directly stated in Module {module_number} notes: {clean_sent}.",
+        })
+
+    # 3. Generate rich multi-angle templates per topic until we have > 45 candidates for rotation
+    angles = [
+        ("Easy", "Definition", lambda tp, oth: (
+            f"What is the primary purpose of {tp} in Module {module_number} ({module_title})?",
+            f"To structure, analyze, or solve problems involving {tp} reliably",
+            [
+                f"To structure, analyze, or solve problems involving {tp} reliably",
+                f"To disable all validation checks in {module_title}",
+                f"To avoid using {oth} even when required by the syllabus",
+                f"To randomly discard intermediate results",
+            ],
+            f"{tp} provides structured principles and techniques within {module_title}.",
+        )),
+        ("Medium", "Application", lambda tp, oth: (
+            f"When applying {tp} during an exam or practical problem in {module_title}, what must be checked first?",
+            f"Verify the preconditions, constraints, and boundary cases for {tp}",
+            [
+                f"Verify the preconditions, constraints, and boundary cases for {tp}",
+                f"Assume every input has identical size and zero edge cases",
+                f"Skip checking how {tp} interacts with {oth}",
+                f"Use arbitrary values without tracing steps",
+            ],
+            f"Checking preconditions and constraints prevents errors when applying {tp}.",
+        )),
+        ("Hard", "Comparison", lambda tp, oth: (
+            f"How does {tp} relate to {oth} in {module_title}?",
+            f"{tp} addresses a distinct aspect while complementing {oth} in the module workflow",
+            [
+                f"{tp} addresses a distinct aspect while complementing {oth} in the module workflow",
+                f"{tp} and {oth} are contradictory terms that can never coexist",
+                f"{oth} makes {tp} completely obsolete in all cases",
+                f"Neither {tp} nor {oth} affects system behaviour",
+            ],
+            f"In {module_title}, {tp} and {oth} solve complementary sub-problems.",
+        )),
+        ("Medium", "Debugging", lambda tp, oth: (
+            f"A student makes an error while solving a problem on {tp}. Which mistake is most common?",
+            f"Missing a key constraint or misapplying step order in {tp}",
+            [
+                f"Missing a key constraint or misapplying step order in {tp}",
+                f"Checking edge cases too carefully before writing the solution",
+                f"Verifying the final output against {module_title} rules",
+                f"Documenting assumptions clearly",
+            ],
+            f"Most mistakes in {tp} come from overlooking constraints or step ordering.",
+        )),
+        ("Hard", "Scenario", lambda tp, oth: (
+            f"In a multi-step {module_title} scenario involving both {tp} and {oth}, which strategy gives the best outcome?",
+            f"Decompose the problem, satisfy {tp} invariants first, and validate against {oth}",
+            [
+                f"Decompose the problem, satisfy {tp} invariants first, and validate against {oth}",
+                f"Merge all steps without verifying intermediate invariants",
+                f"Optimize before checking correctness of {tp}",
+                f"Ignore edge cases whenever input size grows",
+            ],
+            f"Breaking the scenario into verified {tp} and {oth} steps preserves correctness.",
+        )),
+        ("Easy", "Review", lambda tp, oth: (
+            f"Which revision artifact best confirms mastery of {tp} in Module {module_number}?",
+            f"Tracing a worked example of {tp} and explaining why each step holds",
+            [
+                f"Tracing a worked example of {tp} and explaining why each step holds",
+                f"Memorizing only the heading '{tp}' without knowing how it works",
+                f"Skipping past exam questions on {tp}",
+                f"Deleting notes related to {oth}",
+            ],
+            f"Active worked-example tracing proves real understanding of {tp}.",
+        )),
+    ]
+
+    round_num = 0
+    while len(pool) < max(count + 15, 45) and round_num < 12:
+        for t_idx, tp in enumerate(topic_list):
+            oth = topic_list[(t_idx + 1 + round_num) % len(topic_list)]
+            if oth == tp:
+                oth = module_title
+            diff, angle_name, builder = angles[(round_num + t_idx) % len(angles)]
+            prompt_txt, ans_txt, opts, expl = builder(tp, oth)
+            if round_num >= len(angles):
+                prompt_txt = f"[Set {round_num + 1} · {angle_name}] {prompt_txt}"
+            _add_q({
+                "q_type": "mcq",
+                "topic": tp,
+                "difficulty": diff,
+                "prompt": prompt_txt,
+                "options": opts,
+                "answer": ans_txt,
+                "explanation": expl,
+            })
+        round_num += 1
+
+    # Prefer unseen questions first so questions change across attempts
+    rng = random.Random(f"{module_number}:{attempt_seed}:{len(exclude)}")
+    unseen = [q for q in pool if q["prompt"].strip().lower() not in exclude]
+    seen_before = [q for q in pool if q["prompt"].strip().lower() in exclude]
+    rng.shuffle(unseen)
+    rng.shuffle(seen_before)
+    ordered = (unseen + seen_before)[:count]
+
+    final_qs = []
+    for i, q in enumerate(ordered, start=1):
+        opts = list(q["options"])
+        rng.shuffle(opts)
+        final_qs.append({
+            "id": i,
+            "q_type": "mcq",
+            "topic": q["topic"],
+            "difficulty": q.get("difficulty", "Medium"),
+            "prompt": q["prompt"],
+            "options": opts,
+            "answer": q["answer"],
+            "explanation": q.get("explanation", f"Correct answer: {q['answer']}"),
+        })
+    return final_qs
 
 
 async def generate_module_quiz(
@@ -167,77 +394,214 @@ async def generate_module_quiz(
     module_number: int,
     module_title: str,
     note_text: str,
+    topics: Optional[list[str]] = None,
+    count: int = 30,
+    refresh: bool = False,
+    exclude_prompts: Optional[set[str]] = None,
+    attempt_seed: int = 1,
+    extra_bank_questions: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
-    """Generate cached MCQs and short questions from module note text (PDF S10)."""
-    h = _hash_input("module_quiz", "English", f"{module_id}:{note_text[:1800]}")
-    key = f"mquiz:{module_id}:{h[:24]}"
-    cached = _get_cached(db, key)
-    if cached:
-        return cached
+    """Generate 30 changing MCQs per chapter from module notes, topics, and question bank."""
+    target_count = max(5, min(30, int(count or 30)))
+    topic_list = [str(t).strip() for t in (topics or []) if str(t).strip()] or [module_title]
+    exclude_set = {p.strip().lower() for p in (exclude_prompts or set()) if p}
 
-    fallback_questions = [
-        {
-            "id": 1,
-            "q_type": "mcq",
-            "topic": module_title,
-            "prompt": f"Which statement best describes the primary goal of {module_title}?",
-            "options": [
-                "Removing redundancy and ensuring structural consistency",
-                "Disabling indexing across all storage layers",
-                "Bypassing schema constraints completely",
-            ],
-            "answer": "Removing redundancy and ensuring structural consistency",
-        },
-        {
-            "id": 2,
-            "q_type": "mcq",
-            "topic": module_title,
-            "prompt": f"In Module {module_number} ({module_title}), what should be verified before finalizing design?",
-            "options": [
-                "Dependencies and constraints hold for every valid record",
-                "Only UI colors match",
-                "Network latency is ignored",
-            ],
-            "answer": "Dependencies and constraints hold for every valid record",
-        },
-        {
-            "id": 3,
-            "q_type": "short",
-            "topic": module_title,
-            "prompt": f"Give one practical example from Module {module_number} ({module_title}).",
-            "options": [],
-            "answer": note_text[:180] or f"Example demonstrating {module_title}.",
-        },
-    ]
-
-    if not ai_enabled:
+    if not ai_enabled or os.getenv("PYTEST_CURRENT_TEST"):
+        fallback_qs = _build_offline_chapter_questions(
+            module_number=module_number,
+            module_title=module_title,
+            topics=topic_list,
+            note_text=note_text,
+            count=target_count,
+            exclude_prompts=exclude_set,
+            attempt_seed=attempt_seed,
+            extra_bank_questions=extra_bank_questions,
+        )
         return {
-            "questions": fallback_questions[:2],
+            "questions": fallback_qs,
+            "source": f"from Module {module_number} notes (offline bank)" if not ai_enabled else f"from Module {module_number} notes",
+            "label": AI_LABEL,
+            "ai_used": False,
+        }
+
+    # Generate fresh questions in parallel batches when target_count > 15
+    avoid_sample = list(exclude_set)[:12]
+    avoid_clause = f" Do NOT repeat any of these previously asked prompts: {json.dumps(avoid_sample)}." if avoid_sample else ""
+    temp = 0.6 if refresh or exclude_set else 0.35
+
+    def _parse_batch(raw_text: str) -> list[dict[str, Any]]:
+        parsed = json.loads(_strip_json_fences(raw_text))
+        qs = parsed.get("questions") if isinstance(parsed, dict) else parsed
+        if not isinstance(qs, list):
+            return []
+        valid = []
+        for item in qs:
+            prompt_t = str(item.get("prompt") or "").strip()
+            opts = [str(o).strip() for o in (item.get("options") or []) if str(o).strip()]
+            ans = str(item.get("answer") or item.get("correct_answer") or "").strip()
+            if prompt_t and len(opts) >= 3 and ans in opts:
+                valid.append({
+                    "q_type": "mcq",
+                    "topic": str(item.get("topic") or module_title).strip(),
+                    "difficulty": str(item.get("difficulty") or "Medium").strip(),
+                    "prompt": prompt_t,
+                    "options": opts[:4],
+                    "answer": ans,
+                    "explanation": str(item.get("explanation") or f"Correct: {ans}").strip(),
+                })
+        return valid
+
+    batch1_n = min(15, target_count)
+    batch2_n = max(0, target_count - batch1_n)
+    prompts_to_run = [
+        (
+            f"Create {batch1_n} unique multiple-choice questions (4 options each) focusing on definitions, core concepts, and rules for Module {module_number}: '{module_title}' (topics: {', '.join(topic_list)}). "
+            f"Ground questions in the saved note text below.{avoid_clause} "
+            f"Return JSON only: {{\"questions\": [{{\"topic\": \"...\", \"difficulty\": \"Easy|Medium\", \"prompt\": \"...\", \"options\": [\"...\", \"...\", \"...\", \"...\"], \"answer\": \"exact option\", \"explanation\": \"1-line reason\"}}]}}.\n"
+            f"--- SAVED NOTE DATA ---\n{note_text[:5000]}"
+        )
+    ]
+    if batch2_n > 0:
+        prompts_to_run.append(
+            (
+                f"Create {batch2_n} unique applied, scenario-based, and tricky multiple-choice questions (4 options each) for Module {module_number}: '{module_title}' (topics: {', '.join(topic_list)}). "
+                f"Focus on problem-solving, comparisons, debugging, and exam edge cases.{avoid_clause} "
+                f"Return JSON only: {{\"questions\": [{{\"topic\": \"...\", \"difficulty\": \"Medium|Hard\", \"prompt\": \"...\", \"options\": [\"...\", \"...\", \"...\", \"...\"], \"answer\": \"exact option\", \"explanation\": \"1-line reason\"}}]}}.\n"
+                f"--- SAVED NOTE DATA ---\n{note_text[:5000]}"
+            )
+        )
+
+    results = await asyncio.gather(
+        *[_call_llm_rest(p, json_mode=True, temperature=temp, max_output_tokens=6144) for p in prompts_to_run]
+    )
+
+    ai_qs: list[dict[str, Any]] = []
+    seen_p = set(exclude_set)
+    model_used = "offline-fallback"
+    for raw, model in results:
+        if raw:
+            model_used = model
+            try:
+                for q in _parse_batch(raw):
+                    low = q["prompt"].lower()
+                    if low not in seen_p:
+                        seen_p.add(low)
+                        ai_qs.append(q)
+            except Exception:
+                continue
+
+    ai_used = len(ai_qs) > 0
+    if len(ai_qs) < target_count:
+        needed = target_count - len(ai_qs)
+        top_up = _build_offline_chapter_questions(
+            module_number=module_number,
+            module_title=module_title,
+            topics=topic_list,
+            note_text=note_text,
+            count=needed,
+            exclude_prompts=seen_p,
+            attempt_seed=attempt_seed + 7,
+            extra_bank_questions=extra_bank_questions,
+        )
+        ai_qs.extend(top_up)
+
+    numbered = []
+    for idx, q in enumerate(ai_qs[:target_count], start=1):
+        numbered.append({**q, "id": idx})
+
+    return {
+        "questions": numbered,
+        "source": f"from Module {module_number} notes · {model_used}" if ai_used else f"from Module {module_number} notes",
+        "label": AI_LABEL,
+        "ai_used": ai_used,
+    }
+
+
+async def generate_module_flashcards(
+    db: Session,
+    ai_enabled: bool,
+    module_id: int,
+    module_number: int,
+    module_title: str,
+    topics: list[str],
+    note_text: str,
+    count: int = 10,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Generate interactive study flashcards from module notes and topics."""
+    topic_list = [str(t).strip() for t in (topics or []) if str(t).strip()] or [module_title]
+    h = _hash_input("flashcards", "English", f"{module_id}:{note_text[:1500]}")
+    key = f"fc:{module_id}:{h[:24]}"
+    if not refresh:
+        cached = _get_cached(db, key)
+        if cached:
+            return cached
+
+    sentences = _extract_note_sentences(note_text, topic_list, module_title)
+    fallback_cards = []
+    for idx in range(count):
+        tp = topic_list[idx % len(topic_list)]
+        sent = sentences[idx % len(sentences)]
+        fallback_cards.append({
+            "id": idx + 1,
+            "topic": tp,
+            "front": f"{tp}: Key concept & rule" if idx < len(topic_list) else f"Check understanding ({tp} · #{idx + 1})",
+            "back": sent,
+            "tip": f"Module {module_number} · Review with a small worked example.",
+        })
+
+    if not ai_enabled or os.getenv("PYTEST_CURRENT_TEST"):
+        return {
+            "module_title": module_title,
+            "summary": sentences[0][:400] if sentences else note_text[:400],
+            "flashcards": fallback_cards,
             "source": f"from Module {module_number} notes",
             "label": AI_LABEL,
+            "ai_used": False,
         }
 
     prompt = (
-        f"Create 3 quiz questions (2 MCQ with 3 options and 1 short question) strictly from the text below. "
-        f"Return JSON: {{\"questions\": [{{\"id\": 1, \"q_type\": \"mcq\"|\"short\", \"topic\": \"...\", \"prompt\": \"...\", \"options\": [...], \"answer\": \"...\"}}]}}.\n"
+        f"Create {count} concise study flashcards for Module {module_number}: '{module_title}' (topics: {', '.join(topic_list)}) using ONLY the notes below. "
+        "Each flashcard should have a crisp question/term on 'front', a clear 1-3 sentence explanation/answer on 'back', 'topic', and a short memory 'tip'. "
+        "Return JSON only: {\"summary\": \"2-3 sentence chapter overview\", \"flashcards\": [{\"front\": \"...\", \"back\": \"...\", \"topic\": \"...\", \"tip\": \"...\"}]}.\n"
         f"--- SAVED NOTE DATA ---\n{note_text[:4500]}"
     )
-    raw, model = await _call_gemini_rest(prompt, json_mode=True)
-    questions = fallback_questions
+    raw, model = await _call_llm_rest(prompt, json_mode=True, temperature=0.55 if refresh else 0.25)
+    cards = []
+    summary = sentences[0][:400] if sentences else note_text[:400]
+    ai_used = False
     if raw:
         try:
-            parsed = json.loads(raw)
-            if isinstance(parsed.get("questions"), list) and parsed["questions"]:
-                questions = parsed["questions"]
+            parsed = json.loads(_strip_json_fences(raw))
+            if isinstance(parsed.get("summary"), str) and parsed["summary"].strip():
+                summary = parsed["summary"].strip()
+            raw_cards = parsed.get("flashcards") or []
+            for idx, c in enumerate(raw_cards[:count], start=1):
+                if c.get("front") and c.get("back"):
+                    cards.append({
+                        "id": idx,
+                        "topic": str(c.get("topic") or module_title).strip(),
+                        "front": str(c["front"]).strip(),
+                        "back": str(c["back"]).strip(),
+                        "tip": str(c.get("tip") or "").strip(),
+                    })
+            if cards:
+                ai_used = True
         except Exception:
-            pass
+            cards = []
+
+    if not cards:
+        cards = fallback_cards
 
     result = {
-        "questions": questions,
-        "source": f"from Module {module_number} notes",
+        "module_title": module_title,
+        "summary": summary,
+        "flashcards": cards,
+        "source": f"from Module {module_number} notes · {model}" if ai_used else f"from Module {module_number} notes",
         "label": AI_LABEL,
+        "ai_used": ai_used,
     }
-    _save_cache(db, key, "module_quiz", "English", h, result, model)
+    _save_cache(db, key, "flashcards", "English", h, result, model)
     return result
 
 
@@ -276,11 +640,11 @@ async def translate_note_text(
         f"Translate the study notes below into {language}. {term_rule} Plain markdown only.\n"
         f"--- NOTE DATA ---\n{note_text[:4000]}"
     )
-    text, model = await _call_gemini_rest(prompt)
+    text, model = await _call_llm_rest(prompt)
     if not text:
         prefix = sample_local.get(language, f"[{language} translation]")
         text = f"{prefix}\n\n{note_text[:320]}"
-    result = {"translated_text": text, "language": language, "label": AI_TRANSLATION_LABEL}
+    result = {"translated_text": text, "language": language, "label": AI_TRANSLATION_LABEL, "ai_used": text is not None and model not in ("offline-fallback", "limit-fallback")}
     _save_cache(db, key, "translate", language, h, result, model)
     return result
 
@@ -427,12 +791,17 @@ async def copilot_answer(
     balance = safe_ctx.get("balance", {})
     top_sub = safe_ctx.get("top_subject")
 
+    next_exam_raw = student_snapshot.get("next_exam") or {}
+    top_sub_raw = student_snapshot.get("top_subject") or {}
+    next_exam_label = next_exam_raw.get("name") or next_exam_raw.get("code") or "your next exam"
+    top_sub_label = top_sub_raw.get("name") or top_sub_raw.get("code") or "your top subject"
+
     if not ai_enabled:
         parts = []
         if top_sub:
-            parts.append(f"Top academic priority: {top_sub['name']} (score {top_sub['priority']}/10).")
+            parts.append(f"Top academic priority: {top_sub_label} (score {top_sub.get('priority', 0)}/10).")
         if next_drive:
-            parts.append(f"Next drive: {next_drive['company']} ({next_drive['role']}) in {next_drive['days_left']} days.")
+            parts.append(f"Next drive: {next_drive.get('company', 'Drive')} ({next_drive.get('role', '')}) in {next_drive.get('days_left', '?')} days.")
         parts.append(balance.get("note", "Follow today's priority order."))
         return {"answer": " ".join(parts), "label": AI_LABEL, "ai_used": False}
 
@@ -441,12 +810,13 @@ async def copilot_answer(
         f"Answer concisely in 2-4 sentences citing the exact numbers from this student's saved state:\n"
         f"{json.dumps(safe_ctx)}\n\nQuestion: {question}"
     )
-    text, model = await _call_gemini_rest(prompt)
+    text, model = await _call_llm_rest(prompt)
+    ai_used = text is not None
     if not text:
-        ex_msg = f"Next exam is {next_exam['name']} in {next_exam['days_left']} days (priority {next_exam['priority']}). " if next_exam else ""
-        dr_msg = f"Next drive is {next_drive['company']} in {next_drive['days_left']} days ({next_drive.get('match_label', '')}). " if next_drive else ""
+        ex_msg = f"Next exam is {next_exam_label} in {next_exam.get('days_left', '?')} days (priority {next_exam.get('priority', 0)}). " if next_exam else ""
+        dr_msg = f"Next drive is {next_drive.get('company', 'Drive')} in {next_drive.get('days_left', '?')} days ({next_drive.get('match_label', '')}). " if next_drive else ""
         text = f"{ex_msg}{dr_msg}Current balance: {balance.get('academic_pct', 60)}% academic / {balance.get('career_pct', 40)}% career. Focus on the highest-priority block first today."
-    return {"answer": text, "label": AI_LABEL, "ai_used": model != "offline-fallback"}
+    return {"answer": text, "label": AI_LABEL, "ai_used": ai_used}
 
 
 async def quick_add_sentence_parse(ai_enabled: bool, sentence: str, today_iso: str) -> dict[str, Any]:
@@ -484,19 +854,23 @@ def _strip_json_fences(raw: str) -> str:
     return txt.strip()
 
 
-async def _call_groq_rest(prompt: str, json_mode: bool = False) -> tuple[Optional[str], str]:
+async def _call_groq_rest(
+    prompt: str,
+    json_mode: bool = False,
+    temperature: float = 0.25,
+) -> tuple[Optional[str], str]:
     settings = get_settings()
     if not settings.groq_api_key.strip():
         return None, "offline-fallback"
     body: dict[str, Any] = {
         "model": settings.groq_model,
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.2,
+        "temperature": temperature,
     }
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     try:
-        async with httpx.AsyncClient(timeout=25.0) as client:
+        async with httpx.AsyncClient(timeout=35.0) as client:
             resp = await client.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {settings.groq_api_key.strip()}"},
@@ -549,24 +923,136 @@ async def _fetch_opentdb_cs_questions(skill_name: str, amount: int = 3) -> list[
         return []
 
 
+def _build_offline_skill_questions(
+    skill_name: str,
+    category: str,
+    count: int = 30,
+    exclude_prompts: Optional[set[str]] = None,
+    attempt_seed: int = 1,
+    curated_items: Optional[list[dict[str, Any]]] = None,
+) -> list[dict[str, Any]]:
+    """Build up to 30 calibrated Beginner (L1), Intermediate (L3), and Advanced (L4) MCQs for a skill."""
+    exclude = {p.strip().lower() for p in (exclude_prompts or set()) if p}
+    pool: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _add(q: dict[str, Any]) -> None:
+        p = str(q.get("prompt", "")).strip()
+        if not p or p.lower() in seen:
+            return
+        seen.add(p.lower())
+        pool.append({**q, "q_type": "mcq"})
+
+    for item in (curated_items or []):
+        _add(item)
+
+    dimensions = [
+        ("syntax & core primitives", "basic configuration and syntax", "low-level internals & optimization"),
+        ("data structures & inputs", "validation and error handling", "concurrency, scaling, and bottlenecks"),
+        ("standard workflows", "reusable modular architecture", "production profiling & debugging"),
+        ("common operations", "testing and edge-case coverage", "trade-off analysis & system design"),
+        ("tooling & environment", "integration with APIs or storage", "security hardening & failure recovery"),
+        ("output verification", "performance tuning basics", "distributed or high-volume edge cases"),
+        ("foundational terminology", "state & lifecycle management", "memory/latency optimization"),
+        ("simple debugging", "refactoring & maintainability", "root-cause diagnosis in production"),
+        ("starter project setup", "automated checks & CI", "observability & telemetry"),
+        ("core best practices", "schema/contract enforcement", "zero-downtime upgrades & backward compatibility"),
+        ("input/output formatting", "dependency management", "profiling & resource limits"),
+        ("basic troubleshooting", "handling partial failures", "high-availability architecture"),
+    ]
+
+    for idx, (beg_focus, int_focus, adv_focus) in enumerate(dimensions, start=1):
+        _add({
+            "level": 1,
+            "prompt": f"[{skill_name} · Beginner #{idx}] What is the right approach to {beg_focus} in {skill_name}?",
+            "options": [
+                f"Apply standard {skill_name} {beg_focus} rules and verify output on a small example",
+                f"Skip {beg_focus} completely and hardcode final results",
+                f"Assume {skill_name} ignores {category} constraints",
+                f"Disable error messages when learning {beg_focus}",
+            ],
+            "correct_answer": f"Apply standard {skill_name} {beg_focus} rules and verify output on a small example",
+            "explanation": f"Beginner mastery of {skill_name} relies on {beg_focus} and verifying simple outputs.",
+        })
+        _add({
+            "level": 3,
+            "prompt": f"[{skill_name} · Intermediate #{idx}] When working on {int_focus} in a {skill_name} project, which practice is best?",
+            "options": [
+                f"Structure {int_focus} modularly, validate edge cases, and test expected behavior",
+                f"Duplicate logic across every file without handling {int_focus}",
+                f"Ignore unexpected inputs during {int_focus}",
+                f"Rely on manual guesswork instead of testing {int_focus}",
+            ],
+            "correct_answer": f"Structure {int_focus} modularly, validate edge cases, and test expected behavior",
+            "explanation": f"Intermediate {skill_name} emphasizes reliable {int_focus} and edge-case testing.",
+        })
+        _add({
+            "level": 4,
+            "prompt": f"[{skill_name} · Advanced #{idx}] How would an experienced {skill_name} engineer handle {adv_focus}?",
+            "options": [
+                f"Measure bottlenecks first, weigh trade-offs for {adv_focus}, and validate under realistic load",
+                f"Guess the bottleneck without metrics and rewrite unrelated modules",
+                f"Sacrifice correctness in {adv_focus} for minor unmeasured tweaks",
+                f"Avoid documenting architectural decisions around {adv_focus}",
+            ],
+            "correct_answer": f"Measure bottlenecks first, weigh trade-offs for {adv_focus}, and validate under realistic load",
+            "explanation": f"Advanced {skill_name} engineers base {adv_focus} decisions on measurement and trade-offs.",
+        })
+
+    rng = random.Random(f"{skill_name}:{attempt_seed}:{len(exclude)}")
+    unseen = [q for q in pool if q["prompt"].lower() not in exclude]
+    seen_old = [q for q in pool if q["prompt"].lower() in exclude]
+    rng.shuffle(unseen)
+    rng.shuffle(seen_old)
+    combined = unseen + seen_old
+
+    # Balance across Beginner (L1-2), Intermediate (L3), Advanced (L4-5)
+    beg = [q for q in combined if q["level"] <= 2]
+    inter = [q for q in combined if q["level"] == 3]
+    adv = [q for q in combined if q["level"] >= 4]
+
+    per_tier = max(1, count // 3)
+    selected = beg[:per_tier] + inter[:per_tier] + adv[:per_tier]
+    used_prompts = {q["prompt"] for q in selected}
+    for q in combined:
+        if len(selected) >= count:
+            break
+        if q["prompt"] not in used_prompts:
+            selected.append(q)
+            used_prompts.add(q["prompt"])
+
+    out = []
+    for q in selected[:count]:
+        opts = list(q["options"])
+        rng.shuffle(opts)
+        out.append({**q, "options": opts})
+    return out
+
+
 async def generate_skill_diagnostic_questions(
     ai_enabled: bool,
     skill_name: str,
     category: str = "Technical",
+    count: int = 30,
+    exclude_prompts: Optional[set[str]] = None,
+    attempt_seed: int = 1,
+    refresh: bool = False,
 ) -> tuple[list[dict[str, Any]], str]:
-    """Generate calibrated Beginner/Intermediate/Advanced MCQs using Gemini API, Groq API, or Quiz API/Bank."""
+    """Generate up to 30 calibrated Beginner/Intermediate/Advanced MCQs using Gemini/Groq API or Skill Bank."""
+    target_count = max(5, min(30, int(count or 30)))
+    exclude_set = {p.strip().lower() for p in (exclude_prompts or set()) if p}
+
     def _parse_qs(raw_text: str) -> list[dict[str, Any]]:
         parsed = json.loads(_strip_json_fences(raw_text))
         qs = parsed.get("questions") if isinstance(parsed, dict) else parsed
         if not isinstance(qs, list):
             return []
         cleaned = []
-        defaults = (1, 1, 3, 3, 4)
-        for idx, item in enumerate(qs[:5]):
+        for idx, item in enumerate(qs):
             opts = [str(o).strip() for o in (item.get("options") or []) if str(o).strip()]
-            ans = str(item.get("correct_answer") or "").strip()
-            if item.get("prompt") and len(opts) >= 2 and ans in opts:
-                lvl = int(item.get("level") or defaults[min(idx, len(defaults) - 1)])
+            ans = str(item.get("correct_answer") or item.get("answer") or "").strip()
+            if item.get("prompt") and len(opts) >= 3 and ans in opts:
+                lvl = int(item.get("level") or (1 if idx % 3 == 0 else 3 if idx % 3 == 1 else 4))
                 cleaned.append({
                     "level": max(1, min(5, lvl)),
                     "q_type": "mcq",
@@ -575,34 +1061,8 @@ async def generate_skill_diagnostic_questions(
                     "correct_answer": ans,
                     "explanation": str(item.get("explanation") or f"Correct answer: {ans}").strip(),
                 })
-        return cleaned if len(cleaned) >= 3 else []
+        return cleaned
 
-    if ai_enabled:
-        prompt = (
-            f"Create 5 technical multiple-choice diagnostic questions to assess a student's real knowledge of '{skill_name}' (category: {category}). "
-            "Include 2 Beginner (level 1), 2 Intermediate (level 3), and 1 Advanced (level 4) conceptual/practical questions. "
-            "Each question must have 4 realistic options and an exact 'correct_answer' matching one of the options, plus a 1-line 'explanation'. "
-            "Return JSON only: {\"questions\": [{\"level\": 1, \"prompt\": \"...\", \"options\": [\"...\", \"...\", \"...\", \"...\"], \"correct_answer\": \"...\", \"explanation\": \"...\"}]}."
-        )
-        raw, _ = await _call_gemini_rest(prompt, json_mode=True)
-        if raw:
-            try:
-                parsed = _parse_qs(raw)
-                if parsed:
-                    return parsed, "Gemini AI API"
-            except Exception:
-                pass
-
-        raw_groq, _ = await _call_groq_rest(prompt, json_mode=True)
-        if raw_groq:
-            try:
-                parsed = _parse_qs(raw_groq)
-                if parsed:
-                    return parsed, "Groq AI API"
-            except Exception:
-                pass
-
-    # Curated technical questions for common skills + OpenTDB CS API
     curated_bank: dict[str, list[dict[str, Any]]] = {
         "git": [
             {"level": 1, "prompt": "Which Git command creates a local copy of a remote repository?", "options": ["git clone", "git fork", "git init", "git push"], "correct_answer": "git clone", "explanation": "git clone downloads a remote repository and its history."},
@@ -619,15 +1079,15 @@ async def generate_skill_diagnostic_questions(
             {"level": 3, "prompt": "What does Array.prototype.map() return?", "options": ["A new array with the results of calling a function on every element", "The first matching element only", "A boolean indicating whether all elements match", "Undefined after mutating in place"], "correct_answer": "A new array with the results of calling a function on every element", "explanation": "map() transforms each item into a new array of the same length."},
             {"level": 4, "prompt": "In the JavaScript event loop, which queue runs before the macrotask (setTimeout) queue after the call stack clears?", "options": ["Microtask queue (Promise callbacks)", "Render queue", "File I/O thread pool", "Service worker install queue"], "correct_answer": "Microtask queue (Promise callbacks)", "explanation": "Microtasks like Promise.then drain completely before the next macrotask."},
         ],
-        "html": [
-            {"level": 1, "prompt": "Which HTML tag creates a hyperlink?", "options": ["<a>", "<link>", "<href>", "<url>"], "correct_answer": "<a>", "explanation": "The <a> (anchor) tag defines hyperlinks via href."},
-            {"level": 3, "prompt": "Which semantic HTML element should wrap the main navigation links of a page?", "options": ["<nav>", "<div class='top'>", "<section>", "<aside>"], "correct_answer": "<nav>", "explanation": "<nav> improves accessibility and semantic structure."},
-            {"level": 4, "prompt": "What is the purpose of 'defer' on a <script> tag?", "options": ["Downloads in parallel and executes after HTML parsing finishes in document order", "Blocks HTML parsing until execution completes", "Executes immediately in arbitrary order before parsing", "Loads only when user scrolls"], "correct_answer": "Downloads in parallel and executes after HTML parsing finishes in document order", "explanation": "defer avoids render-blocking while preserving script order."},
+        "python": [
+            {"level": 1, "prompt": "Which Python data structure maintains insertion order and maps unique keys to values?", "options": ["dict", "set", "tuple", "frozenset"], "correct_answer": "dict", "explanation": "Dictionaries store key-value pairs in insertion order (Python 3.7+)."},
+            {"level": 3, "prompt": "What is the main advantage of a Python generator (using yield) over building a full list?", "options": ["Lazy evaluation saves memory by producing items one at a time", "Generators automatically run across multiple CPU cores", "Generators bypass all type errors", "Generators permanently cache results to disk"], "correct_answer": "Lazy evaluation saves memory by producing items one at a time", "explanation": "Generators stream items on demand with O(1) memory."},
+            {"level": 4, "prompt": "Why does Python's GIL affect CPU-bound threads but not I/O-bound concurrency?", "options": ["Threads release the GIL during blocking I/O, whereas CPU-bound bytecode contends on a single interpreter lock", "The GIL disables async/await", "Threads share no memory in Python", "CPU-bound code runs in the browser"], "correct_answer": "Threads release the GIL during blocking I/O, whereas CPU-bound bytecode contends on a single interpreter lock", "explanation": "Use multiprocessing for CPU-bound tasks and threads/asyncio for I/O."},
         ],
-        "css": [
-            {"level": 1, "prompt": "Which CSS property controls the space inside an element's border?", "options": ["padding", "margin", "gap", "outline"], "correct_answer": "padding", "explanation": "Padding is inside the border; margin is outside."},
-            {"level": 3, "prompt": "In CSS Flexbox, which property aligns items along the cross axis?", "options": ["align-items", "justify-content", "flex-direction", "order"], "correct_answer": "align-items", "explanation": "justify-content aligns the main axis; align-items aligns the cross axis."},
-            {"level": 4, "prompt": "What determines which CSS rule wins when two selectors target the same element?", "options": ["Specificity, importance (!important), and source order", "Alphabetical order of property names", "File size of the stylesheet", "Browser zoom level"], "correct_answer": "Specificity, importance (!important), and source order", "explanation": "CSS cascade resolves conflicts via origin, specificity, and order."},
+        "sql": [
+            {"level": 1, "prompt": "Which SQL keyword removes duplicate rows from a SELECT result?", "options": ["DISTINCT", "UNIQUE", "GROUP", "FILTER"], "correct_answer": "DISTINCT", "explanation": "SELECT DISTINCT eliminates duplicate result rows."},
+            {"level": 3, "prompt": "What is the difference between WHERE and HAVING in SQL?", "options": ["WHERE filters rows before grouping; HAVING filters groups after GROUP BY", "HAVING runs before FROM", "WHERE only works on aggregate functions", "They are completely interchangeable"], "correct_answer": "WHERE filters rows before grouping; HAVING filters groups after GROUP BY", "explanation": "WHERE applies row-level filters; HAVING filters aggregated groups."},
+            {"level": 4, "prompt": "Why can adding too many indexes on a write-heavy table degrade performance?", "options": ["Every INSERT, UPDATE, and DELETE must also update each B-tree index", "Indexes prevent SELECT queries from using primary keys", "Indexes delete historical rows automatically", "Indexes disable ACID transactions"], "correct_answer": "Every INSERT, UPDATE, and DELETE must also update each B-tree index", "explanation": "Indexes speed up reads at the expense of write amplification and storage."},
         ],
         "machine learning": [
             {"level": 1, "prompt": "Why do we split a dataset into training and test sets?", "options": ["To evaluate generalization on unseen data", "To double the dataset size", "To remove all missing values automatically", "To skip feature scaling"], "correct_answer": "To evaluate generalization on unseen data", "explanation": "Test sets measure how well a model generalizes beyond training samples."},
@@ -646,59 +1106,298 @@ async def generate_skill_diagnostic_questions(
         ],
     }
 
-    key_lower = skill_name.strip().lower()
-    if key_lower in curated_bank:
-        qs = [
-            {**item, "q_type": "mcq"}
-            for item in curated_bank[key_lower]
+    if ai_enabled and not os.getenv("PYTEST_CURRENT_TEST"):
+        avoid_sample = list(exclude_set)[:12]
+        avoid_clause = f" Do NOT repeat any of these prompts: {json.dumps(avoid_sample)}." if avoid_sample else ""
+        b1 = min(15, target_count)
+        b2 = max(0, target_count - b1)
+        temp = 0.6 if refresh or exclude_set else 0.3
+        prompts = [
+            (
+                f"Create {b1} unique technical multiple-choice questions to assess real '{skill_name}' ({category}) proficiency. "
+                f"Mix Beginner (level 1) and Intermediate (level 3) conceptual and practical questions.{avoid_clause} "
+                f"Each item needs 4 options, exact 'correct_answer', and 1-line 'explanation'. "
+                f"Return JSON only: {{\"questions\": [{{\"level\": 1, \"prompt\": \"...\", \"options\": [\"...\", \"...\", \"...\", \"...\"], \"correct_answer\": \"...\", \"explanation\": \"...\"}}]}}."
+            )
         ]
-        return qs, "Skill Assessment Bank"
+        if b2 > 0:
+            prompts.append(
+                (
+                    f"Create {b2} unique technical multiple-choice questions to assess Intermediate (level 3) and Advanced (level 4) mastery of '{skill_name}' ({category}). "
+                    f"Focus on debugging, performance, architecture, and real edge cases.{avoid_clause} "
+                    f"Return JSON only: {{\"questions\": [{{\"level\": 4, \"prompt\": \"...\", \"options\": [\"...\", \"...\", \"...\", \"...\"], \"correct_answer\": \"...\", \"explanation\": \"...\"}}]}}."
+                )
+            )
+        results = await asyncio.gather(
+            *[_call_llm_rest(p, json_mode=True, temperature=temp, max_output_tokens=6144) for p in prompts]
+        )
+        ai_qs: list[dict[str, Any]] = []
+        seen_p = set(exclude_set)
+        source_label = "Skill Assessment Bank"
+        for raw, model in results:
+            if raw:
+                source_label = f"AI Quiz ({model})"
+                try:
+                    for q in _parse_qs(raw):
+                        low = q["prompt"].lower()
+                        if low not in seen_p:
+                            seen_p.add(low)
+                            ai_qs.append(q)
+                except Exception:
+                    continue
+        if ai_qs:
+            if len(ai_qs) < target_count:
+                needed = target_count - len(ai_qs)
+                top_up = _build_offline_skill_questions(
+                    skill_name, category, count=needed, exclude_prompts=seen_p,
+                    attempt_seed=attempt_seed + 5, curated_items=curated_bank.get(skill_name.strip().lower()),
+                )
+                ai_qs.extend(top_up)
+            return ai_qs[:target_count], source_label
 
-    # Try OpenTDB CS API when running live (outside pytest) for tech/CS categories
-    opentdb_qs = await _fetch_opentdb_cs_questions(skill_name, amount=3)
-    if len(opentdb_qs) >= 3:
-        return opentdb_qs, "OpenTDB Quiz API"
+    key_lower = skill_name.strip().lower()
+    curated = curated_bank.get(key_lower)
+    opentdb_qs = await _fetch_opentdb_cs_questions(skill_name, amount=min(10, target_count))
+    combined_seed = [*(curated or []), *opentdb_qs]
+    offline_qs = _build_offline_skill_questions(
+        skill_name=skill_name,
+        category=category,
+        count=target_count,
+        exclude_prompts=exclude_set,
+        attempt_seed=attempt_seed,
+        curated_items=combined_seed,
+    )
+    src = "OpenTDB + Skill Bank" if opentdb_qs else "Skill Assessment Bank"
+    return offline_qs, src
 
-    # Clean deterministic fallback (no generic boilerplate wording)
-    fallback = [
-        {
-            "level": 1,
-            "q_type": "mcq",
-            "prompt": f"Which statement best reflects foundational knowledge of {skill_name} ({category})?",
-            "options": [
-                f"Knowing core {skill_name} concepts, terminology, and building a simple working output",
-                f"Ignoring {skill_name} inputs, outputs, and basic syntax/workflow",
-                f"Treating {skill_name} as unrelated to {category} tasks",
-                "Deploying without verifying basic correctness",
-            ],
-            "correct_answer": f"Knowing core {skill_name} concepts, terminology, and building a simple working output",
-            "explanation": f"Beginner proficiency in {skill_name} starts with core terminology and basic execution.",
-        },
-        {
-            "level": 3,
-            "q_type": "mcq",
-            "prompt": f"In an intermediate {skill_name} project, what practice ensures reliability?",
-            "options": [
-                f"Validating edge cases, structuring reusable {skill_name} components, and testing outputs",
-                "Hardcoding every parameter with no validation",
-                "Avoiding modular design and error handling",
-                "Copying code without checking assumptions",
-            ],
-            "correct_answer": f"Validating edge cases, structuring reusable {skill_name} components, and testing outputs",
-            "explanation": f"Intermediate {skill_name} requires modular structure and edge-case handling.",
-        },
-        {
-            "level": 4,
-            "q_type": "mcq",
-            "prompt": f"What characterizes advanced expertise in {skill_name}?",
-            "options": [
-                f"Profiling performance, weighing architectural trade-offs, and debugging complex {skill_name} issues",
-                "Relying solely on default settings regardless of scale",
-                "Skipping root-cause debugging when errors occur",
-                "Never reviewing scalability or maintainability",
-            ],
-            "correct_answer": f"Profiling performance, weighing architectural trade-offs, and debugging complex {skill_name} issues",
-            "explanation": f"Advanced {skill_name} focuses on optimization, trade-offs, and deep debugging.",
-        },
-    ]
-    return fallback, "Skill Assessment Bank (set GEMINI_API_KEY or GROQ_API_KEY in backend/.env for live LLM questions)"
+
+async def recommend_courses_with_ai(
+    db: Session,
+    pseudonym_id: str,
+    ai_enabled: bool,
+    career_goals: list[str],
+    known_skills: list[dict[str, Any]],
+    missing_skills: list[str],
+    catalog_courses: list[dict[str, Any]],
+    today_iso: str,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """AI-personalized free course recommendations, explicitly highlighting upcoming courses."""
+    ctx = sanitize_ai_payload({
+        "pseudonym_id": pseudonym_id,
+        "career_goals": career_goals,
+        "known_skills": known_skills[:12],
+        "missing_skills": missing_skills[:12],
+        "catalog_courses": [
+            {
+                "id": c["id"],
+                "title": c["title"],
+                "platform": c["platform"],
+                "skill_name": c["skill_name"],
+                "level": c["level"],
+                "duration_hours": c["duration_hours"],
+                "start_date": c["start_date"],
+            }
+            for c in catalog_courses[:15]
+        ],
+        "today": today_iso,
+    })
+
+    h = _hash_input("ai_courses", "English", json.dumps(ctx, sort_keys=True)[:2500])
+    key = f"courses:{h[:32]}"
+    if not refresh:
+        cached = _get_cached(db, key)
+        if cached:
+            return cached
+
+    ai_summary = (
+        f"Focus on closing {', '.join(missing_skills[:3])} first with free courses tailored to your goals "
+        f"({', '.join(career_goals) or 'Career Readiness'})."
+        if missing_skills
+        else "Your core goal skills are covered — pick intermediate/advanced free courses and upcoming cohorts to level up."
+    )
+    ai_extra_courses: list[dict[str, Any]] = []
+    ai_reasons: dict[str, str] = {}
+    ai_used = False
+    model_used = "offline-fallback"
+
+    if ai_enabled and not os.getenv("PYTEST_CURRENT_TEST"):
+        prompt = (
+            f"Today is {today_iso}. As Lakshya AI Career Advisor for student {pseudonym_id}, analyze their goals, skill ranks, and gaps:\n"
+            f"{json.dumps(ctx)}\n\n"
+            "Tasks:\n"
+            "1. Write a concise 2-sentence 'ai_summary' prioritizing which free courses to take first.\n"
+            "2. For each catalog course id, write a personalized 1-sentence 'why' explaining how it fits their Beginner/Intermediate/Advanced level or gap.\n"
+            "3. Suggest 3-4 well-known FREE courses (e.g. from NPTEL/SWAYAM, freeCodeCamp, Kaggle, Microsoft Learn, Google Skills Boost, CS50) covering their missing skills, including 1-2 upcoming cohort courses with realistic upcoming start_date (YYYY-MM-DD >= today) when relevant.\n"
+            "Return JSON only: {\"ai_summary\": \"...\", \"catalog_reasons\": {\"<id>\": \"...\"}, \"suggested_courses\": [{\"title\": \"...\", \"platform\": \"...\", \"url\": \"https://...\", \"skill_name\": \"...\", \"level\": 1, \"duration_hours\": 10, \"start_date\": null or \"YYYY-MM-DD\", \"is_upcoming\": true|false, \"why\": \"...\"}]}."
+        )
+        raw, model_used = await _call_llm_rest(prompt, json_mode=True, temperature=0.5 if refresh else 0.25)
+        if raw:
+            try:
+                parsed = json.loads(_strip_json_fences(raw))
+                if parsed.get("ai_summary"):
+                    ai_summary = str(parsed["ai_summary"]).strip()
+                if isinstance(parsed.get("catalog_reasons"), dict):
+                    ai_reasons = {str(k): str(v) for k, v in parsed["catalog_reasons"].items()}
+                for idx, sc in enumerate(parsed.get("suggested_courses") or []):
+                    if sc.get("title") and sc.get("platform"):
+                        s_date = sc.get("start_date") or None
+                        ai_extra_courses.append({
+                            "id": f"ai-{idx + 1}",
+                            "title": str(sc["title"]).strip(),
+                            "platform": str(sc["platform"]).strip(),
+                            "url": str(sc.get("url") or f"https://www.google.com/search?q={str(sc['title']).replace(' ', '+')}+free+course"),
+                            "skill_name": str(sc.get("skill_name") or (missing_skills[0] if missing_skills else "Career")).strip(),
+                            "level": int(sc.get("level") or 1),
+                            "duration_hours": float(sc.get("duration_hours") or 8.0),
+                            "is_free": True,
+                            "start_date": s_date,
+                            "is_upcoming": bool(sc.get("is_upcoming") or (s_date and str(s_date) >= today_iso)),
+                            "matches_gap": True,
+                            "why": str(sc.get("why") or "AI-recommended free course for your skill gap.").strip(),
+                            "score": 11 - idx,
+                            "ai_suggested": True,
+                            "label": AI_LABEL,
+                        })
+                ai_used = True
+            except Exception:
+                pass
+
+    if not ai_extra_courses and missing_skills:
+        # Helpful deterministic free & upcoming suggestions for gap skills when AI is off/unavailable
+        from datetime import date as _date, timedelta as _td
+        try:
+            t_d = _date.fromisoformat(today_iso)
+        except Exception:
+            t_d = _date.today()
+        for idx, m_sk in enumerate(missing_skills[:2]):
+            up_date = (t_d + _td(days=14 + idx * 7)).isoformat()
+            ai_extra_courses.append({
+                "id": f"ai-sug-{idx + 1}",
+                "title": f"{m_sk} Foundations & Guided Practice (Upcoming Free Cohort)",
+                "platform": "SWAYAM / NPTEL Free Audit",
+                "url": f"https://swayam.gov.in/explorer?searchText={m_sk.replace(' ', '+')}",
+                "skill_name": m_sk,
+                "level": 1,
+                "duration_hours": 12.0,
+                "is_free": True,
+                "start_date": up_date,
+                "is_upcoming": True,
+                "matches_gap": True,
+                "why": f"Upcoming free cohort targeting your missing '{m_sk}' skill.",
+                "score": 10 - idx,
+                "ai_suggested": True,
+                "label": AI_LABEL,
+            })
+
+    result = {
+        "ai_summary": ai_summary,
+        "catalog_reasons": ai_reasons,
+        "suggested_courses": ai_extra_courses,
+        "ai_used": ai_used,
+        "model_used": model_used,
+    }
+    _save_cache(db, key, "ai_courses", "English", h, result, model_used)
+    return result
+
+
+async def recommend_projects_with_ai(
+    db: Session,
+    pseudonym_id: str,
+    ai_enabled: bool,
+    semester: int,
+    branch_name: str,
+    career_goals: list[str],
+    known_skills: list[dict[str, Any]],
+    missing_skills: list[str],
+    existing_projects: list[dict[str, Any]],
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Generate personalized AI portfolio project recommendations with milestones & interview tips."""
+    ctx = sanitize_ai_payload({
+        "pseudonym_id": pseudonym_id,
+        "semester": semester,
+        "branch": branch_name,
+        "career_goals": career_goals,
+        "known_skills": known_skills[:12],
+        "missing_skills": missing_skills[:12],
+    })
+    h = _hash_input("ai_projects", "English", json.dumps(ctx, sort_keys=True)[:2500])
+    key = f"projects:{h[:32]}"
+    if not refresh:
+        cached = _get_cached(db, key)
+        if cached:
+            return cached
+
+    ai_projects: list[dict[str, Any]] = []
+    ai_used = False
+    model_used = "offline-fallback"
+
+    if ai_enabled and not os.getenv("PYTEST_CURRENT_TEST"):
+        prompt = (
+            f"As Lakshya AI Career Mentor for student {pseudonym_id} (Semester {semester}, {branch_name}):\n"
+            f"Career goals: {', '.join(career_goals) or 'Software & Data Roles'}\n"
+            f"Known skills & verified tiers: {json.dumps(known_skills[:10])}\n"
+            f"Missing gap skills to learn: {', '.join(missing_skills[:10]) or 'Advanced architecture & testing'}\n\n"
+            "Generate 4 practical, resume-worthy project ideas tailored to their skill tiers and gaps (mix Medium and Challenging).\n"
+            "Return JSON only: {\"projects\": [{\"title\": \"...\", \"description\": \"2-3 lines\", \"skills_covered\": [\"...\"], \"difficulty\": \"Beginner|Medium|Advanced\", \"estimated_hours\": 20, \"milestones\": [\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\"], \"semester_guideline\": \"...\", \"why_it_fits\": \"...\", \"interview_tip\": \"...\"}]}."
+        )
+        raw, model_used = await _call_llm_rest(prompt, json_mode=True, temperature=0.55 if refresh else 0.3)
+        if raw:
+            try:
+                parsed = json.loads(_strip_json_fences(raw))
+                for idx, p in enumerate(parsed.get("projects") or []):
+                    if p.get("title"):
+                        ai_projects.append({
+                            "id": f"ai-proj-{idx + 1}",
+                            "db_project_id": None,
+                            "title": str(p["title"]).strip(),
+                            "description": str(p.get("description") or "").strip(),
+                            "skills_covered": [str(s) for s in (p.get("skills_covered") or [])],
+                            "difficulty": str(p.get("difficulty") or "Medium"),
+                            "estimated_hours": float(p.get("estimated_hours") or 20.0),
+                            "milestones": [str(m) for m in (p.get("milestones") or [])][:6],
+                            "semester_guideline": str(p.get("semester_guideline") or f"Ideal for Semester {semester} mini-project / portfolio"),
+                            "why_it_fits": str(p.get("why_it_fits") or "Bridges your current skills with your career gap."),
+                            "interview_tip": str(p.get("interview_tip") or "Walk interviewers through your schema, trade-offs, and metrics."),
+                            "ai_generated": True,
+                            "label": AI_PROJECT_LABEL,
+                        })
+                if ai_projects:
+                    ai_used = True
+            except Exception:
+                ai_projects = []
+
+    if not ai_projects:
+        # Build tailored project blueprints from student's missing + known skills if AI is off
+        top_gaps = missing_skills[:3] or ["SQL", "APIs", "Testing"]
+        known_names = [k["name"] for k in known_skills[:2]] or ["Python"]
+        ai_projects = [
+            {
+                "id": "ai-proj-1",
+                "db_project_id": None,
+                "title": f"{career_goals[0] if career_goals else 'Smart'} Portfolio Capstone ({' + '.join(top_gaps[:2])})",
+                "description": f"Build an end-to-end application combining your {', '.join(known_names)} foundation with {', '.join(top_gaps[:2])} to close key role gaps.",
+                "skills_covered": [*known_names, *top_gaps[:2]],
+                "difficulty": "Medium",
+                "estimated_hours": 24.0,
+                "milestones": [
+                    f"Set up repository and core data model using {known_names[0]}",
+                    f"Implement primary workflow integrating {top_gaps[0]}",
+                    f"Add analytics/validation layer with {top_gaps[-1]}",
+                    "Write automated tests, benchmark edge cases, and deploy live demo",
+                ],
+                "semester_guideline": f"Aligned with Semester {semester} {branch_name} project guidelines",
+                "why_it_fits": f"Reinforces {', '.join(known_names)} while building hands-on proof in {', '.join(top_gaps[:2])}.",
+                "interview_tip": f"Highlight how you solved edge cases in {top_gaps[0]} and measured performance.",
+                "ai_generated": True,
+                "label": AI_PROJECT_LABEL,
+            }
+        ]
+
+    # Combine AI-generated projects + curated DB projects
+    merged = [*ai_projects, *existing_projects]
+    result = {"projects": merged, "ai_used": ai_used, "model_used": model_used}
+    _save_cache(db, key, "ai_projects", "English", h, result, model_used)
+    return result
+

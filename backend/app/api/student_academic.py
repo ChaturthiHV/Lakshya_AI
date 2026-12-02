@@ -1,5 +1,6 @@
 """Student Academic features (S4-S19): subjects, Drive viewer, AI explain/quiz/translate, question bank, bookmarks, reports."""
 
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
@@ -10,9 +11,11 @@ from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import get_current_user
 from ..models import (
+    AIInteractionHistory,
     Bookmark,
     Module,
     NoteResource,
+    QuizAttempt,
     SubjectResource,
     QuestionItem,
     QuestionPaper,
@@ -28,6 +31,7 @@ from ..models import (
 from ..services.ai_service import (
     AI_LABEL,
     explain_module_concept,
+    generate_module_flashcards,
     generate_module_quiz,
     grade_short_answer,
     translate_note_text,
@@ -71,11 +75,13 @@ class ModuleToggleReq(BaseModel):
 class ExplainReq(BaseModel):
     module_id: int
     topic: str = Field(min_length=1, max_length=200)
+    refresh: bool = False
 
 
 class QuizSubmitReq(BaseModel):
     module_id: int
     answers: dict[str, str]  # question_id -> student answer
+    attempt_id: Optional[int] = None
 
 
 class TranslateReq(BaseModel):
@@ -407,6 +413,39 @@ def _module_note_text(db: Session, module_id: int) -> tuple[Module, str]:
     return mod, text
 
 
+def _log_ai_history(
+    db: Session,
+    user_id: int,
+    feature: str,
+    title: str,
+    prompt_text: str,
+    response_text: str,
+    response_json: dict | list | None = None,
+    source: str = "",
+    ai_used: bool = True,
+    subject_id: int | None = None,
+    module_id: int | None = None,
+    skill_id: int | None = None,
+) -> AIInteractionHistory:
+    row = AIInteractionHistory(
+        user_id=user_id,
+        feature=feature,
+        subject_id=subject_id,
+        module_id=module_id,
+        skill_id=skill_id,
+        title=title[:250],
+        prompt_text=prompt_text,
+        response_text=response_text,
+        response_json=response_json,
+        source=source[:200],
+        ai_used=ai_used,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
 @router.post("/ai/explain")
 @limiter.limit("30/minute")
 async def ai_explain_concept(
@@ -417,7 +456,22 @@ async def ai_explain_concept(
 ):
     prof = _get_profile(db, user)
     mod, text = _module_note_text(db, req.module_id)
-    return await explain_module_concept(db, user.pseudonym_id, prof.ai_enabled, mod.module_number, req.topic, text)
+    res = await explain_module_concept(
+        db, user.pseudonym_id, prof.ai_enabled, mod.module_number, req.topic, text, refresh=req.refresh
+    )
+    _log_ai_history(
+        db,
+        user_id=user.id,
+        feature="explain",
+        title=f"Explain: {req.topic} (Module {mod.module_number})",
+        prompt_text=req.topic,
+        response_text=res.get("explanation", ""),
+        source=res.get("source", ""),
+        ai_used=bool(res.get("ai_used", False)),
+        subject_id=mod.subject_id,
+        module_id=mod.id,
+    )
+    return res
 
 
 @router.get("/ai/quiz/{module_id}")
@@ -425,18 +479,113 @@ async def ai_explain_concept(
 async def get_module_quiz(
     request: Request,
     module_id: int,
+    count: int = 30,
+    refresh: bool = False,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     prof = _get_profile(db, user)
     mod, text = _module_note_text(db, module_id)
-    quiz = await generate_module_quiz(db, prof.ai_enabled, mod.id, mod.module_number, mod.title, text)
+
+    # Collect previously asked prompts from recent attempts on this chapter so questions change
+    recent_attempts = (
+        db.query(QuizAttempt)
+        .filter(
+            QuizAttempt.user_id == user.id,
+            QuizAttempt.quiz_type == "chapter_quiz",
+            QuizAttempt.module_id == module_id,
+        )
+        .order_by(QuizAttempt.created_at.desc())
+        .limit(3)
+        .all()
+    )
+    exclude_prompts: set[str] = set()
+    for att in recent_attempts:
+        for q in (att.questions_json or []):
+            if q.get("prompt"):
+                exclude_prompts.add(str(q["prompt"]).strip().lower())
+
+    extra_bank = [
+        {"text": qi.text, "topic": qi.topic, "marks": qi.marks}
+        for qi in db.query(QuestionItem)
+        .filter(QuestionItem.module_id == module_id, QuestionItem.is_deleted == False, QuestionItem.status == "Published")
+        .all()
+    ]
+
+    attempt_seed = len(recent_attempts) + (100 if refresh else 1)
+    quiz = await generate_module_quiz(
+        db,
+        prof.ai_enabled,
+        mod.id,
+        mod.module_number,
+        mod.title,
+        text,
+        topics=mod.topics or [mod.title],
+        count=count,
+        refresh=refresh,
+        exclude_prompts=exclude_prompts,
+        attempt_seed=attempt_seed,
+        extra_bank_questions=extra_bank,
+    )
+
+    attempt = QuizAttempt(
+        user_id=user.id,
+        quiz_type="chapter_quiz",
+        subject_id=mod.subject_id,
+        module_id=mod.id,
+        title=f"Module {mod.module_number}: {mod.title}",
+        source=quiz["source"],
+        questions_json=quiz["questions"],
+        total=len(quiz["questions"]),
+        status="in_progress",
+    )
+    db.add(attempt)
+    db.commit()
+    db.refresh(attempt)
+
     # Strip answers before sending to client
     safe_qs = [
-        {"id": q["id"], "q_type": q["q_type"], "topic": q.get("topic", mod.title), "prompt": q["prompt"], "options": q.get("options", [])}
+        {
+            "id": q["id"],
+            "q_type": q["q_type"],
+            "topic": q.get("topic", mod.title),
+            "difficulty": q.get("difficulty", "Medium"),
+            "prompt": q["prompt"],
+            "options": q.get("options", []),
+        }
         for q in quiz["questions"]
     ]
-    return {"module_id": module_id, "source": quiz["source"], "label": quiz["label"], "questions": safe_qs}
+    past_completed = (
+        db.query(QuizAttempt)
+        .filter(
+            QuizAttempt.user_id == user.id,
+            QuizAttempt.quiz_type == "chapter_quiz",
+            QuizAttempt.module_id == module_id,
+            QuizAttempt.status == "completed",
+        )
+        .order_by(QuizAttempt.completed_at.desc())
+        .limit(5)
+        .all()
+    )
+    return {
+        "attempt_id": attempt.id,
+        "module_id": module_id,
+        "module_title": mod.title,
+        "source": quiz["source"],
+        "label": quiz["label"],
+        "total_questions": len(safe_qs),
+        "questions": safe_qs,
+        "past_attempts": [
+            {
+                "id": p.id,
+                "score": p.score,
+                "total": p.total,
+                "accuracy_pct": p.accuracy_pct,
+                "completed_at": p.completed_at.isoformat() if p.completed_at else None,
+            }
+            for p in past_completed
+        ],
+    }
 
 
 @router.post("/ai/quiz/submit")
@@ -445,20 +594,62 @@ async def submit_module_quiz(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """S10 + B2: Wrong answers mark topics as weak and boost module priority."""
+    """S10 + B2: Grades chapter quiz attempt, stores history, marks weak topics, boosts priority."""
     prof = _get_profile(db, user)
     mod, text = _module_note_text(db, req.module_id)
-    quiz = await generate_module_quiz(db, prof.ai_enabled, mod.id, mod.module_number, mod.title, text)
+
+    attempt = None
+    if req.attempt_id:
+        attempt = db.query(QuizAttempt).filter(
+            QuizAttempt.id == req.attempt_id,
+            QuizAttempt.user_id == user.id,
+            QuizAttempt.module_id == req.module_id,
+        ).first()
+    if not attempt:
+        attempt = (
+            db.query(QuizAttempt)
+            .filter(
+                QuizAttempt.user_id == user.id,
+                QuizAttempt.quiz_type == "chapter_quiz",
+                QuizAttempt.module_id == req.module_id,
+                QuizAttempt.status == "in_progress",
+            )
+            .order_by(QuizAttempt.created_at.desc())
+            .first()
+        )
+
+    if attempt and attempt.questions_json:
+        questions = attempt.questions_json
+        quiz_source = attempt.source
+    else:
+        quiz = await generate_module_quiz(
+            db, prof.ai_enabled, mod.id, mod.module_number, mod.title, text, topics=mod.topics or [mod.title]
+        )
+        questions = quiz["questions"]
+        quiz_source = quiz["source"]
+        attempt = QuizAttempt(
+            user_id=user.id,
+            quiz_type="chapter_quiz",
+            subject_id=mod.subject_id,
+            module_id=mod.id,
+            title=f"Module {mod.module_number}: {mod.title}",
+            source=quiz_source,
+            questions_json=questions,
+            total=len(questions),
+        )
+        db.add(attempt)
 
     correct = 0
     weak: list[str] = []
     details = []
-    for q in quiz["questions"]:
+    for q in questions:
         qid = str(q["id"])
-        stu_ans = req.answers.get(qid, "").strip()
-        if q["q_type"] == "mcq":
+        stu_ans = (req.answers.get(qid) or "").strip()
+        if q.get("q_type", "mcq") == "mcq":
             ok = stu_ans.lower() == str(q["answer"]).strip().lower()
             fb = "Correct" if ok else f"Expected: {q['answer']}"
+            if q.get("explanation") and not ok:
+                fb = f"{fb} — {q['explanation']}"
         else:
             res = await grade_short_answer(prof.ai_enabled, q["prompt"], str(q["answer"]), stu_ans, max_marks=5)
             ok = res["passed"]
@@ -467,10 +658,28 @@ async def submit_module_quiz(
             correct += 1
         else:
             weak.append(q.get("topic") or mod.title)
-        details.append({"id": q["id"], "correct": ok, "feedback": fb})
+        details.append({
+            "id": q["id"],
+            "topic": q.get("topic") or mod.title,
+            "prompt": q["prompt"],
+            "your_answer": stu_ans,
+            "correct_answer": q["answer"],
+            "correct": ok,
+            "feedback": fb,
+        })
 
-    total = max(1, len(quiz["questions"]))
+    total = max(1, len(questions))
     accuracy = round(correct / total * 100, 1)
+    unique_weak = sorted(set(weak))
+
+    attempt.answers_json = req.answers
+    attempt.details_json = details
+    attempt.score = correct
+    attempt.total = total
+    attempt.accuracy_pct = accuracy
+    attempt.weak_topics = unique_weak
+    attempt.status = "completed"
+    attempt.completed_at = datetime.now(timezone.utc)
 
     st = db.query(StudentSubjectState).filter(
         StudentSubjectState.user_id == user.id, StudentSubjectState.subject_id == mod.subject_id
@@ -479,18 +688,20 @@ async def submit_module_quiz(
         st = StudentSubjectState(user_id=user.id, subject_id=mod.subject_id)
         db.add(st)
     existing_weak = set(st.weak_topics or [])
-    existing_weak.update(weak)
+    existing_weak.update(unique_weak)
     st.weak_topics = sorted(existing_weak)
     st.quiz_accuracy = accuracy
     db.commit()
+    db.refresh(attempt)
 
     return {
+        "attempt_id": attempt.id,
         "accuracy": accuracy,
         "correct": correct,
         "total": total,
         "weak_topics": st.weak_topics,
         "details": details,
-        "boost_note": "Poor quiz topics are marked weak and boost this subject's priority in your plan." if weak else "Great score!",
+        "boost_note": "Weak topics were updated and boost this subject's priority in your plan." if unique_weak else "Great score!",
     }
 
 
@@ -504,7 +715,20 @@ async def ai_translate_module(
 ):
     prof = _get_profile(db, user)
     mod, text = _module_note_text(db, req.module_id)
-    return await translate_note_text(db, prof.ai_enabled, mod.id, req.language, req.keep_tech_terms, text)
+    res = await translate_note_text(db, prof.ai_enabled, mod.id, req.language, req.keep_tech_terms, text)
+    _log_ai_history(
+        db,
+        user_id=user.id,
+        feature="translate",
+        title=f"Translate Module {mod.module_number} ({req.language})",
+        prompt_text=f"{req.language} (keep tech terms: {req.keep_tech_terms})",
+        response_text=res.get("translated_text", ""),
+        source=req.language,
+        ai_used=bool(res.get("ai_used", prof.ai_enabled)),
+        subject_id=mod.subject_id,
+        module_id=mod.id,
+    )
+    return res
 
 
 @router.post("/ai/doubt-chat")
@@ -516,8 +740,22 @@ async def subject_doubt_chat(req: DoubtChatReq, user: User = Depends(get_current
     ).all()
     combined = "\n".join(f"[Note: {n.title}] {n.extracted_text}" for n in notes if n.extracted_text.strip())
     if not combined:
+        mods = db.query(Module).filter(Module.subject_id == req.subject_id, Module.is_deleted == False).all()
+        combined = "\n".join(f"Module {m.module_number}: {m.title} ({', '.join(m.topics or [])}) - {m.description}" for m in mods)
+    if not combined:
         return {"answer": "No extracted notes are available for this subject yet.", "label": AI_LABEL}
     res = await explain_module_concept(db, user.pseudonym_id, prof.ai_enabled, 1, req.question, combined[:4500])
+    _log_ai_history(
+        db,
+        user_id=user.id,
+        feature="doubt_chat",
+        title=f"Doubt: {req.question[:120]}",
+        prompt_text=req.question,
+        response_text=res["explanation"],
+        source=res["source"],
+        ai_used=bool(res.get("ai_used", False)),
+        subject_id=req.subject_id,
+    )
     return {"answer": res["explanation"], "source": res["source"], "label": res["label"]}
 
 
@@ -552,16 +790,43 @@ async def answer_writing_check(req: AnswerCheckReq, user: User = Depends(get_cur
 
 
 @router.get("/ai/revision-sheet/{module_id}")
-def quick_revision_sheet(module_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """S16: One-page summary and flashcards per module."""
+async def quick_revision_sheet(
+    module_id: int,
+    count: int = 10,
+    refresh: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """S16: AI-generated one-page summary and interactive flashcards per module."""
+    prof = _get_profile(db, user)
     mod, text = _module_note_text(db, module_id)
-    topics = mod.topics or [mod.title]
-    flashcards = [{"front": t, "back": f"Key concept in {mod.title}: review definitions & examples from Module {mod.module_number}."} for t in topics[:6]]
+    res = await generate_module_flashcards(
+        db,
+        ai_enabled=prof.ai_enabled,
+        module_id=mod.id,
+        module_number=mod.module_number,
+        module_title=mod.title,
+        topics=mod.topics or [mod.title],
+        note_text=text,
+        count=max(4, min(20, count)),
+        refresh=refresh,
+    )
+    _log_ai_history(
+        db,
+        user_id=user.id,
+        feature="flashcards",
+        title=f"Flashcards: Module {mod.module_number} ({mod.title})",
+        prompt_text=f"{len(res['flashcards'])} flashcards from Module {mod.module_number}",
+        response_text=res.get("summary", ""),
+        response_json=res.get("flashcards", []),
+        source=res.get("source", ""),
+        ai_used=bool(res.get("ai_used", False)),
+        subject_id=mod.subject_id,
+        module_id=mod.id,
+    )
     return {
-        "module_title": mod.title,
-        "summary": text[:500],
-        "flashcards": flashcards,
-        "label": AI_LABEL,
+        "module_id": module_id,
+        **res,
     }
 
 

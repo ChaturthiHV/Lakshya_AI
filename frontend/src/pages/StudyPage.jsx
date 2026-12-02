@@ -1,22 +1,47 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
+import { QuizRunner } from '../components/QuizRunner'
 import { AIBox, Bar, Empty, Modal } from '../ui'
 
 export function StudyPage() {
   const { user, meta, toast } = useApp()
   const [subjects, setSubjects] = useState([])
   const [detail, setDetail] = useState(null)
+  const [activeModIdx, setActiveModIdx] = useState(0)
+  const [tab, setTab] = useState(0) // 0: Notes, 1: AI Tutor & Flashcards, 2: Chapter Quiz, 3: Q Bank, 4: History
+  const [aiMode, setAiMode] = useState('explain') // explain | flashcards | translate
+
+  // Explain & Doubt
+  const [customTopic, setCustomTopic] = useState('')
+  const [doubtQ, setDoubtQ] = useState('')
   const [aiOut, setAiOut] = useState(null)
+  const [aiBusy, setAiBusy] = useState(false)
+
+  // Flashcards deck
+  const [revision, setRevision] = useState(null)
+  const [cardIdx, setCardIdx] = useState(0)
+  const [cardFlipped, setCardFlipped] = useState(false)
+  const [fcBusy, setFcBusy] = useState(false)
+
+  // Translate
+  const [lang, setLang] = useState('Kannada')
+  const [keepEng, setKeepEng] = useState(true)
+
+  // Notes inline preview toggle
+  const [previewNoteId, setPreviewNoteId] = useState(null)
+  const [fullscreenUrl, setFullscreenUrl] = useState('')
+
+  // 30-Question Chapter Quiz
+  const [quizCount, setQuizCount] = useState(30)
   const [quiz, setQuiz] = useState(null)
   const [quizAns, setQuizAns] = useState({})
   const [quizRes, setQuizRes] = useState(null)
-  const [doubtQ, setDoubtQ] = useState('')
-  const [lang, setLang] = useState('Kannada')
-  const [keepEng, setKeepEng] = useState(true)
-  const [fullscreenUrl, setFullscreenUrl] = useState('')
+  const [quizBusy, setQuizBusy] = useState(false)
+
+  // Question Bank & History
   const [practicePaper, setPracticePaper] = useState(null)
-  const [revision, setRevision] = useState(null)
+  const [subHistory, setSubHistory] = useState(null)
 
   const load = async () => {
     if (!user) return
@@ -28,21 +53,48 @@ export function StudyPage() {
     load()
   }, [user])
 
-  const openSubject = async (id) => {
-    setAiOut(null)
-    setQuiz(null)
-    setQuizRes(null)
-    setPracticePaper(null)
-    setRevision(null)
+  const loadSubjectHistory = async (subjectId) => {
+    try {
+      const h = await api(`/api/student/history?subject_id=${subjectId}&limit=30`)
+      setSubHistory(h)
+    } catch {
+      setSubHistory(null)
+    }
+  }
+
+  const openSubject = async (id, keepModIdx = false) => {
     const d = await api(`/api/student/academic/subjects/${id}`)
     setDetail(d)
+    if (!keepModIdx) {
+      setActiveModIdx(0)
+      setTab(0)
+      setAiOut(null)
+      setQuiz(null)
+      setQuizRes(null)
+      setRevision(null)
+      setPracticePaper(null)
+      setPreviewNoteId(null)
+    }
+    loadSubjectHistory(id)
+  }
+
+  const selectChapter = (idx) => {
+    setActiveModIdx(idx)
+    setAiOut(null)
+    setRevision(null)
+    setCardIdx(0)
+    setCardFlipped(false)
+    setQuiz(null)
+    setQuizRes(null)
+    setQuizAns({})
+    setPreviewNoteId(null)
   }
 
   const updateInputs = async (subId, patch) => {
     await api(`/api/student/academic/subjects/${subId}/inputs`, { method: 'PUT', body: patch })
     toast('Subject priority updated')
     load()
-    if (detail?.id === subId) openSubject(subId)
+    if (detail?.id === subId) openSubject(subId, true)
   }
 
   const toggleMod = async (mod) => {
@@ -50,61 +102,109 @@ export function StudyPage() {
       method: 'PUT',
       body: { module_id: mod.id, completed: !mod.done },
     })
-    openSubject(detail.id)
+    openSubject(detail.id, true)
     load()
   }
 
-  const runExplain = async (mod) => {
-    setQuiz(null)
-    setRevision(null)
-    const res = await api('/api/student/academic/ai/explain', {
-      method: 'POST',
-      body: { module_id: mod.id, topic: mod.title },
-    })
-    setAiOut({ text: res.explanation, source: res.source, label: res.label, type: 'ai_answer' })
-  }
-
-  const runQuiz = async (mod) => {
-    setAiOut(null)
-    setQuizRes(null)
-    setQuizAns({})
-    const res = await api(`/api/student/academic/ai/quiz/${mod.id}`)
-    setQuiz(res)
-  }
-
-  const submitQuiz = async () => {
-    const res = await api('/api/student/academic/ai/quiz/submit', {
-      method: 'POST',
-      body: { module_id: quiz.module_id, answers: quizAns },
-    })
-    setQuizRes(res)
-    toast(res.boost_note)
-    load()
-  }
-
-  const runTranslate = async (mod) => {
-    setQuiz(null)
-    const res = await api('/api/student/academic/ai/translate', {
-      method: 'POST',
-      body: { module_id: mod.id, language: lang, keep_tech_terms: keepEng },
-    })
-    setAiOut({ text: res.translated_text, source: res.language, label: res.label, type: 'translation' })
+  const runExplain = async (mod, topicText, refresh = false) => {
+    const topic = (topicText || customTopic || mod.title).trim()
+    if (!topic) return
+    setAiBusy(true)
+    try {
+      const res = await api('/api/student/academic/ai/explain', {
+        method: 'POST',
+        body: { module_id: mod.id, topic, refresh },
+      })
+      setAiOut({ text: res.explanation, source: res.source, label: res.label, type: 'ai_answer', topic })
+      loadSubjectHistory(detail.id)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setAiBusy(false)
+    }
   }
 
   const runDoubt = async (e) => {
     e.preventDefault()
     if (!doubtQ.trim()) return
-    const res = await api('/api/student/academic/ai/doubt-chat', {
-      method: 'POST',
-      body: { subject_id: detail.id, question: doubtQ.trim() },
-    })
-    setAiOut({ text: res.answer, source: res.source, label: res.label, type: 'ai_answer' })
-    setDoubtQ('')
+    setAiBusy(true)
+    try {
+      const res = await api('/api/student/academic/ai/doubt-chat', {
+        method: 'POST',
+        body: { subject_id: detail.id, question: doubtQ.trim() },
+      })
+      setAiOut({ text: res.answer, source: res.source, label: res.label, type: 'ai_answer', topic: doubtQ.trim() })
+      setDoubtQ('')
+      loadSubjectHistory(detail.id)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setAiBusy(false)
+    }
   }
 
-  const loadRevision = async (mod) => {
-    const res = await api(`/api/student/academic/ai/revision-sheet/${mod.id}`)
-    setRevision(res)
+  const loadFlashcards = async (mod, refresh = false) => {
+    setFcBusy(true)
+    try {
+      const res = await api(`/api/student/academic/ai/revision-sheet/${mod.id}?count=10&refresh=${refresh}`)
+      setRevision(res)
+      setCardIdx(0)
+      setCardFlipped(false)
+      loadSubjectHistory(detail.id)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setFcBusy(false)
+    }
+  }
+
+  const runTranslate = async (mod) => {
+    setAiBusy(true)
+    try {
+      const res = await api('/api/student/academic/ai/translate', {
+        method: 'POST',
+        body: { module_id: mod.id, language: lang, keep_tech_terms: keepEng },
+      })
+      setAiOut({ text: res.translated_text, source: res.language, label: res.label, type: 'translation' })
+      loadSubjectHistory(detail.id)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setAiBusy(false)
+    }
+  }
+
+  const startQuiz = async (mod, refresh = false, count = quizCount) => {
+    setQuizBusy(true)
+    setQuizRes(null)
+    setQuizAns({})
+    try {
+      const res = await api(`/api/student/academic/ai/quiz/${mod.id}?count=${count}&refresh=${refresh}`)
+      setQuiz(res)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setQuizBusy(false)
+    }
+  }
+
+  const submitQuiz = async () => {
+    if (!quiz) return
+    setQuizBusy(true)
+    try {
+      const res = await api('/api/student/academic/ai/quiz/submit', {
+        method: 'POST',
+        body: { module_id: quiz.module_id, attempt_id: quiz.attempt_id, answers: quizAns },
+      })
+      setQuizRes(res)
+      toast(res.boost_note)
+      load()
+      loadSubjectHistory(detail.id)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setQuizBusy(false)
+    }
   }
 
   const loadPractice = async () => {
@@ -120,9 +220,628 @@ export function StudyPage() {
     toast('Bookmarked!')
   }
 
-  if (!user) return <Empty t="Study" d="Sign in to view your auto-loaded subjects, Drive notes, AI quizzes, and question bank." />
+  if (!user) return <Empty t="Study" d="Sign in to view your subjects, AI notes tutor, 30-question chapter quizzes, and flashcards." />
   if (!subjects.length) return <Empty t="No subjects loaded" d="Ask your admin to publish subjects for your scheme and semester." />
 
+  // Dedicated Subject Study Workspace (clean, spacious, non-congested)
+  if (detail) {
+    const mods = detail.modules || []
+    const activeMod = mods[activeModIdx] || mods[0]
+    const doneCount = mods.filter((m) => m.done).length
+    const pct = mods.length ? Math.round((doneCount / mods.length) * 100) : 0
+    const chapterQuestions = (detail.question_bank || []).filter(
+      (grp) => !activeMod || grp.module_number === activeMod.module_number
+    )
+    const cards = revision?.flashcards || []
+    const activeCard = cards[cardIdx]
+
+    return (
+      <div className="grid gap-5">
+        {/* Workspace Header */}
+        <div className="card grid gap-3">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-3 flex-wrap">
+              <button type="button" className="btn s g" onClick={() => setDetail(null)}>
+                ← All Subjects
+              </button>
+              <div>
+                <h2 className="mb-0 text-2xl">
+                  {detail.code} · {detail.name}
+                </h2>
+                <small className="mut">
+                  {detail.credits} credits · {doneCount}/{mods.length} chapters done ({pct}%)
+                  {detail.exam_date ? ` · Exam: ${detail.exam_date}` : ''}
+                </small>
+              </div>
+            </div>
+            {detail.weak_topics?.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs font-bold mut">Focus topics:</span>
+                {detail.weak_topics.slice(0, 4).map((w) => (
+                  <span key={w} className="clean-chip bad">
+                    {w}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <Bar pct={pct} color="var(--ok)" />
+
+          {/* Clean Chapter Selector */}
+          {mods.length > 0 && (
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-dashed border-[var(--ln)]">
+              <div className="flex flex-wrap gap-2">
+                {mods.map((m, idx) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => selectChapter(idx)}
+                    className={`branch-pill ${idx === activeModIdx ? 'on' : ''}`}
+                  >
+                    {m.done ? '✓ ' : ''}
+                    Ch {m.module_number}: {m.title}
+                  </button>
+                ))}
+              </div>
+              {activeMod && (
+                <label className="flex items-center gap-2 text-xs font-bold cursor-pointer px-2.5 py-1.5 rounded-lg border-2 border-[var(--bd)] bg-[var(--bg)]">
+                  <input
+                    type="checkbox"
+                    className="w-4 h-4"
+                    checked={activeMod.done}
+                    onChange={() => toggleMod(activeMod)}
+                  />
+                  Mark Ch {activeMod.module_number} Done
+                </label>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Clean 5-Tab Workspace Navigation */}
+        <div className="tabs mb-0">
+          {[
+            '1. Notes & Videos',
+            '2. AI Tutor & Flashcards',
+            '3. Chapter Quiz (30 Qs)',
+            '4. Question Bank & Paper',
+            '5. Subject History',
+          ].map((lbl, idx) => (
+            <button key={lbl} type="button" className={tab === idx ? 'on' : ''} onClick={() => setTab(idx)}>
+              {lbl}
+            </button>
+          ))}
+        </div>
+
+        {/* TAB 0: Notes & Videos for Active Chapter ONLY */}
+        {tab === 0 && activeMod && (
+          <div className="grid gap-4">
+            <div className="card grid gap-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h3 className="mb-0">
+                    Chapter {activeMod.module_number}: {activeMod.title}
+                  </h3>
+                  <small className="mut">
+                    {activeMod.description || 'Review chapter notes, topics, and videos below.'}
+                  </small>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="btn s"
+                    onClick={() => {
+                      setTab(1)
+                      setAiMode('explain')
+                      runExplain(activeMod, activeMod.title)
+                    }}
+                  >
+                    Explain Chapter with AI
+                  </button>
+                  <button
+                    type="button"
+                    className="btn s g"
+                    onClick={() => {
+                      setTab(1)
+                      setAiMode('flashcards')
+                      loadFlashcards(activeMod)
+                    }}
+                  >
+                    Make Flashcards
+                  </button>
+                </div>
+              </div>
+
+              {(activeMod.topics || []).length > 0 && (
+                <div className="flex flex-wrap gap-1.5 items-center">
+                  <span className="text-xs font-bold mut">Topics:</span>
+                  {activeMod.topics.map((tp) => (
+                    <button
+                      key={tp}
+                      type="button"
+                      className="branch-pill"
+                      onClick={() => {
+                        setTab(1)
+                        setAiMode('explain')
+                        setCustomTopic(tp)
+                        runExplain(activeMod, tp)
+                      }}
+                    >
+                      ✦ Explain {tp}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {!activeMod.notes?.length && !activeMod.videos?.length && (
+                <div className="p-3 rounded-lg border-2 border-dashed border-[var(--ln)] text-sm mut">
+                  No Drive notes or videos uploaded for Chapter {activeMod.module_number} yet. You can still use AI Tutor, Flashcards, and the 30-Question Quiz using syllabus topics!
+                </div>
+              )}
+
+              {(activeMod.notes || []).map((n) => (
+                <div key={n.id} className="p-3 rounded-xl border-2 border-[var(--bd)] bg-[var(--bg)] grid gap-2">
+                  <div className="flex justify-between items-center gap-2 flex-wrap">
+                    <div>
+                      <b className="text-sm">{n.title}</b>
+                      <small className="mut block">{n.diagram_note}</small>
+                    </div>
+                    <div className="flex gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        className="btn s g"
+                        onClick={() => setPreviewNoteId(previewNoteId === n.id ? null : n.id)}
+                      >
+                        {previewNoteId === n.id ? 'Hide Preview' : 'Preview PDF'}
+                      </button>
+                      <button type="button" className="btn s g" onClick={() => setFullscreenUrl(n.preview_url)}>
+                        Fullscreen
+                      </button>
+                      <a className="btn s" href={n.download_url} target="_blank" rel="noreferrer">
+                        Download
+                      </a>
+                    </div>
+                  </div>
+                  {previewNoteId === n.id && (
+                    <iframe
+                      title={n.title}
+                      src={n.preview_url}
+                      className="w-full h-80 rounded border border-[var(--bd)] bg-white"
+                    />
+                  )}
+                </div>
+              ))}
+
+              {(activeMod.videos || []).map((v) => (
+                <div key={v.id} className="p-3 rounded-xl border-2 border-[var(--bd)] bg-[var(--bg)] grid gap-2">
+                  <b className="text-sm">Video: {v.title}</b>
+                  <iframe
+                    title={v.title}
+                    src={v.embed_url}
+                    className="w-full h-60 rounded border border-[var(--bd)]"
+                    allowFullScreen
+                  />
+                </div>
+              ))}
+            </div>
+
+            {detail.resources && detail.resources.length > 0 && (
+              <div className="card grid gap-2">
+                <h4 className="mb-0">Additional Subject Resources</h4>
+                <div className="grid sm:grid-cols-2 gap-2">
+                  {detail.resources.map((r) => (
+                    <div key={r.id} className="clean-row">
+                      <div className="flex-1 min-w-[140px]">
+                        <b className="text-sm block">{r.title}</b>
+                        <small className="mut">
+                          {r.kind.replace('_', ' ')}
+                          {r.module_number ? ` · Ch ${r.module_number}` : ''}
+                        </small>
+                      </div>
+                      <div className="flex gap-1.5">
+                        {r.preview_url && (
+                          <button type="button" className="btn s g" onClick={() => setFullscreenUrl(r.preview_url)}>
+                            View
+                          </button>
+                        )}
+                        <a className="btn s g" href={r.open_url} target="_blank" rel="noreferrer">
+                          Open
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 1: AI Tutor & Interactive Flashcards */}
+        {tab === 1 && activeMod && (
+          <div className="card grid gap-4">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="mb-0">
+                  AI Study Studio · Chapter {activeMod.module_number}: {activeMod.title}
+                </h3>
+                <small className="mut">Pick a mode below — every explanation, flashcard deck, and answer is saved to your History.</small>
+              </div>
+              <div className="flex gap-2">
+                {[
+                  ['explain', 'Explain & Doubt'],
+                  ['flashcards', 'Flashcards'],
+                  ['translate', 'Translate Notes'],
+                ].map(([mKey, mLbl]) => (
+                  <button
+                    key={mKey}
+                    type="button"
+                    className={`btn s ${aiMode === mKey ? '' : 'g'}`}
+                    onClick={() => {
+                      setAiMode(mKey)
+                      if (mKey === 'flashcards' && !revision) loadFlashcards(activeMod)
+                    }}
+                  >
+                    {mLbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {aiMode === 'explain' && (
+              <div className="grid gap-4">
+                <div className="p-3 rounded-xl border-2 border-[var(--bd)] bg-[var(--bg)] grid gap-3">
+                  <div className="text-xs font-bold uppercase tracking-wide mut">
+                    1. Pick a topic from Chapter {activeMod.module_number} notes or type your own
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[activeMod.title, ...(activeMod.topics || [])].map((tp) => (
+                      <button
+                        key={tp}
+                        type="button"
+                        className="branch-pill"
+                        disabled={aiBusy}
+                        onClick={() => {
+                          setCustomTopic(tp)
+                          runExplain(activeMod, tp)
+                        }}
+                      >
+                        {tp}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      className="flex-1 min-w-[200px]"
+                      placeholder="Enter any topic from the notes to explain..."
+                      value={customTopic}
+                      onChange={(e) => setCustomTopic(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn s"
+                      disabled={aiBusy}
+                      onClick={() => runExplain(activeMod, customTopic)}
+                    >
+                      {aiBusy ? 'Thinking...' : 'Explain Topic'}
+                    </button>
+                    {aiOut?.topic && (
+                      <button
+                        type="button"
+                        className="btn s g"
+                        disabled={aiBusy}
+                        onClick={() => runExplain(activeMod, aiOut.topic, true)}
+                      >
+                        Explain Differently
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <form className="flex flex-wrap gap-2" onSubmit={runDoubt}>
+                  <input
+                    type="text"
+                    className="flex-1 min-w-[200px]"
+                    placeholder={`Ask any doubt across ${detail.code} saved notes...`}
+                    value={doubtQ}
+                    onChange={(e) => setDoubtQ(e.target.value)}
+                  />
+                  <button className="btn s g" disabled={aiBusy}>
+                    Ask Subject Doubt
+                  </button>
+                </form>
+
+                {aiOut && <AIBox text={aiOut.text} source={aiOut.source} label={aiOut.label} targetType={aiOut.type} />}
+              </div>
+            )}
+
+            {aiMode === 'flashcards' && (
+              <div className="grid gap-4">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="clean-chip">
+                    {cards.length ? `Card ${cardIdx + 1} of ${cards.length}` : 'AI Flashcard Deck'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn s"
+                    disabled={fcBusy}
+                    onClick={() => loadFlashcards(activeMod, true)}
+                  >
+                    {fcBusy ? 'Generating Flashcards...' : 'Generate Fresh Flashcards'}
+                  </button>
+                </div>
+
+                {revision?.summary && (
+                  <div className="p-3 rounded-lg border border-[var(--ln)] bg-[var(--bg)] text-sm">
+                    <b>Chapter Quick Summary:</b> {revision.summary}
+                  </div>
+                )}
+
+                {activeCard ? (
+                  <div className="grid gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setCardFlipped((f) => !f)}
+                      className="p-6 border-2 border-[var(--bd)] rounded-2xl text-left transition-all cursor-pointer min-h-[190px] flex flex-col justify-between"
+                      style={{
+                        background: cardFlipped ? 'var(--pa)' : 'var(--bg)',
+                        boxShadow: '6px 6px 0 var(--bd)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <span className={`clean-chip ${cardFlipped ? 'ok' : 'warn'}`}>
+                          {cardFlipped ? 'Answer / Explanation' : 'Prompt / Concept (Click to Flip)'}
+                        </span>
+                        {activeCard.topic && <span className="clean-chip">{activeCard.topic}</span>}
+                      </div>
+                      <div className="text-lg font-semibold my-3 leading-snug">
+                        {cardFlipped ? activeCard.back : activeCard.front}
+                      </div>
+                      <div className="text-xs mut">
+                        {cardFlipped && activeCard.tip ? `Tip: ${activeCard.tip}` : 'Tap anywhere on card to flip'}
+                      </div>
+                    </button>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        className="btn s g"
+                        disabled={cardIdx === 0}
+                        onClick={() => {
+                          setCardIdx((i) => Math.max(0, i - 1))
+                          setCardFlipped(false)
+                        }}
+                      >
+                        ← Previous Card
+                      </button>
+                      <button
+                        type="button"
+                        className="btn s g"
+                        onClick={() => setCardFlipped((f) => !f)}
+                      >
+                        Flip Card
+                      </button>
+                      <button
+                        type="button"
+                        className="btn s"
+                        disabled={cardIdx >= cards.length - 1}
+                        onClick={() => {
+                          setCardIdx((i) => Math.min(cards.length - 1, i + 1))
+                          setCardFlipped(false)
+                        }}
+                      >
+                        Next Card →
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl border-2 border-dashed border-[var(--ln)] text-sm mut">
+                    {fcBusy ? 'Building flashcards from your chapter notes...' : 'Click "Generate Fresh Flashcards" above to start.'}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {aiMode === 'translate' && (
+              <div className="grid gap-3">
+                <div className="flex flex-wrap gap-3 items-center p-3 border-2 border-[var(--bd)] rounded-xl bg-[var(--bg)]">
+                  <span className="text-xs font-bold">Language:</span>
+                  <select className="w-auto" value={lang} onChange={(e) => setLang(e.target.value)}>
+                    {(meta.languages || ['Kannada', 'Hindi', 'Tamil', 'Telugu', 'Malayalam']).map((l) => (
+                      <option key={l}>{l}</option>
+                    ))}
+                  </select>
+                  <label className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="w-4 h-4"
+                      checked={keepEng}
+                      onChange={(e) => setKeepEng(e.target.checked)}
+                    />
+                    Keep technical terms in English
+                  </label>
+                  <button type="button" className="btn s ml-auto" disabled={aiBusy} onClick={() => runTranslate(activeMod)}>
+                    {aiBusy ? 'Translating...' : `Translate Chapter ${activeMod.module_number}`}
+                  </button>
+                </div>
+                {aiOut && <AIBox text={aiOut.text} source={aiOut.source} label={aiOut.label} targetType={aiOut.type} />}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: 30-Question Dynamic Chapter Quiz */}
+        {tab === 2 && activeMod && (
+          <div className="card grid gap-4">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="mb-0">
+                  Chapter {activeMod.module_number} Quiz · {activeMod.title}
+                </h3>
+                <small className="mut">
+                  Up to 30 AI-generated questions from your chapter notes. Questions automatically change on every retake!
+                </small>
+              </div>
+            </div>
+
+            {!quiz ? (
+              <div className="p-4 border-2 border-[var(--bd)] rounded-xl bg-[var(--bg)] grid gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="grid gap-1">
+                    <b>Ready to test Chapter {activeMod.module_number}?</b>
+                    <small className="mut">
+                      Pick question count (30 recommended for full chapter coverage). Scores & weak topics are saved automatically.
+                    </small>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <select
+                      className="w-auto"
+                      value={quizCount}
+                      onChange={(e) => setQuizCount(Number(e.target.value))}
+                    >
+                      <option value={10}>10 Questions (Quick)</option>
+                      <option value={20}>20 Questions</option>
+                      <option value={30}>30 Questions (Full Chapter)</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={quizBusy}
+                      onClick={() => startQuiz(activeMod, false, quizCount)}
+                    >
+                      {quizBusy ? 'Preparing 30 Questions...' : `Start ${quizCount}-Question Quiz`}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <QuizRunner
+                quiz={quiz}
+                answers={quizAns}
+                setAnswers={setQuizAns}
+                result={quizRes}
+                busy={quizBusy}
+                questionCount={quizCount}
+                onChangeCount={(n) => {
+                  setQuizCount(n)
+                  startQuiz(activeMod, true, n)
+                }}
+                onRefresh={() => startQuiz(activeMod, true, quizCount)}
+                onSubmit={submitQuiz}
+                onClose={() => {
+                  setQuiz(null)
+                  setQuizRes(null)
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: Question Bank & Mock Paper */}
+        {tab === 3 && (
+          <div className="grid gap-4">
+            <div className="card flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="mb-0">Past Exam Question Bank & Mock Paper</h3>
+                <small className="mut">Filtered to Chapter {activeMod?.module_number} or generate a full subject mock paper.</small>
+              </div>
+              <button type="button" className="btn s" onClick={loadPractice}>
+                Generate Mock Paper
+              </button>
+            </div>
+
+            {practicePaper && (
+              <div className="card grid gap-2">
+                <b>Mock Paper ({practicePaper.format})</b>
+                <ul className="list-disc pl-5 text-sm grid gap-1">
+                  {practicePaper.questions.map((q, i) => (
+                    <li key={i}>
+                      Q{q.q_number}{q.part}: {q.text} <b>[{q.marks}M]</b>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {chapterQuestions.length > 0 ? (
+              chapterQuestions.map((grp) => (
+                <div key={grp.module_number} className="card grid gap-2">
+                  <b>Module {grp.module_number} Past Questions</b>
+                  {grp.questions.map((q) => (
+                    <div key={q.id} className="text-sm py-2 border-t border-dashed border-[var(--ln)] flex justify-between gap-2">
+                      <span>
+                        {q.text} <small className="mut">({q.topic})</small>
+                      </span>
+                      <span className="chip warn shrink-0">
+                        {q.marks}M · repeated {q.repeat_count}x
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ))
+            ) : (
+              <div className="card text-sm mut">No past exam questions mapped to this chapter yet.</div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: Subject AI & Quiz History */}
+        {tab === 4 && (
+          <div className="grid gap-4">
+            <div className="card grid gap-3">
+              <h3 className="mb-0">Chapter Quiz Scores ({subHistory?.quiz_history?.length || 0})</h3>
+              {!subHistory?.quiz_history?.length ? (
+                <p className="text-sm mut mb-0">No completed chapter quizzes for {detail.code} yet.</p>
+              ) : (
+                <div className="grid gap-2">
+                  {subHistory.quiz_history.map((qh) => (
+                    <div key={qh.id} className="clean-row">
+                      <div>
+                        <b>{qh.title}</b>
+                        <small className="mut block">
+                          {new Date(qh.completed_at).toLocaleString()} · {qh.source}
+                        </small>
+                      </div>
+                      <span className={`clean-chip ${qh.accuracy_pct >= 70 ? 'ok' : qh.accuracy_pct >= 45 ? 'warn' : 'bad'}`}>
+                        {qh.score}/{qh.total} ({qh.accuracy_pct}%)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="card grid gap-3">
+              <h3 className="mb-0">Saved AI Explanations, Flashcards & Doubts ({subHistory?.ai_history?.length || 0})</h3>
+              {!subHistory?.ai_history?.length ? (
+                <p className="text-sm mut mb-0">Nothing asked yet — try Explain, Flashcards, or Ask Doubt.</p>
+              ) : (
+                <div className="grid gap-2">
+                  {subHistory.ai_history.map((ah) => (
+                    <div key={ah.id} className="p-3 rounded-xl border-2 border-[var(--bd)] bg-[var(--bg)] grid gap-1">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <b className="text-sm">{ah.title}</b>
+                        <span className="clean-chip">{ah.feature}</span>
+                      </div>
+                      <small className="mut">{new Date(ah.created_at).toLocaleString()}</small>
+                      <div className="text-sm whitespace-pre-wrap mt-1">{ah.response_text}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        <Modal open={!!fullscreenUrl} onClose={() => setFullscreenUrl('')} title="Notes Viewer (Fullscreen)">
+          <iframe title="Notes Fullscreen" src={fullscreenUrl} className="w-full h-[70vh] rounded border border-[var(--bd)] bg-white" />
+        </Modal>
+      </div>
+    )
+  }
+
+  // Subject Grid View
   return (
     <div className="grid gap-6">
       <div className="grid g2">
@@ -149,8 +868,10 @@ export function StudyPage() {
                 </div>
                 <Bar pct={s.priority_score * 10} />
                 <div className="flex justify-between text-xs mut">
-                  <span>Modules completed</span>
-                  <span>{pct}%</span>
+                  <span>Chapters completed</span>
+                  <span>
+                    {s.modules_done}/{s.modules_total} ({pct}%)
+                  </span>
                 </div>
                 <Bar pct={pct} color="var(--ok)" />
               </div>
@@ -196,7 +917,7 @@ export function StudyPage() {
 
               <div className="flex gap-2">
                 <button type="button" className="btn s" onClick={() => openSubject(s.id)}>
-                  Open subject
+                  Open Study Workspace →
                 </button>
                 <button type="button" className="btn s g" onClick={() => bookmarkSubject(s)}>
                   Bookmark
@@ -206,260 +927,6 @@ export function StudyPage() {
           )
         })}
       </div>
-
-      <Modal open={!!detail} onClose={() => setDetail(null)} title={detail ? `${detail.code} · ${detail.name}` : ''}>
-        {detail && (
-          <div className="grid gap-4">
-            <p className="mut text-sm">{detail.description}</p>
-
-            <div className="flex flex-wrap gap-2 items-center p-2 border-2 border-[var(--bd)] rounded-lg bg-[var(--bg)]">
-              <span className="text-xs font-semibold">Translation language:</span>
-              <select className="w-auto" value={lang} onChange={(e) => setLang(e.target.value)}>
-                {(meta.languages || ['Kannada', 'Hindi', 'Tamil', 'Telugu', 'Malayalam']).map((l) => (
-                  <option key={l}>{l}</option>
-                ))}
-              </select>
-              <label className="flex items-center gap-1 text-xs font-semibold">
-                <input type="checkbox" className="w-4 h-4" checked={keepEng} onChange={(e) => setKeepEng(e.target.checked)} />
-                Keep tech terms in English
-              </label>
-              <button type="button" className="btn s g ml-auto" onClick={loadPractice}>
-                Practice paper
-              </button>
-            </div>
-
-            {detail.modules.map((m) => (
-              <div key={m.id} className="p-3 border-2 border-[var(--bd)] rounded-xl grid gap-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <label className="flex items-center gap-2 font-semibold cursor-pointer">
-                    <input type="checkbox" className="w-4 h-4" checked={m.done} onChange={() => toggleMod(m)} />
-                    Module {m.module_number}: {m.title}
-                  </label>
-                  <div className="flex gap-1 flex-wrap">
-                    <button type="button" className="btn s" onClick={() => runExplain(m)}>
-                      Explain
-                    </button>
-                    <button type="button" className="btn s g" onClick={() => runQuiz(m)}>
-                      Quiz
-                    </button>
-                    <button type="button" className="btn s g" onClick={() => runTranslate(m)}>
-                      {lang}
-                    </button>
-                    <button type="button" className="btn s g" onClick={() => loadRevision(m)}>
-                      Flashcards
-                    </button>
-                  </div>
-                </div>
-
-                {m.notes.map((n) => (
-                  <div key={n.id} className="p-2 rounded-lg border border-[var(--ln)] bg-[var(--bg)]">
-                    <div className="flex justify-between items-center gap-2 flex-wrap mb-2">
-                      <span className="text-sm font-semibold">{n.title}</span>
-                      <div className="flex gap-2">
-                        <a className="btn s g" href={n.download_url} target="_blank" rel="noreferrer">
-                          Download
-                        </a>
-                        <button type="button" className="btn s g" onClick={() => setFullscreenUrl(n.preview_url)}>
-                          Fullscreen
-                        </button>
-                      </div>
-                    </div>
-                    <iframe
-                      title={n.title}
-                      src={n.preview_url}
-                      className="w-full h-48 rounded border border-[var(--bd)] bg-white"
-                    />
-                    <small className="mut block mt-1">{n.diagram_note}</small>
-                  </div>
-                ))}
-
-                {(detail.resources || [])
-                  .filter((r) => r.kind === 'youtube_search' && r.module_number === m.module_number)
-                  .map((r) => (
-                    <a key={r.id} className="btn s g justify-start" href={r.open_url} target="_blank" rel="noreferrer">
-                      YouTube: {r.title}
-                    </a>
-                  ))}
-
-                {m.videos.map((v) => (
-                  <div key={v.id} className="mt-1">
-                    <div className="text-xs font-semibold mb-1">Video: {v.title}</div>
-                    <iframe
-                      title={v.title}
-                      src={v.embed_url}
-                      className="w-full h-44 rounded border border-[var(--bd)]"
-                      allowFullScreen
-                    />
-                  </div>
-                ))}
-              </div>
-            ))}
-
-            {detail.resources && detail.resources.length > 0 && (
-              <div className="p-3 border-2 border-[var(--bd)] rounded-xl grid gap-2">
-                <h4 className="mb-0">More resources: question banks, papers, textbooks, lab files</h4>
-                {Object.entries(
-                  detail.resources.filter((r) => !(r.kind === 'youtube_search' && r.module_number)).reduce((acc, r) => {
-                    ;(acc[r.kind] = acc[r.kind] || []).push(r)
-                    return acc
-                  }, {}),
-                ).map(([kind, items]) => (
-                  <div key={kind}>
-                    <div className="text-xs font-semibold mb-1">
-                      {{
-                        notes: 'Notes (whole subject)',
-                        question_bank: 'Question banks',
-                        question_paper: 'Question papers / MQP',
-                        textbook: 'Textbooks',
-                        lab: 'Lab material',
-                        syllabus: 'Syllabus',
-                        resource_folder: 'Drive folders',
-                        youtube_search: 'YouTube (search links)',
-                      }[kind] || kind}
-                    </div>
-                    <div className="grid gap-1">
-                      {items.map((r) => (
-                        <div key={r.id} className="flex justify-between items-center gap-2 flex-wrap p-2 rounded-lg border border-[var(--ln)] bg-[var(--bg)]">
-                          <span className="text-sm">
-                            {r.title}
-                            {r.module_number ? ` (Module ${r.module_number})` : ''}
-                          </span>
-                          <div className="flex gap-2">
-                            {r.preview_url && (
-                              <button type="button" className="btn s g" onClick={() => setFullscreenUrl(r.preview_url)}>
-                                View
-                              </button>
-                            )}
-                            <a className="btn s g" href={r.open_url} target="_blank" rel="noreferrer">
-                              {r.link_type === 'folder' ? 'Open folder' : 'Open'}
-                            </a>
-                            {r.download_url && (
-                              <a className="btn s g" href={r.download_url} target="_blank" rel="noreferrer">
-                                Download
-                              </a>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <form className="flex gap-2" onSubmit={runDoubt}>
-              <input
-                type="text"
-                placeholder="Ask a doubt from this subject's saved notes..."
-                value={doubtQ}
-                onChange={(e) => setDoubtQ(e.target.value)}
-              />
-              <button className="btn s">Ask</button>
-            </form>
-
-            {aiOut && <AIBox text={aiOut.text} source={aiOut.source} label={aiOut.label} targetType={aiOut.type} />}
-
-            {quiz && (
-              <div className="p-3 border-2 border-[var(--bd)] rounded-xl grid gap-3 bg-[var(--bg)]">
-                <div className="flex justify-between items-center">
-                  <b>Module Quiz ({quiz.source})</b>
-                  <span className="chip">{quiz.label}</span>
-                </div>
-                {quiz.questions.map((q) => (
-                  <div key={q.id} className="grid gap-1">
-                    <div className="text-sm font-semibold">{q.prompt}</div>
-                    {q.q_type === 'mcq' ? (
-                      q.options.map((opt) => (
-                        <label key={opt} className="flex items-center gap-2 text-sm">
-                          <input
-                            type="radio"
-                            name={`q-${q.id}`}
-                            className="w-4 h-4"
-                            checked={quizAns[q.id] === opt}
-                            onChange={() => setQuizAns({ ...quizAns, [q.id]: opt })}
-                          />
-                          {opt}
-                        </label>
-                      ))
-                    ) : (
-                      <textarea
-                        rows={2}
-                        placeholder="Type short answer..."
-                        value={quizAns[q.id] || ''}
-                        onChange={(e) => setQuizAns({ ...quizAns, [q.id]: e.target.value })}
-                      />
-                    )}
-                  </div>
-                ))}
-                <button type="button" className="btn s" onClick={submitQuiz}>
-                  Submit quiz
-                </button>
-                {quizRes && (
-                  <div className="ai text-sm">
-                    <b>
-                      Score: {quizRes.correct}/{quizRes.total} ({quizRes.accuracy}%)
-                    </b>{' '}
-                    — {quizRes.boost_note}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {revision && (
-              <div className="p-3 border-2 border-[var(--bd)] rounded-xl grid gap-2">
-                <b>Quick Revision Sheet: {revision.module_title}</b>
-                <p className="text-sm mut">{revision.summary}</p>
-                <div className="grid sm:grid-cols-2 gap-2">
-                  {revision.flashcards.map((f, idx) => (
-                    <div key={idx} className="p-2 rounded border border-[var(--bd)] bg-[var(--bg)] text-xs">
-                      <b>{f.front}</b>
-                      <p className="mut mt-1">{f.back}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {practicePaper && (
-              <div className="p-3 border-2 border-[var(--bd)] rounded-xl">
-                <b>Mock Paper ({practicePaper.format})</b>
-                <ul className="list-disc pl-5 mt-2 text-sm">
-                  {practicePaper.questions.map((q, i) => (
-                    <li key={i}>
-                      Q{q.q_number}{q.part}: {q.text} <b>[{q.marks}M]</b>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {detail.question_bank.length > 0 && (
-              <div>
-                <h4>Question bank per module (with repeat counts)</h4>
-                {detail.question_bank.map((grp) => (
-                  <div key={grp.module_number} className="mt-2 p-2 rounded border border-[var(--ln)]">
-                    <b className="text-sm">Module {grp.module_number}</b>
-                    {grp.questions.map((q) => (
-                      <div key={q.id} className="text-sm py-1 border-t border-dashed border-[var(--ln)] flex justify-between gap-2">
-                        <span>
-                          {q.text} <small className="mut">({q.topic})</small>
-                        </span>
-                        <span className="chip warn shrink-0">
-                          {q.marks}M · repeated {q.repeat_count}x
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
-
-      <Modal open={!!fullscreenUrl} onClose={() => setFullscreenUrl('')} title="Notes Viewer (Fullscreen)">
-        <iframe title="Notes Fullscreen" src={fullscreenUrl} className="w-full h-[70vh] rounded border border-[var(--bd)] bg-white" />
-      </Modal>
     </div>
   )
 }

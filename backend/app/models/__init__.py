@@ -665,3 +665,48 @@ class JobFeedSettings(Base):
     calls_used_this_month: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     month_key: Mapped[str] = mapped_column(String(10), default="2026-11", nullable=False)
     last_fetch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AIInteractionHistory(Base):
+    """Stores student-visible history of AI explanations, doubts, flashcards, translations, copilot, and recommendations."""
+    __tablename__ = "ai_interaction_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    feature: Mapped[str] = mapped_column(String(40), index=True, nullable=False)  # explain | doubt_chat | flashcards | translate | copilot | courses | projects
+    subject_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True)
+    module_id: Mapped[int | None] = mapped_column(ForeignKey("modules.id", ondelete="SET NULL"), nullable=True)
+    skill_id: Mapped[int | None] = mapped_column(ForeignKey("skills.id", ondelete="SET NULL"), nullable=True)
+    title: Mapped[str] = mapped_column(String(250), default="", nullable=False)
+    prompt_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    response_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    response_json: Mapped[dict | list | None] = mapped_column(JSON, nullable=True)
+    source: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    ai_used: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class QuizAttempt(Base):
+    """Stores chapter (30-Q) and skill diagnostic (up to 30-Q) quiz sessions, answers, scores, and Beginner/Intermediate/Advanced ranks."""
+    __tablename__ = "quiz_attempts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    quiz_type: Mapped[str] = mapped_column(String(30), index=True, nullable=False)  # chapter_quiz | skill_diagnostic
+    subject_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True)
+    module_id: Mapped[int | None] = mapped_column(ForeignKey("modules.id", ondelete="SET NULL"), nullable=True)
+    skill_id: Mapped[int | None] = mapped_column(ForeignKey("skills.id", ondelete="SET NULL"), nullable=True)
+    title: Mapped[str] = mapped_column(String(250), default="", nullable=False)
+    source: Mapped[str] = mapped_column(String(120), default="AI Generated", nullable=False)
+    questions_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    answers_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    details_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    score: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    accuracy_pct: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    assigned_tier: Mapped[str | None] = mapped_column(String(30), nullable=True)  # Beginner | Intermediate | Advanced
+    tier_breakdown: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    weak_topics: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="in_progress", nullable=False)  # in_progress | completed
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -12,6 +12,7 @@ import { JobsPage } from './pages/JobsPage'
 import { CalendarPage } from './pages/CalendarPage'
 import { DayPlanPage } from './pages/DayPlanPage'
 import { OnboardingPage } from './pages/OnboardingPage'
+import { HistoryPage } from './pages/HistoryPage'
 import { AdminStudentsPage } from './pages/AdminManage'
 import { AdminCareerPage, AdminContentPage, AdminOverviewPage, AdminReportsPage } from './pages/AdminPages'
 
@@ -21,6 +22,7 @@ const NAV = {
     ['/study', 'Study'],
     ['/skills', 'Skills & gap'],
     ['/jobs', 'Opportunities'],
+    ['/history', 'AI & Quiz History'],
     ['/calendar', 'Calendar'],
     ['/day', 'Daily plan'],
   ],
@@ -39,6 +41,7 @@ const TITLES = {
   '/study': 'Study',
   '/skills': 'Skills & gap',
   '/jobs': 'Opportunities',
+  '/history': 'AI & Quiz History',
   '/calendar': 'Academic & Career Calendar',
   '/day': 'Daily Plan (IST)',
   '/admin': 'Admin overview',
@@ -70,6 +73,22 @@ export default function App() {
       .then((d) => setNotices(d.notices || []))
       .catch(() => {})
   }, [user, pathname])
+
+  useEffect(() => {
+    if (!user) return
+    api('/api/student/planning/copilot/history?limit=15')
+      .then((rows) => {
+        if (Array.isArray(rows) && rows.length) {
+          const hist = [{ who: 'ai', text: 'Ask me what to study today. I answer from your saved plan (pseudonym ID only).' }]
+          rows.forEach((r) => {
+            hist.push({ who: 'u', text: r.question })
+            hist.push({ who: 'ai', text: r.answer })
+          })
+          setCopMsgs(hist)
+        }
+      })
+      .catch(() => {})
+  }, [user])
 
   const runSearch = async (e) => {
     e.preventDefault()
@@ -204,6 +223,7 @@ export default function App() {
           <Route path="/study" element={<StudyPage />} />
           <Route path="/skills" element={<SkillsPage />} />
           <Route path="/jobs" element={<JobsPage />} />
+          <Route path="/history" element={<HistoryPage />} />
           <Route path="/calendar" element={<CalendarPage />} />
           <Route path="/day" element={<DayPlanPage />} />
           <Route path="/admin" element={<AdminOverviewPage />} />

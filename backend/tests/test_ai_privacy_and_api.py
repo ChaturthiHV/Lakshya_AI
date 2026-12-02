@@ -99,3 +99,107 @@ def test_admin_cycle_rejection_and_dependents_warning(db_and_client):
     assert dep.json()["has_dependents"] is True
     delete_blocked = client.delete("/api/admin/academic/subjects/1", headers=h)
     assert delete_blocked.status_code == 409
+
+
+def test_30q_quizzes_flashcards_history_courses_and_projects(db_and_client):
+    client, _ = db_and_client
+    tok = _login(client, "ananya@lakshya.edu", "Student@123")
+    h = {"Authorization": f"Bearer {tok}"}
+
+    # 1. Chapter quiz: 30 questions & questions change on refresh/retake
+    q1 = client.get("/api/student/academic/ai/quiz/3?count=30", headers=h)
+    assert q1.status_code == 200
+    d1 = q1.json()
+    assert len(d1["questions"]) == 30
+    prompts1 = [q["prompt"] for q in d1["questions"]]
+
+    q2 = client.get("/api/student/academic/ai/quiz/3?count=30&refresh=true", headers=h)
+    assert q2.status_code == 200
+    d2 = q2.json()
+    assert len(d2["questions"]) == 30
+    prompts2 = [q["prompt"] for q in d2["questions"]]
+    assert prompts1 != prompts2
+
+    # Submit chapter quiz
+    ans_ch = {str(q["id"]): q["options"][0] for q in d2["questions"]}
+    sub_ch = client.post(
+        "/api/student/academic/ai/quiz/submit",
+        headers=h,
+        json={"module_id": 3, "attempt_id": d2["attempt_id"], "answers": ans_ch},
+    )
+    assert sub_ch.status_code == 200
+    assert sub_ch.json()["total"] == 30
+
+    # 2. Flashcards & Explain log to AI history
+    fc = client.get("/api/student/academic/ai/revision-sheet/3?count=8", headers=h)
+    assert fc.status_code == 200
+    assert len(fc.json()["flashcards"]) == 8
+
+    exp = client.post("/api/student/academic/ai/explain", headers=h, json={"module_id": 3, "topic": "BCNF"})
+    assert exp.status_code == 200
+
+    # 3. Skill diagnostic up to 30 questions -> Beginner / Intermediate / Advanced ranking
+    sk_q1 = client.get("/api/student/career/diagnostic/1?count=30", headers=h)
+    assert sk_q1.status_code == 200
+    sk_d1 = sk_q1.json()
+    assert len(sk_d1["questions"]) == 30
+
+    sk_q2 = client.get("/api/student/career/diagnostic/1?count=30&refresh=true", headers=h)
+    assert sk_q2.status_code == 200
+    sk_d2 = sk_q2.json()
+    assert len(sk_d2["questions"]) == 30
+    assert [q["prompt"] for q in sk_d1["questions"]] != [q["prompt"] for q in sk_d2["questions"]]
+
+    ans_sk = {str(q["id"]): q["options"][0] for q in sk_d2["questions"]}
+    sub_sk = client.post(
+        "/api/student/career/diagnostic/submit",
+        headers=h,
+        json={"skill_id": 1, "attempt_id": sk_d2["attempt_id"], "answers": ans_sk},
+    )
+    assert sub_sk.status_code == 200
+    sub_sk_j = sub_sk.json()
+    assert sub_sk_j["total"] == 30
+    assert sub_sk_j["verified_tier"] in ("Beginner", "Intermediate", "Advanced")
+    assert "tier_breakdown" in sub_sk_j
+
+    # 4. Courses (with upcoming) & AI Projects
+    co = client.get("/api/student/career/courses", headers=h)
+    assert co.status_code == 200
+    co_j = co.json()
+    assert "ai_summary" in co_j
+    assert len(co_j["upcoming_courses"]) >= 1
+
+    pr = client.get("/api/student/career/projects", headers=h)
+    assert pr.status_code == 200
+    pr_list = pr.json()
+    assert len(pr_list) >= 1
+    assert any(p.get("ai_generated") for p in pr_list)
+
+    # Custom AI project milestones & verification
+    ai_proj = next(p for p in pr_list if p.get("ai_generated"))
+    ms_res = client.post(
+        "/api/student/career/projects/add-custom-milestones",
+        headers=h,
+        json={"title": ai_proj["title"], "milestones": ai_proj["milestones"]},
+    )
+    assert ms_res.status_code == 200
+    assert ms_res.json()["created_milestones"] >= 1
+
+    # 5. Copilot & Unified History
+    cop = client.post("/api/student/planning/copilot", headers=h, json={"question": "What should I study today?"})
+    assert cop.status_code == 200
+    cop_h = client.get("/api/student/planning/copilot/history", headers=h)
+    assert cop_h.status_code == 200
+    assert len(cop_h.json()) >= 1
+
+    hist = client.get("/api/student/history", headers=h)
+    assert hist.status_code == 200
+    hj = hist.json()
+    assert hj["stats"]["total_quizzes"] >= 2
+    assert hj["stats"]["total_ai_interactions"] >= 4
+    features_seen = {item["feature"] for item in hj["ai_history"]}
+    assert {"explain", "flashcards", "copilot", "courses", "projects"}.issubset(features_seen)
+
+    rev = client.get(f"/api/student/history/quiz/{sub_sk_j['attempt_id']}", headers=h)
+    assert rev.status_code == 200
+    assert len(rev.json()["details"]) == 30
