@@ -78,17 +78,6 @@ export function AppProvider({ children }) {
     toast('Signed out')
   }
 
-  const toggleAI = async () => {
-    if (!user?.profile) return
-    const next = !user.profile.ai_enabled
-    await api('/api/auth/consent', {
-      method: 'PUT',
-      body: { consent_accepted: user.profile.consent_accepted, ai_enabled: next },
-    })
-    await refreshMe()
-    toast(next ? 'AI features turned ON' : 'AI switched OFF. Planning and MCQ grading continue offline.')
-  }
-
   const reportIssue = async (target_type, target_id, summary) => {
     await api('/api/student/academic/reports', {
       method: 'POST',
@@ -113,7 +102,6 @@ export function AppProvider({ children }) {
         logout,
         refreshMe,
         refreshMeta,
-        toggleAI,
         reportIssue,
       }}
     >

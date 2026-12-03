@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api } from './api'
 import { useApp } from './context/AppContext'
-import { Modal } from './ui'
+import { CleanText, Modal } from './ui'
 import { AuthModal } from './pages/AuthModal'
 import { AuthPage } from './pages/AuthPage'
 import { HomePage } from './pages/HomePage'
@@ -52,7 +52,7 @@ const TITLES = {
 }
 
 export default function App() {
-  const { user, loading, theme, setTheme, toggleAI, logout, toastMsg, toast } = useApp()
+  const { user, loading, theme, setTheme, logout, toastMsg, toast } = useApp()
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const isAdminRoute = pathname.startsWith('/admin')
@@ -163,7 +163,7 @@ export default function App() {
         </nav>
 
         <div className="side-foot">
-          All times in IST · AI can be switched off anytime
+          All times in IST · Powered by Lakshya AI
           {user && (
             <div className="mt-1 font-semibold">
               Signed in: {user.name} ({user.role})
@@ -197,12 +197,6 @@ export default function App() {
               onChange={(e) => setSearchQ(e.target.value)}
             />
           </form>
-
-          {user?.profile && (
-            <button type="button" className="pill" onClick={toggleAI}>
-              {user.profile.ai_enabled ? 'AI on' : 'AI off'}
-            </button>
-          )}
 
           <button type="button" className="pill" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
             {theme === 'dark' ? 'Light' : 'Dark'}
@@ -255,7 +249,7 @@ export default function App() {
             <div className="max-h-60 overflow-auto mb-2">
               {copMsgs.map((m, i) => (
                 <div key={i} className={`msg ${m.who === 'u' ? 'u' : ''}`}>
-                  <div>{m.text}</div>
+                  <CleanText text={m.text} className="whitespace-pre-wrap text-sm" />
                   {m.label && <small className="mut block mt-1">{m.label}</small>}
                 </div>
               ))}

@@ -32,11 +32,38 @@ export function Bar({ pct = 0, color = 'var(--ac)' }) {
   )
 }
 
+export function CleanText({ text, className = 'whitespace-pre-wrap text-sm leading-relaxed' }) {
+  const lines = String(text || '').split('\n')
+  return (
+    <div className={className}>
+      {lines.map((line, i) => {
+        const cleanLine = line
+          .replace(/^\s{0,3}#{1,6}\s+/, '')
+          .replace(/^\s*[-*]\s+/, '• ')
+          .replace(/`/g, '')
+        const parts = cleanLine.split(/(\*\*.*?\*\*)/g)
+        const isSectionHeader = /^\s*\d+\.\s+[A-Z]/.test(cleanLine)
+        return (
+          <div key={i} className={isSectionHeader ? 'font-bold mt-2 first:mt-0' : ''}>
+            {parts.map((part, j) => {
+              if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+                return <strong key={j}>{part.slice(2, -2)}</strong>
+              }
+              return <span key={j}>{part.replace(/(^|\s)\*([^*\n]+)\*(\s|$|[.,;:!?])/g, '$1$2$3')}</span>
+            })}
+            {cleanLine === '' && '\u00A0'}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export function AIBox({ text, source, label = 'AI-generated, please verify', targetType = 'ai_answer', targetId = null }) {
   const { reportIssue } = useApp()
   return (
     <div className="ai">
-      <div className="whitespace-pre-wrap text-sm">{text}</div>
+      <CleanText text={text} />
       <div className="flex flex-wrap items-center justify-between gap-2 mt-2 text-xs mut">
         <span>
           {label}

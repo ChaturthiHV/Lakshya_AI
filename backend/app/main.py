@@ -16,7 +16,7 @@ from .api import admin, admin_manage, auth, cron, student_academic, student_care
 from .api.deps import limiter
 from .core.config import get_settings
 from .core.database import Base, SessionLocal, engine
-from .models import User
+from .models import AICache, User
 
 
 @asynccontextmanager
@@ -43,11 +43,12 @@ async def lifespan(_app: FastAPI):
         from seed import ensure_roster_branches, seed_all
         seed_all(db)  # catalog content only; no demo accounts
         ensure_roster_branches(db)
-        # Remove demo accounts left over from older databases.
+        # Remove demo accounts left over from older databases & purge stale fallback AI cache entries.
         for email in ("ananya@lakshya.edu", "admin@lakshya.edu", "superadmin@lakshya.edu"):
             old = db.query(User).filter(User.email == email).first()
             if old:
                 db.delete(old)
+        db.query(AICache).filter(AICache.model_used.in_(["offline-fallback", "limit-fallback"])).delete(synchronize_session=False)
         db.commit()
         from .services.roster_loader import load_roster
         load_roster(db)

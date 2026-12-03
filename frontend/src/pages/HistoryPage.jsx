@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
-import { Empty, Modal, Stat } from '../ui'
+import { CleanText, Empty, Modal, Stat } from '../ui'
 
 const AI_FEATURES = [
   ['ALL', 'All'],
@@ -138,9 +138,10 @@ export function HistoryPage() {
                       </div>
                     )}
 
-                    <div className="text-sm whitespace-pre-wrap">
-                      {isOpen ? item.response_text : `${item.response_text.slice(0, 260)}${item.response_text.length > 260 ? '...' : ''}`}
-                    </div>
+                    <CleanText
+                      text={isOpen ? item.response_text : `${item.response_text.slice(0, 260)}${item.response_text.length > 260 ? '...' : ''}`}
+                      className="text-sm leading-relaxed"
+                    />
 
                     {isOpen && cards && (
                       <div className="grid sm:grid-cols-2 gap-2 pt-2 border-t border-dashed border-[var(--ln)]">

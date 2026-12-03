@@ -162,14 +162,39 @@ def test_30q_quizzes_flashcards_history_courses_and_projects(db_and_client):
     assert sub_sk_j["verified_tier"] in ("Beginner", "Intermediate", "Advanced")
     assert "tier_breakdown" in sub_sk_j
 
-    # 4. Courses (with upcoming) & AI Projects
-    co = client.get("/api/student/career/courses", headers=h)
+    # 4. Courses (free only, max 10, goal & skill filtered, auto-updates when new free course arrives) & AI Projects
+    co = client.get("/api/student/career/courses?goal_id=1&focus_skills=SQL,Power BI", headers=h)
     assert co.status_code == 200
     co_j = co.json()
     assert "ai_summary" in co_j
+    assert len(co_j["top_courses"]) <= 10
+    assert all(c["is_free"] is True for c in co_j["top_courses"])
     assert len(co_j["upcoming_courses"]) >= 1
 
-    pr = client.get("/api/student/career/projects", headers=h)
+    # Add 8 more free courses (13+ total in DB) -> verify new free course appears & total referred stays <= 10
+    adm_tok = _login(client, "superadmin@lakshya.edu", "Admin@123")
+    adm_h = {"Authorization": f"Bearer {adm_tok}"}
+    for i in range(8):
+        client.post(
+            "/api/admin/career/courses",
+            headers=adm_h,
+            json={
+                "skill_id": 1,
+                "title": f"Extra Free SQL Course #{i + 1}",
+                "platform": "freeCodeCamp",
+                "url": f"https://example.com/free-sql-{i + 1}",
+                "level": 1,
+                "duration_hours": 4.0,
+                "is_free": True,
+            },
+        )
+    co2 = client.get("/api/student/career/courses?goal_id=1&focus_skills=SQL", headers=h)
+    assert co2.status_code == 200
+    co2_j = co2.json()
+    assert len(co2_j["top_courses"]) == 10
+    assert any("Extra Free SQL Course" in c["title"] for c in co2_j["top_courses"])
+
+    pr = client.get("/api/student/career/projects?goal_id=1&focus_skills=SQL", headers=h)
     assert pr.status_code == 200
     pr_list = pr.json()
     assert len(pr_list) >= 1

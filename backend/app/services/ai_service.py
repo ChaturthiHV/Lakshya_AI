@@ -6,6 +6,7 @@ import base64
 import hashlib
 import html
 import json
+import logging
 import os
 import random
 import re
@@ -16,6 +17,10 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models import AICache
+
+logger = logging.getLogger(__name__)
+_WORKING_GEMINI_MODEL: Optional[str] = None
+_FAILED_GEMINI_MODELS: set[str] = set()
 
 AI_LABEL = "AI-generated, please verify"
 AI_TRANSLATION_LABEL = "AI translation, please verify"
@@ -44,7 +49,7 @@ def _hash_input(feature: str, language: str, content: str) -> str:
 
 def _get_cached(db: Session, cache_key: str) -> Optional[dict[str, Any]]:
     row = db.query(AICache).filter(AICache.cache_key == cache_key).first()
-    if row:
+    if row and row.model_used not in ("offline-fallback", "limit-fallback"):
         return {**row.result_json, "cached": True, "model_used": row.model_used}
     return None
 
@@ -84,8 +89,10 @@ async def _call_gemini_rest(
     temperature: float = 0.25,
     max_output_tokens: int = 4096,
 ) -> tuple[Optional[str], str]:
+    global _WORKING_GEMINI_MODEL
     settings = get_settings()
-    if not settings.gemini_api_key.strip():
+    api_key = settings.gemini_api_key.strip().strip('"').strip("'")
+    if not api_key:
         return None, "offline-fallback"
 
     parts: list[dict[str, Any]] = [{"text": prompt}]
@@ -104,10 +111,26 @@ async def _call_gemini_rest(
     if json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
 
-    for model in (settings.gemini_model, settings.gemini_fallback_model):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.gemini_api_key}"
+    raw_candidates = [
+        _WORKING_GEMINI_MODEL,
+        settings.gemini_model,
+        settings.gemini_fallback_model,
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
+    ]
+    candidates: list[str] = []
+    for m in raw_candidates:
+        if m and m not in candidates and m not in _FAILED_GEMINI_MODELS:
+            candidates.append(m)
+    if not candidates:
+        candidates = [settings.gemini_fallback_model or "gemini-3.5-flash-lite"]
+
+    for idx, model in enumerate(candidates):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        # Fail fast on an unresponsive primary model so fallback runs within seconds
+        timeout_sec = 10.0 if (idx == 0 and len(candidates) > 1 and _WORKING_GEMINI_MODEL is None) else 30.0
         try:
-            async with httpx.AsyncClient(timeout=35.0) as client:
+            async with httpx.AsyncClient(timeout=timeout_sec) as client:
                 resp = await client.post(url, json=body)
             if resp.status_code == 200:
                 data = resp.json()
@@ -118,8 +141,16 @@ async def _call_gemini_rest(
                     .get("text", "")
                 )
                 if text:
+                    _WORKING_GEMINI_MODEL = model
                     return text, model
-        except Exception:
+            else:
+                logger.warning("Gemini model %s returned HTTP %s: %s", model, resp.status_code, resp.text[:200])
+                if resp.status_code in (400, 404):
+                    _FAILED_GEMINI_MODELS.add(model)
+        except Exception as exc:
+            logger.warning("Gemini model %s error (%s): %s", model, type(exc).__name__, exc)
+            if idx == 0 and len(candidates) > 1 and _WORKING_GEMINI_MODEL is None:
+                _FAILED_GEMINI_MODELS.add(model)
             continue
     return None, "limit-fallback"
 
@@ -145,6 +176,22 @@ async def _call_llm_rest(
     return None, model
 
 
+def _clean_readable_text(text: str) -> str:
+    """Remove raw markdown syntax (**, *, ###, `) so AI answers render cleanly without stray symbols."""
+    if not text:
+        return ""
+    lines = []
+    for raw_line in text.splitlines():
+        line = re.sub(r"^\s{0,3}#{1,6}\s+", "", raw_line)
+        line = re.sub(r"^\s*[-*]\s+", "• ", line)
+        line = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
+        line = re.sub(r"__(.*?)__", r"\1", line)
+        line = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", line)
+        line = line.replace("`", "")
+        lines.append(line)
+    return "\n".join(lines).strip()
+
+
 async def explain_module_concept(
     db: Session,
     pseudonym_id: str,
@@ -154,10 +201,10 @@ async def explain_module_concept(
     note_text: str,
     refresh: bool = False,
 ) -> dict[str, Any]:
-    """Explain a concept strictly from saved note text (PDF S9)."""
+    """Explain a concept thoroughly using saved notes and syllabus context (PDF S9)."""
     ctx = sanitize_ai_payload({"pseudonym_id": pseudonym_id, "module": module_number, "topic": topic})
-    h = _hash_input("explain", "English", f"{module_number}:{topic}:{note_text[:1500]}")
-    key = f"explain:{h[:40]}"
+    h = _hash_input("explain_v3", "English", f"{module_number}:{topic}:{note_text[:1500]}")
+    key = f"explain3:{h[:38]}"
     if not refresh:
         cached = _get_cached(db, key)
         if cached:
@@ -173,14 +220,20 @@ async def explain_module_concept(
         }
 
     prompt = (
-        f"Student pseudonym: {ctx['pseudonym_id']}.\n"
-        f"Explain '{topic}' clearly for a college student using ONLY the saved note text below. "
-        f"Structure cleanly with:\n"
-        f"1. **Simple Idea** (2-3 crisp sentences)\n"
-        f"2. **Key Points** (3-4 short bullets)\n"
-        f"3. **Concrete Example** (1 step-by-step example)\n"
-        f"4. **Quick Exam Tip**\n"
-        f"Do not invent outside facts. Return plain markdown (no HTML). End with '({source_tag})'.\n\n"
+        f"Explain '{topic}' thoroughly and clearly for an engineering college student using the Module {module_number} notes/syllabus context below. "
+        f"If the saved notes only list topic titles or brief syllabus bullets, teach the topic in full depth at a university exam level and always include a complete worked example — never say an example cannot be constructed.\n"
+        f"Write a rich, easy-to-understand explanation (~280 to 420 words) in clean plain text with NO markdown symbols (do NOT use **, *, #, or backticks) and do NOT include any greeting or pseudonym:\n"
+        f"1. Simple Overview & Why It Matters\n"
+        f"(3-4 clear sentences explaining the core idea and where it is used)\n\n"
+        f"2. How It Works & Key Concepts\n"
+        f"• 5-6 detailed bullet points breaking down every step, rule, or component clearly\n\n"
+        f"3. Detailed Step-by-Step Example\n"
+        f"(Walk through one concrete real-world or numerical example from start to finish)\n\n"
+        f"4. Common Mistakes & Key Distinctions\n"
+        f"• 2-3 pitfalls students make or how this compares to similar topics\n\n"
+        f"5. Exam & Viva Tip\n"
+        f"(2 sentences on what diagrams, formulas, or keywords earn full marks)\n\n"
+        f"End with '({source_tag})'.\n\n"
         f"--- SAVED NOTE DATA START ---\n{note_text[:5000]}\n--- SAVED NOTE DATA END ---"
     )
     text, model = await _call_llm_rest(prompt, temperature=0.45 if refresh else 0.25)
@@ -188,13 +241,75 @@ async def explain_module_concept(
     if not text:
         snippet = note_text.strip()[:420] or f"{topic} covers core concepts from Module {module_number}."
         text = (
-            f"**{topic}** ({source_tag})\n\n"
-            f"**Simple Idea:** {snippet}\n\n"
-            f"**Example:** Trace {topic} step-by-step with a small sample input from your notes."
+            f"{topic} ({source_tag})\n\n"
+            f"1. Simple Idea\n{snippet}\n\n"
+            f"2. Concrete Example\nTrace {topic} step-by-step with a small sample input from your syllabus."
         )
-    result = {"explanation": text, "source": source_tag, "label": AI_LABEL, "ai_used": ai_used}
-    _save_cache(db, key, "explain", "English", h, result, model)
+    else:
+        text = _clean_readable_text(text)
+    result = {"explanation": text, "source": source_tag, "label": AI_LABEL, "ai_used": ai_used, "model_used": model}
+    if ai_used:
+        _save_cache(db, key, "explain", "English", h, result, model)
     return result
+
+
+def _normalize_mcq_item(
+    item: dict[str, Any],
+    default_topic: str = "",
+    default_level: int = 1,
+) -> Optional[dict[str, Any]]:
+    """Normalize LLM MCQ JSON across key variants ('prompt'/'question', 'answer'/'correct_answer', letter/index)."""
+    if not isinstance(item, dict):
+        return None
+    prompt_t = str(item.get("prompt") or item.get("question") or item.get("text") or item.get("q") or "").strip()
+    raw_opts = item.get("options") or item.get("choices") or []
+    opts = [str(o).strip() for o in raw_opts if str(o).strip()][:4]
+    if not prompt_t or len(opts) < 2:
+        return None
+
+    raw_ans = item.get("answer")
+    if raw_ans is None:
+        raw_ans = item.get("correct_answer") or item.get("correctAnswer") or item.get("correct")
+    ans = ""
+    if isinstance(raw_ans, int) and 0 <= raw_ans < len(opts):
+        ans = opts[raw_ans]
+    elif raw_ans is not None:
+        ans_str = str(raw_ans).strip()
+        if ans_str in opts:
+            ans = ans_str
+        else:
+            # Handle letter answers like "A", "B", "C", "D" or "1".."4"
+            letter_map = {"A": 0, "B": 1, "C": 2, "D": 3, "1": 0, "2": 1, "3": 2, "4": 3}
+            clean_key = ans_str.rstrip(".)").strip().upper()
+            if clean_key in letter_map and letter_map[clean_key] < len(opts):
+                ans = opts[letter_map[clean_key]]
+            else:
+                low = ans_str.lower()
+                for o in opts:
+                    if o.lower() == low or o.lower().endswith(low) or low in o.lower():
+                        ans = o
+                        break
+    if not ans:
+        return None
+
+    lvl = default_level
+    try:
+        if item.get("level") is not None:
+            lvl = max(1, min(5, int(item.get("level"))))
+    except Exception:
+        pass
+
+    return {
+        "level": lvl,
+        "q_type": "mcq",
+        "topic": str(item.get("topic") or default_topic).strip(),
+        "difficulty": str(item.get("difficulty") or ("Easy" if lvl <= 2 else "Medium" if lvl == 3 else "Hard")).strip(),
+        "prompt": prompt_t,
+        "options": opts,
+        "answer": ans,
+        "correct_answer": ans,
+        "explanation": str(item.get("explanation") or f"Correct answer: {ans}").strip(),
+    }
 
 
 def _extract_note_sentences(note_text: str, topics: list[str], module_title: str) -> list[str]:
@@ -436,19 +551,9 @@ async def generate_module_quiz(
             return []
         valid = []
         for item in qs:
-            prompt_t = str(item.get("prompt") or "").strip()
-            opts = [str(o).strip() for o in (item.get("options") or []) if str(o).strip()]
-            ans = str(item.get("answer") or item.get("correct_answer") or "").strip()
-            if prompt_t and len(opts) >= 3 and ans in opts:
-                valid.append({
-                    "q_type": "mcq",
-                    "topic": str(item.get("topic") or module_title).strip(),
-                    "difficulty": str(item.get("difficulty") or "Medium").strip(),
-                    "prompt": prompt_t,
-                    "options": opts[:4],
-                    "answer": ans,
-                    "explanation": str(item.get("explanation") or f"Correct: {ans}").strip(),
-                })
+            norm = _normalize_mcq_item(item, default_topic=module_title, default_level=3)
+            if norm:
+                valid.append(norm)
         return valid
 
     batch1_n = min(15, target_count)
@@ -601,7 +706,8 @@ async def generate_module_flashcards(
         "label": AI_LABEL,
         "ai_used": ai_used,
     }
-    _save_cache(db, key, "flashcards", "English", h, result, model)
+    if ai_used:
+        _save_cache(db, key, "flashcards", "English", h, result, model)
     return result
 
 
@@ -637,15 +743,19 @@ async def translate_note_text(
 
     term_rule = "Keep technical terms in English." if keep_tech_terms else "Translate all terms naturally."
     prompt = (
-        f"Translate the study notes below into {language}. {term_rule} Plain markdown only.\n"
+        f"Translate the study notes below into {language}. {term_rule} Write clean plain text with NO markdown symbols (no **, *, #, or backticks).\n"
         f"--- NOTE DATA ---\n{note_text[:4000]}"
     )
     text, model = await _call_llm_rest(prompt)
+    ai_used = text is not None and model not in ("offline-fallback", "limit-fallback")
     if not text:
         prefix = sample_local.get(language, f"[{language} translation]")
         text = f"{prefix}\n\n{note_text[:320]}"
-    result = {"translated_text": text, "language": language, "label": AI_TRANSLATION_LABEL, "ai_used": text is not None and model not in ("offline-fallback", "limit-fallback")}
-    _save_cache(db, key, "translate", language, h, result, model)
+    else:
+        text = _clean_readable_text(text)
+    result = {"translated_text": text, "language": language, "label": AI_TRANSLATION_LABEL, "ai_used": ai_used}
+    if ai_used:
+        _save_cache(db, key, "translate", language, h, result, model)
     return result
 
 
@@ -807,7 +917,7 @@ async def copilot_answer(
 
     prompt = (
         f"You are Lakshya AI Copilot for pseudonym {pseudonym_id}. "
-        f"Answer concisely in 2-4 sentences citing the exact numbers from this student's saved state:\n"
+        f"Answer concisely in 2-4 sentences in clean plain text (no **, *, #, or markdown symbols) citing the exact numbers from this student's saved state:\n"
         f"{json.dumps(safe_ctx)}\n\nQuestion: {question}"
     )
     text, model = await _call_llm_rest(prompt)
@@ -816,6 +926,8 @@ async def copilot_answer(
         ex_msg = f"Next exam is {next_exam_label} in {next_exam.get('days_left', '?')} days (priority {next_exam.get('priority', 0)}). " if next_exam else ""
         dr_msg = f"Next drive is {next_drive.get('company', 'Drive')} in {next_drive.get('days_left', '?')} days ({next_drive.get('match_label', '')}). " if next_drive else ""
         text = f"{ex_msg}{dr_msg}Current balance: {balance.get('academic_pct', 60)}% academic / {balance.get('career_pct', 40)}% career. Focus on the highest-priority block first today."
+    else:
+        text = _clean_readable_text(text)
     return {"answer": text, "label": AI_LABEL, "ai_used": ai_used}
 
 
@@ -1049,18 +1161,10 @@ async def generate_skill_diagnostic_questions(
             return []
         cleaned = []
         for idx, item in enumerate(qs):
-            opts = [str(o).strip() for o in (item.get("options") or []) if str(o).strip()]
-            ans = str(item.get("correct_answer") or item.get("answer") or "").strip()
-            if item.get("prompt") and len(opts) >= 3 and ans in opts:
-                lvl = int(item.get("level") or (1 if idx % 3 == 0 else 3 if idx % 3 == 1 else 4))
-                cleaned.append({
-                    "level": max(1, min(5, lvl)),
-                    "q_type": "mcq",
-                    "prompt": str(item["prompt"]).strip(),
-                    "options": opts[:4],
-                    "correct_answer": ans,
-                    "explanation": str(item.get("explanation") or f"Correct answer: {ans}").strip(),
-                })
+            default_lvl = 1 if idx % 3 == 0 else (3 if idx % 3 == 1 else 4)
+            norm = _normalize_mcq_item(item, default_topic=skill_name, default_level=default_lvl)
+            if norm:
+                cleaned.append(norm)
         return cleaned
 
     curated_bank: dict[str, list[dict[str, Any]]] = {
@@ -1181,13 +1285,15 @@ async def recommend_courses_with_ai(
     catalog_courses: list[dict[str, Any]],
     today_iso: str,
     refresh: bool = False,
+    catalog_fingerprint: str = "",
 ) -> dict[str, Any]:
-    """AI-personalized free course recommendations, explicitly highlighting upcoming courses."""
+    """AI-personalized free course recommendations for specific career goals & wanted skills (max 10 referred)."""
     ctx = sanitize_ai_payload({
         "pseudonym_id": pseudonym_id,
         "career_goals": career_goals,
         "known_skills": known_skills[:12],
-        "missing_skills": missing_skills[:12],
+        "wanted_skills": missing_skills[:12],
+        "catalog_fingerprint": catalog_fingerprint,
         "catalog_courses": [
             {
                 "id": c["id"],
@@ -1198,23 +1304,23 @@ async def recommend_courses_with_ai(
                 "duration_hours": c["duration_hours"],
                 "start_date": c["start_date"],
             }
-            for c in catalog_courses[:15]
+            for c in catalog_courses[:20]
         ],
         "today": today_iso,
     })
 
-    h = _hash_input("ai_courses", "English", json.dumps(ctx, sort_keys=True)[:2500])
-    key = f"courses:{h[:32]}"
+    h = _hash_input("ai_courses_v2", "English", json.dumps(ctx, sort_keys=True)[:3500])
+    key = f"courses2:{h[:32]}"
     if not refresh:
         cached = _get_cached(db, key)
         if cached:
             return cached
 
+    goal_label = ", ".join(career_goals) or "your career goal"
     ai_summary = (
-        f"Focus on closing {', '.join(missing_skills[:3])} first with free courses tailored to your goals "
-        f"({', '.join(career_goals) or 'Career Readiness'})."
+        f"For {goal_label}, focus on free courses covering {', '.join(missing_skills[:4])} first."
         if missing_skills
-        else "Your core goal skills are covered — pick intermediate/advanced free courses and upcoming cohorts to level up."
+        else f"Your core skills for {goal_label} are covered — pick intermediate/advanced free courses and upcoming cohorts to sharpen them."
     )
     ai_extra_courses: list[dict[str, Any]] = []
     ai_reasons: dict[str, str] = {}
@@ -1223,28 +1329,32 @@ async def recommend_courses_with_ai(
 
     if ai_enabled and not os.getenv("PYTEST_CURRENT_TEST"):
         prompt = (
-            f"Today is {today_iso}. As Lakshya AI Career Advisor for student {pseudonym_id}, analyze their goals, skill ranks, and gaps:\n"
-            f"{json.dumps(ctx)}\n\n"
+            f"Today is {today_iso}. As Lakshya AI Career Advisor, recommend ONLY 100% FREE courses for the student's target career goal(s): {goal_label}.\n"
+            f"Skills they want to learn/improve for this goal: {', '.join(missing_skills[:12]) or 'Core role readiness'}.\n"
+            f"Skills they already know: {json.dumps(known_skills[:10])}.\n"
+            f"Existing free catalog courses: {json.dumps(ctx['catalog_courses'])}.\n\n"
             "Tasks:\n"
-            "1. Write a concise 2-sentence 'ai_summary' prioritizing which free courses to take first.\n"
-            "2. For each catalog course id, write a personalized 1-sentence 'why' explaining how it fits their Beginner/Intermediate/Advanced level or gap.\n"
-            "3. Suggest 3-4 well-known FREE courses (e.g. from NPTEL/SWAYAM, freeCodeCamp, Kaggle, Microsoft Learn, Google Skills Boost, CS50) covering their missing skills, including 1-2 upcoming cohort courses with realistic upcoming start_date (YYYY-MM-DD >= today) when relevant.\n"
-            "Return JSON only: {\"ai_summary\": \"...\", \"catalog_reasons\": {\"<id>\": \"...\"}, \"suggested_courses\": [{\"title\": \"...\", \"platform\": \"...\", \"url\": \"https://...\", \"skill_name\": \"...\", \"level\": 1, \"duration_hours\": 10, \"start_date\": null or \"YYYY-MM-DD\", \"is_upcoming\": true|false, \"why\": \"...\"}]}."
+            "1. Write a concise 2-sentence plain-text 'ai_summary' (NO markdown symbols like ** or *) explaining which free courses to take first for this career goal and its wanted skills.\n"
+            "2. For each catalog course id, write a personalized 1-sentence 'why' explaining how it builds the wanted skill(s) for this career goal.\n"
+            "3. Suggest up to 6 real, well-known 100% FREE courses (from NPTEL/SWAYAM, freeCodeCamp, Kaggle, Microsoft Learn, Google Cloud Skills Boost, Harvard CS50, MIT OCW) targeting the wanted skills for this goal, including 1-2 upcoming free cohorts with realistic upcoming start_date (YYYY-MM-DD >= today) when applicable.\n"
+            "Return JSON only: {\"ai_summary\": \"...\", \"catalog_reasons\": {\"<id>\": \"...\"}, \"suggested_courses\": [{\"title\": \"...\", \"platform\": \"...\", \"url\": \"https://...\", \"skill_name\": \"...\", \"level\": 1, \"duration_hours\": 10, \"is_free\": true, \"start_date\": null or \"YYYY-MM-DD\", \"is_upcoming\": true|false, \"why\": \"...\"}]}."
         )
         raw, model_used = await _call_llm_rest(prompt, json_mode=True, temperature=0.5 if refresh else 0.25)
         if raw:
             try:
                 parsed = json.loads(_strip_json_fences(raw))
                 if parsed.get("ai_summary"):
-                    ai_summary = str(parsed["ai_summary"]).strip()
+                    ai_summary = _clean_readable_text(str(parsed["ai_summary"]))
                 if isinstance(parsed.get("catalog_reasons"), dict):
-                    ai_reasons = {str(k): str(v) for k, v in parsed["catalog_reasons"].items()}
+                    ai_reasons = {str(k): _clean_readable_text(str(v)) for k, v in parsed["catalog_reasons"].items()}
                 for idx, sc in enumerate(parsed.get("suggested_courses") or []):
+                    if sc.get("is_free") is False:
+                        continue
                     if sc.get("title") and sc.get("platform"):
                         s_date = sc.get("start_date") or None
                         ai_extra_courses.append({
                             "id": f"ai-{idx + 1}",
-                            "title": str(sc["title"]).strip(),
+                            "title": _clean_readable_text(str(sc["title"])),
                             "platform": str(sc["platform"]).strip(),
                             "url": str(sc.get("url") or f"https://www.google.com/search?q={str(sc['title']).replace(' ', '+')}+free+course"),
                             "skill_name": str(sc.get("skill_name") or (missing_skills[0] if missing_skills else "Career")).strip(),
@@ -1254,7 +1364,7 @@ async def recommend_courses_with_ai(
                             "start_date": s_date,
                             "is_upcoming": bool(sc.get("is_upcoming") or (s_date and str(s_date) >= today_iso)),
                             "matches_gap": True,
-                            "why": str(sc.get("why") or "AI-recommended free course for your skill gap.").strip(),
+                            "why": _clean_readable_text(str(sc.get("why") or f"Free AI-recommended course for {goal_label}.")),
                             "score": 11 - idx,
                             "ai_suggested": True,
                             "label": AI_LABEL,
@@ -1264,7 +1374,6 @@ async def recommend_courses_with_ai(
                 pass
 
     if not ai_extra_courses and missing_skills:
-        # Helpful deterministic free & upcoming suggestions for gap skills when AI is off/unavailable
         from datetime import date as _date, timedelta as _td
         try:
             t_d = _date.fromisoformat(today_iso)
@@ -1284,7 +1393,7 @@ async def recommend_courses_with_ai(
                 "start_date": up_date,
                 "is_upcoming": True,
                 "matches_gap": True,
-                "why": f"Upcoming free cohort targeting your missing '{m_sk}' skill.",
+                "why": f"Upcoming free cohort targeting {m_sk} for {goal_label}.",
                 "score": 10 - idx,
                 "ai_suggested": True,
                 "label": AI_LABEL,
@@ -1297,7 +1406,8 @@ async def recommend_courses_with_ai(
         "ai_used": ai_used,
         "model_used": model_used,
     }
-    _save_cache(db, key, "ai_courses", "English", h, result, model_used)
+    if ai_used:
+        _save_cache(db, key, "ai_courses", "English", h, result, model_used)
     return result
 
 
@@ -1312,18 +1422,20 @@ async def recommend_projects_with_ai(
     missing_skills: list[str],
     existing_projects: list[dict[str, Any]],
     refresh: bool = False,
+    projects_fingerprint: str = "",
 ) -> dict[str, Any]:
-    """Generate personalized AI portfolio project recommendations with milestones & interview tips."""
+    """Generate personalized AI portfolio project recommendations tailored to career goal & wanted skills."""
     ctx = sanitize_ai_payload({
         "pseudonym_id": pseudonym_id,
         "semester": semester,
         "branch": branch_name,
         "career_goals": career_goals,
         "known_skills": known_skills[:12],
-        "missing_skills": missing_skills[:12],
+        "wanted_skills": missing_skills[:12],
+        "projects_fingerprint": projects_fingerprint,
     })
-    h = _hash_input("ai_projects", "English", json.dumps(ctx, sort_keys=True)[:2500])
-    key = f"projects:{h[:32]}"
+    h = _hash_input("ai_projects_v2", "English", json.dumps(ctx, sort_keys=True)[:3000])
+    key = f"projects2:{h[:32]}"
     if not refresh:
         cached = _get_cached(db, key)
         if cached:
@@ -1332,14 +1444,16 @@ async def recommend_projects_with_ai(
     ai_projects: list[dict[str, Any]] = []
     ai_used = False
     model_used = "offline-fallback"
+    goal_label = ", ".join(career_goals) or "Software & Data Roles"
 
     if ai_enabled and not os.getenv("PYTEST_CURRENT_TEST"):
         prompt = (
-            f"As Lakshya AI Career Mentor for student {pseudonym_id} (Semester {semester}, {branch_name}):\n"
-            f"Career goals: {', '.join(career_goals) or 'Software & Data Roles'}\n"
-            f"Known skills & verified tiers: {json.dumps(known_skills[:10])}\n"
-            f"Missing gap skills to learn: {', '.join(missing_skills[:10]) or 'Advanced architecture & testing'}\n\n"
-            "Generate 4 practical, resume-worthy project ideas tailored to their skill tiers and gaps (mix Medium and Challenging).\n"
+            f"As Lakshya AI Career Mentor (Semester {semester}, {branch_name}):\n"
+            f"Target Career Goal(s): {goal_label}\n"
+            f"Skills the student wants to build/know for this career goal: {', '.join(missing_skills[:12]) or 'Core portfolio & system design'}\n"
+            f"Current known skills & tiers: {json.dumps(known_skills[:10])}\n\n"
+            f"Generate 4 practical, resume-worthy project ideas specifically designed for {goal_label} that directly use and build the wanted skills above. "
+            "Write clean plain text with NO markdown symbols (no **, *, #, or backticks).\n"
             "Return JSON only: {\"projects\": [{\"title\": \"...\", \"description\": \"2-3 lines\", \"skills_covered\": [\"...\"], \"difficulty\": \"Beginner|Medium|Advanced\", \"estimated_hours\": 20, \"milestones\": [\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\"], \"semester_guideline\": \"...\", \"why_it_fits\": \"...\", \"interview_tip\": \"...\"}]}."
         )
         raw, model_used = await _call_llm_rest(prompt, json_mode=True, temperature=0.55 if refresh else 0.3)
@@ -1351,15 +1465,15 @@ async def recommend_projects_with_ai(
                         ai_projects.append({
                             "id": f"ai-proj-{idx + 1}",
                             "db_project_id": None,
-                            "title": str(p["title"]).strip(),
-                            "description": str(p.get("description") or "").strip(),
-                            "skills_covered": [str(s) for s in (p.get("skills_covered") or [])],
+                            "title": _clean_readable_text(str(p["title"])),
+                            "description": _clean_readable_text(str(p.get("description") or "")),
+                            "skills_covered": [str(s).strip() for s in (p.get("skills_covered") or [])],
                             "difficulty": str(p.get("difficulty") or "Medium"),
                             "estimated_hours": float(p.get("estimated_hours") or 20.0),
-                            "milestones": [str(m) for m in (p.get("milestones") or [])][:6],
-                            "semester_guideline": str(p.get("semester_guideline") or f"Ideal for Semester {semester} mini-project / portfolio"),
-                            "why_it_fits": str(p.get("why_it_fits") or "Bridges your current skills with your career gap."),
-                            "interview_tip": str(p.get("interview_tip") or "Walk interviewers through your schema, trade-offs, and metrics."),
+                            "milestones": [_clean_readable_text(str(m)) for m in (p.get("milestones") or [])][:6],
+                            "semester_guideline": _clean_readable_text(str(p.get("semester_guideline") or f"Ideal for Semester {semester} {goal_label} portfolio")),
+                            "why_it_fits": _clean_readable_text(str(p.get("why_it_fits") or f"Targets your wanted skills for {goal_label}.")),
+                            "interview_tip": _clean_readable_text(str(p.get("interview_tip") or "Walk interviewers through your architecture, trade-offs, and metrics.")),
                             "ai_generated": True,
                             "label": AI_PROJECT_LABEL,
                         })
@@ -1369,7 +1483,6 @@ async def recommend_projects_with_ai(
                 ai_projects = []
 
     if not ai_projects:
-        # Build tailored project blueprints from student's missing + known skills if AI is off
         top_gaps = missing_skills[:3] or ["SQL", "APIs", "Testing"]
         known_names = [k["name"] for k in known_skills[:2]] or ["Python"]
         ai_projects = [
@@ -1377,7 +1490,7 @@ async def recommend_projects_with_ai(
                 "id": "ai-proj-1",
                 "db_project_id": None,
                 "title": f"{career_goals[0] if career_goals else 'Smart'} Portfolio Capstone ({' + '.join(top_gaps[:2])})",
-                "description": f"Build an end-to-end application combining your {', '.join(known_names)} foundation with {', '.join(top_gaps[:2])} to close key role gaps.",
+                "description": f"Build an end-to-end application for {goal_label} combining {', '.join(known_names)} with {', '.join(top_gaps[:2])}.",
                 "skills_covered": [*known_names, *top_gaps[:2]],
                 "difficulty": "Medium",
                 "estimated_hours": 24.0,
@@ -1388,16 +1501,16 @@ async def recommend_projects_with_ai(
                     "Write automated tests, benchmark edge cases, and deploy live demo",
                 ],
                 "semester_guideline": f"Aligned with Semester {semester} {branch_name} project guidelines",
-                "why_it_fits": f"Reinforces {', '.join(known_names)} while building hands-on proof in {', '.join(top_gaps[:2])}.",
+                "why_it_fits": f"Directly builds {', '.join(top_gaps[:2])} required for {goal_label}.",
                 "interview_tip": f"Highlight how you solved edge cases in {top_gaps[0]} and measured performance.",
                 "ai_generated": True,
                 "label": AI_PROJECT_LABEL,
             }
         ]
 
-    # Combine AI-generated projects + curated DB projects
     merged = [*ai_projects, *existing_projects]
     result = {"projects": merged, "ai_used": ai_used, "model_used": model_used}
-    _save_cache(db, key, "ai_projects", "English", h, result, model_used)
+    if ai_used:
+        _save_cache(db, key, "ai_projects", "English", h, result, model_used)
     return result
 

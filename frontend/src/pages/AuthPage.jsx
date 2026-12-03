@@ -128,7 +128,6 @@ function StudentRegisterForm({ rosterMeta, onSwitchLogin }) {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [consent, setConsent] = useState(true)
-  const [aiOn, setAiOn] = useState(true)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
@@ -185,7 +184,7 @@ function StudentRegisterForm({ rosterMeta, onSwitchLogin }) {
         password,
         confirm_password: confirm,
         consent_accepted: consent,
-        ai_enabled: aiOn,
+        ai_enabled: true,
       })
       toast('Account created! Subjects auto-loaded.')
     } catch (ex) {
@@ -333,10 +332,6 @@ function StudentRegisterForm({ rosterMeta, onSwitchLogin }) {
           <label className="flex items-center gap-2 text-sm font-semibold">
             <input type="checkbox" className="w-4 h-4" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
             I understand the consent note
-          </label>
-          <label className="flex items-center gap-2 text-sm font-semibold">
-            <input type="checkbox" className="w-4 h-4" checked={aiOn} onChange={(e) => setAiOn(e.target.checked)} />
-            Enable AI explanations, quizzes, translation & copilot
           </label>
           <button className="btn" disabled={busy}>
             {busy ? 'Creating...' : 'Create student account'}

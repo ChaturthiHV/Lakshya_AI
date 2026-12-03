@@ -854,52 +854,145 @@ class CustomCoursePlanReq(BaseModel):
     weeks: int = Field(default=3, ge=1, le=12)
 
 
-@router.get("/courses")
-async def suggest_top_courses(
-    refresh: bool = False,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """K16-K17: AI-ranked verified free courses + upcoming free cohorts tailored to student's gaps."""
-    prof = _get_profile(db, user)
-    effective, _ = _student_effective_levels(db, user.id)
-    skills = {s.id: s for s in db.query(Skill).filter(Skill.is_deleted == False).all()}
+def _goal_scope_and_skills(
+    db: Session,
+    prof: StudentProfile,
+    effective: dict[int, int],
+    skills: dict[int, Skill],
+    goal_id: Optional[int] = None,
+    focus_skills: Optional[str] = None,
+) -> dict:
+    """Resolve active career goal(s), goal skills, and skills the student wants to know for that goal."""
+    sel_goal_ids = _selected_goal_ids(prof)
+    all_goals = (
+        db.query(CareerGoal)
+        .filter(CareerGoal.is_deleted == False, CareerGoal.status == "Published")
+        .all()
+    )
+    goals_by_id = {g.id: g for g in all_goals}
+    available_goals = [
+        {"id": gid, "name": goals_by_id[gid].name}
+        for gid in sel_goal_ids
+        if gid in goals_by_id
+    ]
 
-    gap_skill_ids: set[int] = set()
-    sel_goals = _selected_goal_ids(prof)
-    goal_names: list[str] = []
-    if sel_goals:
-        goal_names = [g.name for g in db.query(CareerGoal).filter(CareerGoal.id.in_(sel_goals)).all()]
-        for req in db.query(GoalSkillReq).filter(GoalSkillReq.goal_id.in_(sel_goals), GoalSkillReq.is_deleted == False).all():
-            if effective.get(req.skill_id, 0) < req.required_level:
-                gap_skill_ids.add(req.skill_id)
+    if goal_id and goal_id in goals_by_id:
+        active_goal_ids = [goal_id]
+    else:
+        active_goal_ids = [g["id"] for g in available_goals]
 
+    goal_names = [goals_by_id[gid].name for gid in active_goal_ids if gid in goals_by_id]
+
+    goal_skill_map: dict[int, int] = {}
+    if active_goal_ids:
+        reqs = (
+            db.query(GoalSkillReq)
+            .filter(GoalSkillReq.goal_id.in_(active_goal_ids), GoalSkillReq.is_deleted == False)
+            .all()
+        )
+        for req in reqs:
+            goal_skill_map[req.skill_id] = max(goal_skill_map.get(req.skill_id, 0), req.required_level)
+
+    goal_skills = []
+    for sid, req_lvl in goal_skill_map.items():
+        sk = skills.get(sid)
+        if not sk:
+            continue
+        cur = effective.get(sid, 0)
+        wants = cur < req_lvl or cur == 0
+        goal_skills.append({
+            "id": sid,
+            "name": sk.name,
+            "required_level": req_lvl,
+            "current_level": cur,
+            "current_tier": tier_for_level(cur),
+            "wants_to_learn": wants,
+        })
+    goal_skills.sort(key=lambda x: (not x["wants_to_learn"], x["current_level"], x["name"]))
+
+    # Optional explicit skill filter (comma-separated skill IDs or names)
+    requested_tokens = [t.strip().lower() for t in (focus_skills or "").split(",") if t.strip()]
+    if requested_tokens:
+        target_skill_ids = {
+            sid
+            for sid, sk in skills.items()
+            if str(sid) in requested_tokens or sk.name.lower() in requested_tokens
+        }
+    else:
+        target_skill_ids = {gs["id"] for gs in goal_skills if gs["wants_to_learn"]}
+        if not target_skill_ids:
+            target_skill_ids = {gs["id"] for gs in goal_skills}
+
+    target_skill_names = [skills[sid].name for sid in sorted(target_skill_ids) if sid in skills]
     known_skills = [
         {"name": skills[sid].name, "level": lvl, "tier": tier_for_level(lvl)}
         for sid, lvl in effective.items()
         if lvl > 0 and sid in skills
     ]
-    missing_skills = [skills[sid].name for sid in gap_skill_ids if sid in skills]
 
-    courses = db.query(Course).filter(
-        Course.is_deleted == False,
-        Course.status == "Published",
-        Course.is_free == True,
-        Course.link_healthy == True,
-    ).all()
+    return {
+        "available_goals": available_goals,
+        "active_goal_id": goal_id if (goal_id and goal_id in goals_by_id) else None,
+        "active_goal_ids": active_goal_ids,
+        "goal_names": goal_names,
+        "goal_skills": goal_skills,
+        "goal_skill_ids": set(goal_skill_map.keys()),
+        "target_skill_ids": target_skill_ids,
+        "target_skill_names": target_skill_names,
+        "known_skills": known_skills,
+    }
+
+
+@router.get("/courses")
+async def suggest_top_courses(
+    goal_id: Optional[int] = None,
+    focus_skills: Optional[str] = None,
+    refresh: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """K16-K17: AI-ranked FREE courses (strictly max 10 referred) for career goal & wanted skills; auto-updates when new free courses arrive."""
+    import hashlib
+
+    prof = _get_profile(db, user)
+    effective, _ = _student_effective_levels(db, user.id)
+    skills = {s.id: s for s in db.query(Skill).filter(Skill.is_deleted == False).all()}
+    scope = _goal_scope_and_skills(db, prof, effective, skills, goal_id=goal_id, focus_skills=focus_skills)
+
+    # Order newest courses first so newly added free courses are always included & detected
+    courses = (
+        db.query(Course)
+        .filter(
+            Course.is_deleted == False,
+            Course.status == "Published",
+            Course.is_free == True,
+            Course.link_healthy == True,
+        )
+        .order_by(Course.id.desc())
+        .all()
+    )
+    fp_raw = "|".join(
+        f"{c.id}:{c.title}:{c.skill_id}:{c.start_date}:{c.updated_at.isoformat() if c.updated_at else ''}"
+        for c in courses
+    )
+    catalog_fingerprint = hashlib.sha256(fp_raw.encode("utf-8")).hexdigest()[:24]
 
     today_str = today_ist().isoformat()
     scored = []
     for c in courses:
-        is_gap = c.skill_id in gap_skill_ids
+        is_target = c.skill_id in scope["target_skill_ids"]
+        is_goal_skill = c.skill_id in scope["goal_skill_ids"]
         sk_name = skills[c.skill_id].name if c.skill_id in skills else "Career Readiness"
-        score = (10 if is_gap else 2) - abs(c.level - (effective.get(c.skill_id, 0) + 1))
         d_start = days_until(c.start_date) if c.start_date else None
         is_upcoming = bool(c.start_date and (d_start is None or d_start >= 0))
+        score = (14 if is_target else 8 if is_goal_skill else 1) - abs(c.level - (effective.get(c.skill_id, 0) + 1))
+        if is_upcoming and (is_target or is_goal_skill):
+            score += 2
+        goal_txt = ", ".join(scope["goal_names"]) or "your career goal"
         why = (
-            f"Directly closes your {sk_name} gap for your target role in {c.duration_hours} hours."
-            if is_gap
-            else f"Strengthens {sk_name} at level {c.level} with free hands-on practice."
+            f"Directly builds {sk_name} for {goal_txt} in {c.duration_hours} hours."
+            if (is_target or is_goal_skill)
+            else f"Free {sk_name} practice ({c.duration_hours} hrs)."
         )
         scored.append({
             "id": c.id,
@@ -909,27 +1002,31 @@ async def suggest_top_courses(
             "skill_name": sk_name,
             "level": c.level,
             "duration_hours": c.duration_hours,
-            "is_free": c.is_free,
+            "is_free": True,
             "start_date": c.start_date,
             "days_until_start": d_start,
             "is_upcoming": is_upcoming,
-            "matches_gap": is_gap,
+            "matches_gap": is_target or is_goal_skill,
             "why": why,
             "score": score,
             "ai_suggested": False,
             "label": AI_LABEL,
         })
 
+    # Pass top goal-relevant & newest free catalog courses to AI
+    scored.sort(key=lambda x: (-x["score"], -x["id"]))
+
     ai_rec = await recommend_courses_with_ai(
         db,
         pseudonym_id=user.pseudonym_id,
         ai_enabled=prof.ai_enabled,
-        career_goals=goal_names,
-        known_skills=known_skills,
-        missing_skills=missing_skills,
-        catalog_courses=scored,
+        career_goals=scope["goal_names"],
+        known_skills=scope["known_skills"],
+        missing_skills=scope["target_skill_names"],
+        catalog_courses=scored[:20],
         today_iso=today_str,
         refresh=refresh,
+        catalog_fingerprint=catalog_fingerprint,
     )
 
     reasons = ai_rec.get("catalog_reasons") or {}
@@ -939,18 +1036,34 @@ async def suggest_top_courses(
 
     extra_courses = []
     for sc in (ai_rec.get("suggested_courses") or []):
+        if sc.get("is_free") is False:
+            continue
         sd = sc.get("start_date")
         d_start = days_until(sd) if sd else None
         is_up = bool(sc.get("is_upcoming") or (sd and (d_start is None or d_start >= 0)))
         extra_courses.append({
             **sc,
+            "is_free": True,
             "days_until_start": d_start,
             "is_upcoming": is_up,
         })
 
-    all_courses = scored + extra_courses
-    all_courses.sort(key=lambda x: (-x["score"], x["duration_hours"]))
-    upcoming = [c for c in all_courses if c.get("is_upcoming") or c.get("start_date")]
+    # Merge, enforce FREE-only, deduplicate by title, and strictly cap at 10 courses total
+    merged = sorted(scored + extra_courses, key=lambda x: (-x["score"], x["duration_hours"]))
+    deduped: list[dict] = []
+    seen_titles: set[str] = set()
+    for c in merged:
+        if not c.get("is_free", True):
+            continue
+        norm_title = " ".join(str(c.get("title", "")).lower().split())
+        if not norm_title or norm_title in seen_titles:
+            continue
+        seen_titles.add(norm_title)
+        deduped.append(c)
+        if len(deduped) >= 10:
+            break
+
+    upcoming = [c for c in deduped if c.get("is_upcoming") or c.get("start_date")]
     upcoming.sort(key=lambda x: str(x.get("start_date") or "9999-12-31"))
 
     if refresh or not db.query(AIInteractionHistory).filter(
@@ -960,10 +1073,10 @@ async def suggest_top_courses(
             AIInteractionHistory(
                 user_id=user.id,
                 feature="courses",
-                title=f"AI Free Course Suggestions ({len(upcoming)} upcoming)",
-                prompt_text=", ".join(goal_names) or "General Career",
+                title=f"AI Free Courses ({len(deduped)} referred · {len(upcoming)} upcoming)",
+                prompt_text=f"Goal: {', '.join(scope['goal_names']) or 'General'} | Skills: {', '.join(scope['target_skill_names'])}",
                 response_text=ai_rec.get("ai_summary", ""),
-                response_json=all_courses[:8],
+                response_json=deduped,
                 source="AI Course Advisor",
                 ai_used=bool(ai_rec.get("ai_used", False)),
             )
@@ -971,9 +1084,14 @@ async def suggest_top_courses(
         db.commit()
 
     return {
+        "active_goal_id": scope["active_goal_id"],
+        "available_goals": scope["available_goals"],
+        "goal_skills": scope["goal_skills"],
+        "target_skills": scope["target_skill_names"],
         "ai_summary": ai_rec.get("ai_summary", ""),
         "ai_used": bool(ai_rec.get("ai_used", False)),
-        "top_courses": all_courses[:12],
+        "total_referred": len(deduped),
+        "top_courses": deduped,
         "upcoming_courses": upcoming,
     }
 
@@ -1027,53 +1145,59 @@ def add_custom_course_to_roadmap(req: CustomCoursePlanReq, user: User = Depends(
 
 @router.get("/projects")
 async def recommend_projects(
+    goal_id: Optional[int] = None,
+    focus_skills: Optional[str] = None,
     refresh: bool = False,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """K19: AI-generated + curated project recommendations matched to gaps, skill ranks, and semester."""
+    """K19: AI-generated + curated project recommendations matched to career goal, wanted skills, and semester."""
+    import hashlib
+
     prof = _get_profile(db, user)
     effective, _ = _student_effective_levels(db, user.id)
-    skills = {s.id: s.name for s in db.query(Skill).filter(Skill.is_deleted == False).all()}
-    projects = db.query(Project).filter(Project.is_deleted == False, Project.status == "Published").all()
+    skills = {s.id: s for s in db.query(Skill).filter(Skill.is_deleted == False).all()}
+    scope = _goal_scope_and_skills(db, prof, effective, skills, goal_id=goal_id, focus_skills=focus_skills)
+    projects = (
+        db.query(Project)
+        .filter(Project.is_deleted == False, Project.status == "Published")
+        .order_by(Project.id.desc())
+        .all()
+    )
 
-    sel_goals = _selected_goal_ids(prof)
-    goal_names = [g.name for g in db.query(CareerGoal).filter(CareerGoal.id.in_(sel_goals)).all()] if sel_goals else []
     branch_obj = db.get(Branch, prof.branch_id) if prof.branch_id else None
     branch_name = branch_obj.name if branch_obj else "Engineering"
-
-    known_skills = [
-        {"name": skills[sid], "level": lvl, "tier": tier_for_level(lvl)}
-        for sid, lvl in effective.items()
-        if lvl > 0 and sid in skills
-    ]
-    gap_ids: set[int] = set()
-    if sel_goals:
-        for req in db.query(GoalSkillReq).filter(GoalSkillReq.goal_id.in_(sel_goals), GoalSkillReq.is_deleted == False).all():
-            if effective.get(req.skill_id, 0) < req.required_level:
-                gap_ids.add(req.skill_id)
-    missing_skills = [skills[sid] for sid in gap_ids if sid in skills]
 
     existing_out = []
     for p in projects:
         sids = p.skill_ids or []
+        role_match = (not scope["active_goal_ids"]) or (p.goal_id in scope["active_goal_ids"])
+        skill_hits = [sid for sid in sids if sid in scope["target_skill_ids"]]
+        if scope["active_goal_id"] and not role_match and not skill_hits:
+            continue
         gap_hits = [sid for sid in sids if effective.get(sid, 0) < KNOWN_LEVEL_THRESHOLD]
-        role_match = not sel_goals or (p.goal_id in sel_goals)
         existing_out.append({
             "id": p.id,
             "db_project_id": p.id,
             "title": p.title,
             "description": p.description,
-            "skills_covered": [skills.get(sid, "") for sid in sids if sid in skills],
+            "skills_covered": [skills[sid].name for sid in sids if sid in skills],
             "difficulty": p.difficulty,
             "estimated_hours": p.estimated_hours,
             "milestones": p.milestones or [],
             "semester_guideline": p.semester_guideline,
-            "why_it_fits": f"Covers {len(gap_hits)} gap skill(s) and aligns with your role." if role_match else "Good cross-role portfolio project.",
-            "interview_tip": f"Demo the live architecture and explain trade-offs across {', '.join(skills.get(sid, '') for sid in sids[:2])}.",
+            "why_it_fits": (
+                f"Matches {', '.join(scope['goal_names']) or 'your goal'} and builds {len(skill_hits or gap_hits)} wanted skill(s)."
+                if (role_match or skill_hits)
+                else "Cross-role portfolio project."
+            ),
+            "interview_tip": f"Demo the live architecture and explain trade-offs across {', '.join(skills[sid].name for sid in sids[:2] if sid in skills)}.",
             "ai_generated": False,
             "label": AI_PROJECT_LABEL,
         })
+
+    fp_raw = "|".join(f"{p.id}:{p.title}:{p.goal_id}" for p in projects)
+    projects_fingerprint = hashlib.sha256(fp_raw.encode("utf-8")).hexdigest()[:24]
 
     rec = await recommend_projects_with_ai(
         db,
@@ -1081,11 +1205,12 @@ async def recommend_projects(
         ai_enabled=prof.ai_enabled,
         semester=prof.semester,
         branch_name=branch_name,
-        career_goals=goal_names,
-        known_skills=known_skills,
-        missing_skills=missing_skills,
+        career_goals=scope["goal_names"],
+        known_skills=scope["known_skills"],
+        missing_skills=scope["target_skill_names"],
         existing_projects=existing_out,
         refresh=refresh,
+        projects_fingerprint=projects_fingerprint,
     )
     merged = rec.get("projects", existing_out)
 
@@ -1097,8 +1222,8 @@ async def recommend_projects(
             AIInteractionHistory(
                 user_id=user.id,
                 feature="projects",
-                title=f"AI Project Recommendations ({len(merged)} ideas)",
-                prompt_text=", ".join(goal_names) or f"Sem {prof.semester} {branch_name}",
+                title=f"AI Project Recommendations ({', '.join(scope['goal_names']) or 'Career'})",
+                prompt_text=f"Goal: {', '.join(scope['goal_names']) or 'General'} | Skills: {', '.join(scope['target_skill_names'])}",
                 response_text=summary_lines,
                 response_json=merged[:5],
                 source="AI Project Mentor",

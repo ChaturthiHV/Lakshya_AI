@@ -28,7 +28,11 @@ NOTE_KINDS = {"notes"}
 
 
 def _subject_type(code: str, name: str) -> str:
-    if "lab" in name.lower() or re.match(r"^[A-Z]+L\d{3}", code.upper()):
+    c = code.upper()
+    n = name.lower()
+    if any(k in n for k in ("yoga", "nss", "physical education")) or re.match(r"^B(YOK|NSK|PEK)\d{3}", c):
+        return "Non-credit"
+    if "lab" in n or re.match(r"^[A-Z]+L\d{3}", c):
         return "Lab"
     return "Theory"
 
@@ -84,7 +88,8 @@ def load_notes_catalog(db: Session, csv_path: Path | str | None = None) -> dict:
             elif not sub:
                 st = _subject_type(code, name)
                 sub = Subject(scheme_id=scheme_id, branch_id=br.id, semester=sem, code=code, name=name,
-                              credits=1 if st == "Lab" else 3, description="", subject_type=st, is_elective=False)
+                              credits=0 if st == "Non-credit" else (1 if st == "Lab" else 3),
+                              description="", subject_type=st, is_elective=False)
                 db.add(sub)
                 db.flush()
                 stats["subjects"] += 1

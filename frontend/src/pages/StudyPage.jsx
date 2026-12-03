@@ -2,7 +2,18 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
 import { QuizRunner } from '../components/QuizRunner'
-import { AIBox, Bar, Empty, Modal } from '../ui'
+import { AIBox, Bar, CleanText, Empty, Modal } from '../ui'
+
+const FLASHCARD_COLORS = [
+  { name: 'Amber', frontBg: '#fff3bf', backBg: '#ffe066', tagBg: '#ffd43b', accent: '#9c4221' },
+  { name: 'Mint', frontBg: '#d3f9d8', backBg: '#8ce99a', tagBg: '#69db7c', accent: '#087f5b' },
+  { name: 'Sky', frontBg: '#dbe4ff', backBg: '#bac8ff', tagBg: '#91a7ff', accent: '#2b4acb' },
+  { name: 'Coral', frontBg: '#ffe3e3', backBg: '#ffc9c9', tagBg: '#ffa8a8', accent: '#c92a2a' },
+  { name: 'Lavender', frontBg: '#f3d9fa', backBg: '#eebefa', tagBg: '#e599f7', accent: '#862e9c' },
+  { name: 'Peach', frontBg: '#ffe8cc', backBg: '#ffd8a8', tagBg: '#ffc078', accent: '#d9480f' },
+  { name: 'Aqua', frontBg: '#c5f6fa', backBg: '#99e9f2', tagBg: '#66d9e8', accent: '#0b7285' },
+  { name: 'Lime', frontBg: '#e9fac8', backBg: '#d8f5a2', tagBg: '#c0eb75', accent: '#5c940d' },
+]
 
 export function StudyPage() {
   const { user, meta, toast } = useApp()
@@ -579,65 +590,145 @@ export function StudyPage() {
                 )}
 
                 {activeCard ? (
-                  <div className="grid gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setCardFlipped((f) => !f)}
-                      className="p-6 border-2 border-[var(--bd)] rounded-2xl text-left transition-all cursor-pointer min-h-[190px] flex flex-col justify-between"
-                      style={{
-                        background: cardFlipped ? 'var(--pa)' : 'var(--bg)',
-                        boxShadow: '6px 6px 0 var(--bd)',
-                      }}
-                    >
-                      <div className="flex items-center justify-between gap-2 w-full">
-                        <span className={`clean-chip ${cardFlipped ? 'ok' : 'warn'}`}>
-                          {cardFlipped ? 'Answer / Explanation' : 'Prompt / Concept (Click to Flip)'}
-                        </span>
-                        {activeCard.topic && <span className="clean-chip">{activeCard.topic}</span>}
-                      </div>
-                      <div className="text-lg font-semibold my-3 leading-snug">
-                        {cardFlipped ? activeCard.back : activeCard.front}
-                      </div>
-                      <div className="text-xs mut">
-                        {cardFlipped && activeCard.tip ? `Tip: ${activeCard.tip}` : 'Tap anywhere on card to flip'}
-                      </div>
-                    </button>
+                  (() => {
+                    const cardTheme = FLASHCARD_COLORS[cardIdx % FLASHCARD_COLORS.length]
+                    return (
+                      <div className="grid gap-4">
+                        {/* Colorful Card Jump Pills */}
+                        <div className="flex flex-wrap gap-1.5">
+                          {cards.map((c, idx) => {
+                            const th = FLASHCARD_COLORS[idx % FLASHCARD_COLORS.length]
+                            const isCur = idx === cardIdx
+                            return (
+                              <button
+                                key={c.id || idx}
+                                type="button"
+                                onClick={() => {
+                                  setCardIdx(idx)
+                                  setCardFlipped(false)
+                                }}
+                                className="px-2.5 py-1 rounded-lg border-2 text-xs font-bold cursor-pointer transition-transform"
+                                style={{
+                                  borderColor: '#0e1a4f',
+                                  background: isCur ? th.backBg : th.frontBg,
+                                  color: '#0e1a4f',
+                                  transform: isCur ? 'translateY(-2px)' : 'none',
+                                  boxShadow: isCur ? '3px 3px 0 #0e1a4f' : 'none',
+                                }}
+                              >
+                                #{idx + 1}
+                              </button>
+                            )
+                          })}
+                        </div>
 
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        className="btn s g"
-                        disabled={cardIdx === 0}
-                        onClick={() => {
-                          setCardIdx((i) => Math.max(0, i - 1))
-                          setCardFlipped(false)
-                        }}
-                      >
-                        ← Previous Card
-                      </button>
-                      <button
-                        type="button"
-                        className="btn s g"
-                        onClick={() => setCardFlipped((f) => !f)}
-                      >
-                        Flip Card
-                      </button>
-                      <button
-                        type="button"
-                        className="btn s"
-                        disabled={cardIdx >= cards.length - 1}
-                        onClick={() => {
-                          setCardIdx((i) => Math.min(cards.length - 1, i + 1))
-                          setCardFlipped(false)
-                        }}
-                      >
-                        Next Card →
-                      </button>
-                    </div>
-                  </div>
+                        {/* Vibrant Active Flip Card */}
+                        <button
+                          type="button"
+                          onClick={() => setCardFlipped((f) => !f)}
+                          className="p-6 border-2 rounded-2xl text-left transition-all cursor-pointer min-h-[210px] flex flex-col justify-between"
+                          style={{
+                            borderColor: '#0e1a4f',
+                            background: cardFlipped ? cardTheme.backBg : cardTheme.frontBg,
+                            color: '#0e1a4f',
+                            boxShadow: '6px 6px 0 #0e1a4f',
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-2 w-full flex-wrap">
+                            <span
+                              className="px-2.5 py-1 rounded-md border-2 text-xs font-bold"
+                              style={{ borderColor: '#0e1a4f', background: cardTheme.tagBg, color: '#0e1a4f' }}
+                            >
+                              {cardFlipped ? '✓ Answer / Explanation' : `Card ${cardIdx + 1} · Click to Flip`}
+                            </span>
+                            {activeCard.topic && (
+                              <span
+                                className="px-2.5 py-1 rounded-md border text-xs font-bold"
+                                style={{ borderColor: '#0e1a4f', background: 'rgba(255,255,255,0.65)', color: '#0e1a4f' }}
+                              >
+                                {activeCard.topic}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-lg font-bold my-4 leading-snug" style={{ color: '#0e1a4f' }}>
+                            {cardFlipped ? activeCard.back : activeCard.front}
+                          </div>
+                          <div className="text-xs font-semibold" style={{ color: cardTheme.accent }}>
+                            {cardFlipped && activeCard.tip ? `Tip: ${activeCard.tip}` : 'Tap anywhere on card to reveal the answer'}
+                          </div>
+                        </button>
+
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            className="btn s g"
+                            disabled={cardIdx === 0}
+                            onClick={() => {
+                              setCardIdx((i) => Math.max(0, i - 1))
+                              setCardFlipped(false)
+                            }}
+                          >
+                            ← Previous Card
+                          </button>
+                          <button
+                            type="button"
+                            className="btn s g"
+                            onClick={() => setCardFlipped((f) => !f)}
+                          >
+                            Flip Card
+                          </button>
+                          <button
+                            type="button"
+                            className="btn s"
+                            disabled={cardIdx >= cards.length - 1}
+                            onClick={() => {
+                              setCardIdx((i) => Math.min(cards.length - 1, i + 1))
+                              setCardFlipped(false)
+                            }}
+                          >
+                            Next Card →
+                          </button>
+                        </div>
+
+                        {/* Colorful Mini-Cards Deck Grid */}
+                        <div className="pt-2 border-t border-dashed border-[var(--ln)] grid gap-2">
+                          <b className="text-xs uppercase tracking-wide mut">All Color Flashcards ({cards.length}) — tap any card to open</b>
+                          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            {cards.map((c, idx) => {
+                              const th = FLASHCARD_COLORS[idx % FLASHCARD_COLORS.length]
+                              const isActive = idx === cardIdx
+                              return (
+                                <button
+                                  key={c.id || idx}
+                                  type="button"
+                                  onClick={() => {
+                                    setCardIdx(idx)
+                                    setCardFlipped(false)
+                                  }}
+                                  className="p-3 rounded-xl border-2 text-left cursor-pointer transition-transform grid gap-1"
+                                  style={{
+                                    borderColor: '#0e1a4f',
+                                    background: th.frontBg,
+                                    color: '#0e1a4f',
+                                    boxShadow: isActive ? '4px 4px 0 #0e1a4f' : '2px 2px 0 #0e1a4f',
+                                    transform: isActive ? 'translate(-2px, -2px)' : 'none',
+                                  }}
+                                >
+                                  <div className="flex items-center justify-between gap-1 text-[11px] font-bold">
+                                    <span style={{ color: th.accent }}>#{idx + 1} · {c.topic || 'Concept'}</span>
+                                  </div>
+                                  <div className="text-xs font-bold leading-snug">{c.front}</div>
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })()
                 ) : (
                   <div className="p-4 rounded-xl border-2 border-dashed border-[var(--ln)] text-sm mut">
-                    {fcBusy ? 'Building flashcards from your chapter notes...' : 'Click "Generate Fresh Flashcards" above to start.'}
+                    {fcBusy ? 'Building colorful flashcards from your chapter notes...' : 'Click "Generate Fresh Flashcards" above to start.'}
                   </div>
                 )}
               </div>
@@ -825,7 +916,7 @@ export function StudyPage() {
                         <span className="clean-chip">{ah.feature}</span>
                       </div>
                       <small className="mut">{new Date(ah.created_at).toLocaleString()}</small>
-                      <div className="text-sm whitespace-pre-wrap mt-1">{ah.response_text}</div>
+                      <CleanText text={ah.response_text} className="text-sm mt-1 leading-relaxed" />
                     </div>
                   ))}
                 </div>
