@@ -96,6 +96,40 @@ export function AdminOverviewPage() {
           </div>
 
           <div className="card">
+            <h3>On-campus companies ({data.drive_readiness.length})</h3>
+            {data.drive_readiness.length === 0 ? (
+              <p className="mut text-sm">No companies added yet. Add them under Career &rarr; Drives.</p>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left">
+                      <th>Company</th>
+                      <th>Domain</th>
+                      <th>Job role</th>
+                      <th>Technical skills</th>
+                      <th>Other skills</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.drive_readiness.map((d) => (
+                      <tr key={`co-${d.drive_id}`} className="align-top">
+                        <td>
+                          <b>{d.company}</b>
+                        </td>
+                        <td>{d.domain || '—'}</td>
+                        <td>{d.role}</td>
+                        <td>{(d.skills_text || []).join(', ') || '—'}</td>
+                        <td>{(d.other_skills_text || []).join(', ') || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="card">
             <h3>Drive readiness (anonymous %)</h3>
             {data.drive_readiness.map((d) => (
               <div key={d.drive_id} className="mb-3">
@@ -428,7 +462,9 @@ export function AdminCareerPage() {
   const [tab, setTab] = useState(0)
   const [data, setData] = useState(null)
   const [calEvents, setCalEvents] = useState([])
-  const [driveForm, setDriveForm] = useState({ company_name: '', role: '', drive_date: '', package_lpa: '', registration_link: '', jd_text: '', status: 'Published' })
+  const EMPTY_DRIVE = { company_name: '', domain: '', role: '', jd_text: '', skills: '', other_skills: '', drive_date: '', package_lpa: '', min_cgpa: '', max_backlogs: '', registration_link: '', status: 'Published' }
+  const [driveForm, setDriveForm] = useState(EMPTY_DRIVE)
+  const [editingDrive, setEditingDrive] = useState(null)
   const [skillForm, setSkillForm] = useState({ name: '', category: 'Technical', prerequisite_ids: [] })
   const [calForm, setCalForm] = useState({ title: '', event_type: 'holiday', start_date: '', end_date: '' })
 
@@ -443,14 +479,79 @@ export function AdminCareerPage() {
     load()
   }, [user])
 
-  const addDrive = async (e) => {
+  const splitList = (t) => (t || '').split(/[,;\n]/).map((x) => x.trim()).filter(Boolean)
+  const numOrNull = (v) => (v === '' || v == null ? null : Number(v))
+
+  const saveDrive = async (e) => {
     e.preventDefault()
-    await api('/api/admin/career/drives', {
-      method: 'POST',
-      body: { ...driveForm, package_lpa: driveForm.package_lpa ? Number(driveForm.package_lpa) : null },
+    const body = {
+      ...(editingDrive || {}), // keep fields this form does not show (goal, skill links, rounds, ...)
+      company_name: driveForm.company_name.trim(),
+      domain: driveForm.domain.trim(),
+      role: driveForm.role.trim(),
+      jd_text: driveForm.jd_text,
+      skills_text: splitList(driveForm.skills),
+      other_skills_text: splitList(driveForm.other_skills),
+      drive_date: driveForm.drive_date || null,
+      package_lpa: numOrNull(driveForm.package_lpa),
+      min_cgpa: numOrNull(driveForm.min_cgpa),
+      max_backlogs: numOrNull(driveForm.max_backlogs),
+      registration_link: driveForm.registration_link,
+      status: driveForm.status,
+    }
+    try {
+      if (editingDrive) {
+        await api(`/api/admin/career/drives/${editingDrive.id}`, { method: 'PUT', body })
+        toast('Company updated')
+      } else {
+        await api('/api/admin/career/drives', { method: 'POST', body })
+        toast('Company added')
+      }
+      cancelDriveEdit()
+      load()
+    } catch (err) {
+      toast(err.message)
+    }
+  }
+
+  const startDriveEdit = (d) => {
+    setEditingDrive(d)
+    setDriveForm({
+      company_name: d.company_name || '',
+      domain: d.domain || '',
+      role: d.role || '',
+      jd_text: d.jd_text || '',
+      skills: (d.skills_text || []).join(', '),
+      other_skills: (d.other_skills_text || []).join(', '),
+      drive_date: d.drive_date || '',
+      package_lpa: d.package_lpa ?? '',
+      min_cgpa: d.min_cgpa ?? '',
+      max_backlogs: d.max_backlogs ?? '',
+      registration_link: d.registration_link || '',
+      status: d.status === 'Hidden' ? 'Hidden' : 'Published',
     })
-    setDriveForm({ company_name: '', role: '', drive_date: '', package_lpa: '', registration_link: '', jd_text: '', status: 'Published' })
-    toast('Drive saved')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const cancelDriveEdit = () => {
+    setEditingDrive(null)
+    setDriveForm(EMPTY_DRIVE)
+  }
+
+  const deleteDrive = async (d) => {
+    if (!window.confirm(`Delete ${d.company_name} (${d.role})? It can be restored for 30 days.`)) return
+    try {
+      await api(`/api/admin/career/drives/${d.id}`, { method: 'DELETE' })
+    } catch (err) {
+      if (err.status === 409 && window.confirm(`${err.message}\n\nDelete anyway?`)) {
+        await api(`/api/admin/career/drives/${d.id}?force=true`, { method: 'DELETE' })
+      } else {
+        toast(err.message)
+        return
+      }
+    }
+    if (editingDrive?.id === d.id) cancelDriveEdit()
+    toast('Company deleted')
     load()
   }
 
@@ -515,40 +616,99 @@ export function AdminCareerPage() {
 
           {tab === 0 && (
             <div className="grid lg:grid-cols-[320px_1fr] gap-6 items-start">
-              <form className="card grid gap-2" onSubmit={addDrive}>
-                <h3>Add on-campus drive</h3>
+              <form className="card grid gap-2" onSubmit={saveDrive}>
+                <h3>{editingDrive ? `Edit on-campus company: ${editingDrive.company_name}` : 'Add on-campus company'}</h3>
                 <input type="text" required placeholder="Company name" value={driveForm.company_name} onChange={(e) => setDriveForm({ ...driveForm, company_name: e.target.value })} />
-                <input type="text" required placeholder="Role" value={driveForm.role} onChange={(e) => setDriveForm({ ...driveForm, role: e.target.value })} />
+                <input type="text" placeholder="Domain / industry (e.g. IT services, Healthcare tech)" value={driveForm.domain} onChange={(e) => setDriveForm({ ...driveForm, domain: e.target.value })} />
+                <input type="text" required placeholder="Job role(s)" value={driveForm.role} onChange={(e) => setDriveForm({ ...driveForm, role: e.target.value })} />
+                <textarea rows={4} placeholder="Job description" value={driveForm.jd_text} onChange={(e) => setDriveForm({ ...driveForm, jd_text: e.target.value })} />
+                <textarea rows={2} placeholder="Technical skills required (comma separated)" value={driveForm.skills} onChange={(e) => setDriveForm({ ...driveForm, skills: e.target.value })} />
+                <textarea rows={2} placeholder="Other skills (comma separated, e.g. communication, aptitude)" value={driveForm.other_skills} onChange={(e) => setDriveForm({ ...driveForm, other_skills: e.target.value })} />
+                <label className="text-xs mut">Drive date (optional)</label>
                 <input type="date" value={driveForm.drive_date} onChange={(e) => setDriveForm({ ...driveForm, drive_date: e.target.value })} />
                 <input type="number" step="0.5" placeholder="Package LPA (blank if unknown)" value={driveForm.package_lpa} onChange={(e) => setDriveForm({ ...driveForm, package_lpa: e.target.value })} />
-                <textarea rows={3} placeholder="JD text" value={driveForm.jd_text} onChange={(e) => setDriveForm({ ...driveForm, jd_text: e.target.value })} />
-                <div className="flex gap-2">
-                  <button className="btn s">Save drive</button>
+                <div className="grid grid-cols-2 gap-2">
+                  <input type="number" step="0.1" placeholder="Min CGPA" value={driveForm.min_cgpa} onChange={(e) => setDriveForm({ ...driveForm, min_cgpa: e.target.value })} />
+                  <input type="number" placeholder="Max backlogs" value={driveForm.max_backlogs} onChange={(e) => setDriveForm({ ...driveForm, max_backlogs: e.target.value })} />
+                </div>
+                <input type="url" placeholder="Registration link (optional)" value={driveForm.registration_link} onChange={(e) => setDriveForm({ ...driveForm, registration_link: e.target.value })} />
+                <select value={driveForm.status} onChange={(e) => setDriveForm({ ...driveForm, status: e.target.value })}>
+                  <option value="Published">Visible to students</option>
+                  <option value="Hidden">Hidden</option>
+                </select>
+                <div className="flex flex-wrap gap-2">
+                  <button className="btn s">{editingDrive ? 'Save changes' : 'Add company'}</button>
+                  {editingDrive && (
+                    <button type="button" className="btn s g" onClick={cancelDriveEdit}>
+                      Cancel
+                    </button>
+                  )}
                   <button type="button" className="btn s g" onClick={() => jdToSkills(driveForm.jd_text)}>
                     AI JD to skills
                   </button>
                 </div>
               </form>
               <div className="grid g2">
+                {data.drives.length === 0 && <div className="card mut">No on-campus companies yet. Add the first one using the form.</div>}
                 {data.drives.map((d) => (
-                  <div key={d.id} className="card lift">
-                    <div className="flex justify-between">
-                      <h3 className="mb-0">{d.company_name}</h3>
+                  <div key={d.id} className={`card lift ${editingDrive?.id === d.id ? 'ring-2' : ''}`}>
+                    <div className="flex justify-between items-start gap-2">
+                      <div>
+                        <h3 className="mb-0">{d.company_name}</h3>
+                        {d.domain && <small className="mut">{d.domain}</small>}
+                      </div>
                       <span className={`chip ${d.status === 'Published' ? 'ok' : 'warn'}`}>{d.status}</span>
                     </div>
-                    <p className="mut text-sm my-2">
-                      {d.role} · {d.package_lpa ? `₹${d.package_lpa} LPA` : 'Not listed'} · {d.drive_date || 'Date TBD'}
+                    <p className="text-sm my-2">
+                      <b>{d.role}</b>
+                      <span className="mut">
+                        {' '}
+                        · {d.package_lpa ? `₹${d.package_lpa} LPA` : 'Package not listed'} · {d.drive_date || 'Date TBD'}
+                      </span>
                     </p>
-                    <button
-                      type="button"
-                      className="btn s g"
-                      onClick={async () => {
-                        await api(`/api/admin/career/drives/${d.id}/visibility?hide=${d.status !== 'Hidden'}`, { method: 'PUT' })
-                        load()
-                      }}
-                    >
-                      {d.status === 'Hidden' ? 'Show' : 'Hide'}
-                    </button>
+                    {d.jd_text && <p className="mut text-sm my-2">{d.jd_text}</p>}
+                    {(d.skills_text || []).length > 0 && (
+                      <div className="my-2">
+                        <span className="text-xs font-bold uppercase tracking-wide mut block">Technical skills</span>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {d.skills_text.map((sk) => (
+                            <span key={sk} className="chip">
+                              {sk}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {(d.other_skills_text || []).length > 0 && (
+                      <div className="my-2">
+                        <span className="text-xs font-bold uppercase tracking-wide mut block">Other skills</span>
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {d.other_skills_text.map((sk) => (
+                            <span key={sk} className="chip ok">
+                              {sk}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-2 mt-3">
+                      <button type="button" className="btn s" onClick={() => startDriveEdit(d)}>
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="btn s g"
+                        onClick={async () => {
+                          await api(`/api/admin/career/drives/${d.id}/visibility?hide=${d.status !== 'Hidden'}`, { method: 'PUT' })
+                          load()
+                        }}
+                      >
+                        {d.status === 'Hidden' ? 'Show' : 'Hide'}
+                      </button>
+                      <button type="button" className="btn s r" onClick={() => deleteDrive(d)}>
+                        Delete
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

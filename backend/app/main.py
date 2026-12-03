@@ -44,6 +44,15 @@ async def lifespan(_app: FastAPI):
                 conn.execute(text("ALTER TABLE off_campus_openings ADD COLUMN skills_text JSON NOT NULL DEFAULT '[]'"))
             if "link_verified_at" not in ocols:
                 conn.execute(text("ALTER TABLE off_campus_openings ADD COLUMN link_verified_at DATETIME"))
+    if "drives" in insp.get_table_names():
+        dcols = {c["name"] for c in insp.get_columns("drives")}
+        with engine.begin() as conn:
+            if "domain" not in dcols:
+                conn.execute(text("ALTER TABLE drives ADD COLUMN domain VARCHAR(200) NOT NULL DEFAULT ''"))
+            if "skills_text" not in dcols:
+                conn.execute(text("ALTER TABLE drives ADD COLUMN skills_text JSON NOT NULL DEFAULT '[]'"))
+            if "other_skills_text" not in dcols:
+                conn.execute(text("ALTER TABLE drives ADD COLUMN other_skills_text JSON NOT NULL DEFAULT '[]'"))
     if "subject_resources" in insp.get_table_names():
         rcols = {c["name"] for c in insp.get_columns("subject_resources")}
         if "url" not in rcols:
@@ -57,6 +66,12 @@ async def lifespan(_app: FastAPI):
         from seed import ensure_roster_branches, seed_all
         seed_all(db)  # catalog content only; no demo accounts
         ensure_roster_branches(db)
+        # Load the 2026 on-campus recruiter list once (skipped if any of those companies already exist, even deleted ones,
+        # so admin edits and deletions are never overwritten on restart).
+        from .models import Drive
+        from .services.campus_recruiters_loader import DEFAULT_XLSX, load_campus_recruiters
+        if DEFAULT_XLSX.exists() and not db.query(Drive).filter(Drive.company_name == "ITC Infotech").first():
+            load_campus_recruiters(db)
         # Remove demo accounts left over from older databases & purge stale fallback AI cache entries.
         for email in ("ananya@lakshya.edu", "admin@lakshya.edu", "superadmin@lakshya.edu"):
             old = db.query(User).filter(User.email == email).first()

@@ -326,6 +326,19 @@ export function JobsPage() {
                     <span className={`chip ${d.eligible ? 'ok' : 'warn'}`}>{d.eligible ? 'Eligible' : 'Check eligibility'}</span>
                   </div>
 
+                  {d.domain && <small className="mut block">{d.domain}</small>}
+                  {d.jd_text && <p className="mut text-sm my-2">{d.jd_text}</p>}
+                  {(d.skills_text || []).length > 0 && (
+                    <p className="text-sm my-1">
+                      <b>Technical skills:</b> {d.skills_text.join(', ')}
+                    </p>
+                  )}
+                  {(d.other_skills_text || []).length > 0 && (
+                    <p className="text-sm my-1">
+                      <b>Other skills:</b> {d.other_skills_text.join(', ')}
+                    </p>
+                  )}
+
                   <p className="text-sm my-2">
                     <b>{d.gap.match_label}</b>
                     {d.gap.learn_first ? ` · Learn first: ${d.gap.learn_first}` : ''}

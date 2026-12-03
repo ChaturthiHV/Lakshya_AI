@@ -334,6 +334,9 @@ class Drive(AdminEntityMixin, Base):
     eligible_branch_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     rounds: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     registration_link: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    domain: Mapped[str] = mapped_column(String(200), default="", nullable=False)  # industry / domain of the company
+    skills_text: Mapped[list] = mapped_column(JSON, default=list, nullable=False)  # technical skills required (free text)
+    other_skills_text: Mapped[list] = mapped_column(JSON, default=list, nullable=False)  # soft / other skills (free text)
 
 
 class StudentDriveRegistration(Base):

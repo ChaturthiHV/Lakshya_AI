@@ -41,6 +41,14 @@ python -m app.services.catalog_loader       # (re)load only the CSVs into an exi
 Rows refer to each other by name, the load is all-or-nothing, prerequisite cycles are rejected, and re-running
 updates matching rows instead of duplicating them. Edit the CSVs and run the loader again to change the catalog.
 
+### On-campus companies (admin)
+Admin → Career → Drives: add, edit, hide or delete a company with **company name, domain, job role(s), job description, technical skills and other skills**. The same details show on the Admin Overview (companies table) and on the student's *On-campus drives* tab.
+To bulk-load the 2026 recruiter list from the spreadsheet (safe to re-run, it updates instead of duplicating):
+```bash
+cd backend
+python -m app.services.campus_recruiters_loader            # uses data/Campus_Recruiters_2026.xlsx
+```
+
 ### 3. Tests
 ```bash
 pytest backend/tests -v

@@ -141,6 +141,9 @@ def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(g
             "drive_id": d.id,
             "company": d.company_name,
             "role": d.role,
+            "domain": d.domain,
+            "skills_text": d.skills_text or [],
+            "other_skills_text": d.other_skills_text or [],
             "drive_date": d.drive_date,
             "eligible_pct": round(eligible / total_profiles * 100),
             "role_ready_pct": round(matched_role / total_profiles * 100),
@@ -676,6 +679,9 @@ class DriveReq(BaseModel):
     max_backlogs: Optional[int] = None
     rounds: list[str] = []
     registration_link: str = ""
+    domain: str = ""
+    skills_text: list[str] = []
+    other_skills_text: list[str] = []
     status: str = "Draft"
 
 
@@ -770,10 +776,17 @@ def admin_career_data(admin: User = Depends(require_admin), db: Session = Depend
             {
                 "id": d.id,
                 "college_id": d.college_id,
+                "company_id": d.company_id,
                 "company_name": d.company_name,
                 "role": d.role,
                 "goal_id": d.goal_id,
                 "skill_ids": d.skill_ids,
+                "jd_text": d.jd_text,
+                "domain": d.domain,
+                "skills_text": d.skills_text or [],
+                "other_skills_text": d.other_skills_text or [],
+                "rounds": d.rounds or [],
+                "registration_link": d.registration_link,
                 "drive_date": d.drive_date,
                 "package_lpa": d.package_lpa,
                 "min_cgpa": d.min_cgpa,
