@@ -814,9 +814,11 @@ def list_off_campus_openings(goal_id: Optional[int] = None, user: User = Depends
     for o in rows:
         if o.goal_id and goal_ids and o.goal_id not in goal_ids:
             continue  # tied to a different goal
+        if o.source == "ai" and not o.link_verified_at:
+            continue  # AI-found openings are shown only after their link has been opened and checked
         if (o.closing_date and o.closing_date < today_iso) or (o.interview_date and o.interview_date < today_iso):
             continue  # already over
-        req_ids = o.extracted_skill_ids or extract_skills_with_rapidfuzz(o.description + " " + o.title, list(skills_by_id.values()))["matched_skill_ids"]
+        req_ids = o.extracted_skill_ids or extract_skills_with_rapidfuzz(o.description + " " + o.title + " " + " ".join(o.skills_text or []), list(skills_by_id.values()))["matched_skill_ids"]
         gap = compute_role_gap(req_ids, skills_by_id, effective, edges)
         created = o.created_at if o.created_at.tzinfo else o.created_at.replace(tzinfo=timezone.utc)
         out.append({
@@ -827,6 +829,7 @@ def list_off_campus_openings(goal_id: Optional[int] = None, user: User = Depends
             "location": o.location,
             "salary_display": o.salary_display or "Not disclosed",
             "description": o.description,
+            "required_skills": o.skills_text or [],
             "url": o.url,
             "closing_date": o.closing_date,
             "interview_date": o.interview_date,
@@ -1152,7 +1155,7 @@ def add_course_to_roadmap(req: CoursePlanReq, user: User = Depends(get_current_u
         t = TaskItem(
             user_id=user.id,
             title=f"Course: {c.title} (Week {w + 1}/{req.weeks})",
-            kind="career",
+            kind="learning",
             scheduled_date=d,
             duration_minutes=mins_per_week,
             priority_score=7.0,
@@ -1175,7 +1178,7 @@ def add_custom_course_to_roadmap(req: CustomCoursePlanReq, user: User = Depends(
             TaskItem(
                 user_id=user.id,
                 title=f"Course: {req.title} (Week {w + 1}/{req.weeks})",
-                kind="career",
+                kind="learning",
                 scheduled_date=d,
                 duration_minutes=mins_per_week,
                 priority_score=7.0,

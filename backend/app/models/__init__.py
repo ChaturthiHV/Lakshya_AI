@@ -362,6 +362,8 @@ class OffCampusOpening(AdminEntityMixin, Base):
     extracted_skill_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     closing_date: Mapped[str | None] = mapped_column(String(20), nullable=True)
     interview_date: Mapped[str | None] = mapped_column(String(20), nullable=True)  # interview / walk-in / drive date, if announced
+    skills_text: Mapped[list] = mapped_column(JSON, default=list, nullable=False)  # skills named in the posting
+    link_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Course(AdminEntityMixin, Base):

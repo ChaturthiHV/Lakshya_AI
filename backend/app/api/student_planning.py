@@ -46,6 +46,8 @@ from ..services.parsers import (
     parse_timetable_csv_bytes,
     validate_calendar_row,
 )
+from ..services.calendar_window import class_period, finalize_calendar_rows
+from ..services.planner_nlu import interpret as planner_interpret_text
 from ..services.student_dates import (
     CIE_TYPES, EXAM_TYPES, next_date_for_subject, student_academic_events, upcoming,
 )
@@ -388,23 +390,24 @@ async def upload_calendar_preview(file: UploadFile = File(...), user: User = Dep
         raise HTTPException(status_code=400, detail="File exceeds 8 MB limit")
 
     rows: list[dict[str, Any]] = []
+    raw_text = ""
     if fname.endswith(".ics"):
         rows = parse_ics_bytes(data)
     elif fname.endswith(".csv"):
         rows = parse_calendar_csv_bytes(data)
     elif fname.endswith(".pdf"):
         raw_text = extract_text_from_pdf_bytes(data)
-        extracted = await extract_calendar_events_with_ai(prof.ai_enabled, raw_text=raw_text)
-        rows = [validate_calendar_row(r) for r in extracted]
+        rows = await extract_calendar_events_with_ai(prof.ai_enabled, raw_text=raw_text)
     elif fname.endswith((".png", ".jpg", ".jpeg", ".webp")):
         mime = "image/png" if fname.endswith(".png") else "image/jpeg"
-        extracted = await extract_calendar_events_with_ai(prof.ai_enabled, image_bytes=data, image_mime=mime)
-        rows = [validate_calendar_row(r) for r in extracted]
+        rows = await extract_calendar_events_with_ai(prof.ai_enabled, image_bytes=data, image_mime=mime)
     else:
         raise HTTPException(status_code=400, detail="Supported formats: PDF, PNG/JPG, ICS, CSV")
 
+    # Keep only the class period: commencement of classes (*) to the last working day
+    result = finalize_calendar_rows(rows, raw_text)
     return {
-        "rows": rows,
+        **result,
         "privacy_note": "Uploaded file processed in memory and discarded. Review dates carefully before saving.",
     }
 
@@ -412,10 +415,18 @@ async def upload_calendar_preview(file: UploadFile = File(...), user: User = Dep
 @router.post("/calendar/confirm")
 def confirm_calendar_rows(req: ConfirmCalendarReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     saved = 0
+    existing = {
+        (e.title.strip().lower(), e.start_date, e.event_type)
+        for e in db.query(CalendarEvent).filter(CalendarEvent.scope == "student", CalendarEvent.user_id == user.id, CalendarEvent.is_deleted == False).all()  # noqa: E712
+    }
     for r in req.events:
         v = validate_calendar_row(r.model_dump())
         if not v["valid"]:
             continue
+        key = (v["title"].strip().lower(), v["start_date"], v["event_type"])
+        if key in existing:
+            continue  # re-uploading the same calendar must not create duplicates
+        existing.add(key)
         db.add(
             CalendarEvent(
                 scope="student",
@@ -764,6 +775,18 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
         ],
         "unplaced_tasks": filled["unplaced_tasks"],
         "life_events": life_events,
+        "weekday": target.strftime("%A"),
+        "is_holiday": day_info["is_holiday"],
+        "is_weekend": day_info["is_weekend"],
+        "has_classes": day_info["has_classes"],
+        "in_class_period": day_info["in_class_period"],
+        "class_period": day_info["class_period"],
+        "day_marks": [
+            {"title": ev["title"], "event_type": ev["event_type"]}
+            for ev in events
+            if ev["start_date"] <= date_str <= (ev.get("end_date") or ev["start_date"])
+            and ev["event_type"] not in ("other",)
+        ],
     }
 
 
@@ -782,6 +805,7 @@ def generate_weekly_roadmap(user: User = Depends(get_current_user), db: Session 
         TaskItem.scheduled_date.in_(week_dates),
         TaskItem.status == "pending",
         TaskItem.pinned == False,
+        ~TaskItem.title.like("Course:%"),  # sessions from "Add course to my plan" are kept when the week is regenerated
     ).delete(synchronize_session=False)
 
     subjects = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published").all()
@@ -812,8 +836,37 @@ def generate_weekly_roadmap(user: User = Depends(get_current_user), db: Session 
     if not career_pool:
         career_pool.append({"title": "Skill practice & diagnostic prep", "drive_id": None, "duration": 60, "hard_deadline": None, "priority": 6.5})
 
+    # Self-learning: courses/skills/projects the student chose to learn on their own
+    learning_pool = []
+    for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all():
+        done_min = sum(
+            (t.actual_minutes or t.duration_minutes)
+            for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.title == f"Learn: {tg.title}", TaskItem.status == "done").all()
+        )
+        remaining_min = max(0.0, tg.total_hours_needed * 60 - done_min)
+        if remaining_min <= 0:
+            continue
+        if tg.hard_deadline:
+            span = max(1, (date.fromisoformat(tg.hard_deadline) - today).days)
+        elif tg.mode == "hours_per_week":
+            span = max(1, int(round(tg.total_hours_needed / max(tg.value, 0.5) * 7)))
+        else:
+            span = max(1, int(tg.value))
+        daily = int(min(max(remaining_min / span, 30), sp.session_minutes * 2, remaining_min))
+        learning_pool.append({"title": f"Learn: {tg.title}", "minutes": max(25, daily), "deadline": tg.hard_deadline,
+                              "priority": 6.0 + min(tg.priority_rank, 5) * 0.3,
+                              "course_id": tg.ref_id if tg.target_type == "course" else None,
+                              "project_id": tg.ref_id if tg.target_type == "project" else None})
+
     created = 0
     for idx, d_str in enumerate(week_dates):
+        for lp in learning_pool:
+            if lp["deadline"] and d_str > lp["deadline"]:
+                continue
+            db.add(TaskItem(user_id=user.id, title=lp["title"], kind="learning", scheduled_date=d_str,
+                            duration_minutes=lp["minutes"], priority_score=lp["priority"], hard_deadline=lp["deadline"],
+                            course_id=lp["course_id"], project_id=lp["project_id"]))
+            created += 1
         if academic_pool:
             a = academic_pool[idx % len(academic_pool)]
             db.add(
@@ -921,33 +974,65 @@ def move_task_slot(task_id: int, req: MoveTaskReq, user: User = Depends(get_curr
 
 # --- Life Events, Preview & Confirm Reschedule, Undo (DP16, DP17, DP22, DP23, DP27) ---
 
+def _exception_dicts(db: Session, user_id: int) -> list[dict[str, Any]]:
+    return [
+        {"date_str": x.date_str, "action": x.action, "start_time": x.start_time, "end_time": x.end_time, "label": x.label}
+        for x in db.query(TimetableException).filter(TimetableException.user_id == user_id).all()
+    ]
+
+
+def _life_event_dicts(db: Session, user_id: int) -> list[dict[str, Any]]:
+    return [
+        {"id": l.id, "title": l.title, "kind": l.kind, "start_date": l.start_date, "end_date": l.end_date, "start_time": l.start_time, "end_time": l.end_time}
+        for l in db.query(LifeEvent).filter(LifeEvent.user_id == user_id).all()
+    ]
+
+
 def _build_reschedule_preview_for_user(
     db: Session,
     user: User,
     event_title: str,
     start_date_str: str,
     extra_life_event: Optional[dict[str, Any]] = None,
+    extra_life_events: Optional[list[dict[str, Any]]] = None,
+    extra_calendar_events: Optional[list[dict[str, Any]]] = None,
+    extra_exceptions: Optional[list[dict[str, Any]]] = None,
+    horizon: int = 5,
 ) -> dict[str, Any]:
+    """Re-pack the pending tasks of the next `horizon` days around the given changes (nothing is saved)."""
     prof = _get_profile(db, user)
     sp = _study_pref(db, user.id)
     start_d = date.fromisoformat(start_date_str)
-    events = _all_calendar_events(db, user.id, prof)
+    base_events = _all_calendar_events(db, user.id, prof)
     classes = _all_class_slots(db, user.id, prof)
-    life_events = [
-        {"id": l.id, "title": l.title, "kind": l.kind, "start_date": l.start_date, "end_date": l.end_date, "start_time": l.start_time, "end_time": l.end_time}
-        for l in db.query(LifeEvent).filter(LifeEvent.user_id == user.id).all()
-    ]
-    if extra_life_event:
-        life_events.append(extra_life_event)
+    base_life = _life_event_dicts(db, user.id)
+    base_exc = _exception_dicts(db, user.id)
 
-    horizon = 5
-    builders = {}
+    new_life = list(extra_life_events or []) + ([extra_life_event] if extra_life_event else [])
+    events = base_events + list(extra_calendar_events or [])
+    life_events = base_life + new_life
+    exceptions = base_exc + list(extra_exceptions or [])
+
+    builders: dict[str, dict[str, Any]] = {}
+    day_impacts: list[dict[str, Any]] = []
     for i in range(horizon):
         d = start_d + timedelta(days=i)
         kind = "weekend" if d.weekday() >= 5 else "college_day"
-        builders[d.isoformat()] = build_day_layers(
-            d, _routine_dict(db, user.id, kind), classes, events, life_events, commute_revision=sp.commute_revision
-        )
+        routine = _routine_dict(db, user.id, kind)
+        override = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == d.isoformat()).first()
+        ov = override.overrides if override else None
+        after = build_day_layers(d, routine, classes, events, life_events, exceptions, ov, sp.commute_revision)
+        builders[d.isoformat()] = after
+        if new_life or extra_calendar_events or extra_exceptions:
+            before = build_day_layers(d, routine, classes, base_events, base_life, base_exc, ov, sp.commute_revision)
+            if before["total_free_minutes"] != after["total_free_minutes"] or before["has_classes"] != after["has_classes"]:
+                day_impacts.append({
+                    "date": d.isoformat(),
+                    "free_before": before["total_free_minutes"],
+                    "free_after": after["total_free_minutes"],
+                    "classes_before": before["has_classes"],
+                    "classes_after": after["has_classes"],
+                })
 
     horizon_dates = list(builders.keys())
     tasks = [
@@ -964,7 +1049,7 @@ def _build_reschedule_preview_for_user(
         }
         for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date.in_(horizon_dates)).all()
     ]
-    return preview_reschedule(
+    res = preview_reschedule(
         event_title=event_title,
         start_date=start_d,
         days_horizon=horizon,
@@ -973,6 +1058,8 @@ def _build_reschedule_preview_for_user(
         max_study_hours=sp.max_study_hours_per_day,
         buffer_minutes=sp.buffer_minutes,
     )
+    res["day_impacts"] = day_impacts
+    return res
 
 
 @router.post("/life-events/preview")
@@ -1035,9 +1122,18 @@ def undo_last_reschedule(user: User = Depends(get_current_user), db: Session = D
         if t and t.user_id == user.id:
             t.scheduled_date = snap["scheduled_date"]
             t.start_time = snap.get("start_time")
+    # things the planner added (busy blocks, holidays, class changes) are removed too
+    entity_models = {"life_event": LifeEvent, "calendar_event": CalendarEvent, "exception": TimetableException}
+    removed = 0
+    for snap in log.snapshot_after:
+        model = entity_models.get(snap.get("entity"))
+        row = db.get(model, snap["id"]) if model else None
+        if row is not None and getattr(row, "user_id", None) == user.id:
+            db.delete(row)
+            removed += 1
     log.undone = True
     db.commit()
-    return {"undone": True, "restored_tasks": len(log.snapshot_before), "reason_undone": log.reason}
+    return {"undone": True, "restored_tasks": len(log.snapshot_before), "removed_changes": removed, "reason_undone": log.reason}
 
 
 # --- Learning Targets & Time Budget Feasibility (DP8, DP9) ---
@@ -1167,3 +1263,181 @@ def get_estimate_correction(user: User = Depends(get_current_user), db: Session 
     actual = [t.actual_minutes or t.duration_minutes for t in tasks]
     factor = compute_estimate_correction(planned, actual, _cfg())
     return {"sample_size": len(tasks), "correction_factor": factor, "note": f"Your tasks take ~{factor}x planned time."}
+
+
+# --- Tell Lakshya: speech / text -> AI -> reschedule (busy, holiday, class extended ...) ---
+
+class PlannerChangeReq(BaseModel):
+    type: str
+    title: str = Field(min_length=1, max_length=120)
+    start_date: str
+    end_date: Optional[str] = None
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    reason: str = ""
+
+
+class PlannerInterpretReq(BaseModel):
+    text: str = Field(min_length=3, max_length=800)
+
+
+class PlannerApplyReq(BaseModel):
+    changes: list[PlannerChangeReq] = Field(min_length=1, max_length=8)
+
+
+def _class_ends_by_weekday(classes: list[dict[str, Any]]) -> dict[int, str]:
+    ends: dict[int, str] = {}
+    for c in classes:
+        d = c["day_of_week"]
+        if d not in ends or c["end_time"] > ends[d]:
+            ends[d] = c["end_time"]
+    return ends
+
+
+def _daterange(start: str, end: str) -> list[date]:
+    d, e = date.fromisoformat(start), date.fromisoformat(end)
+    return [d + timedelta(days=i) for i in range((e - d).days + 1)]
+
+
+def _changes_to_effects(
+    changes: list[PlannerChangeReq], classes: list[dict[str, Any]]
+) -> dict[str, list[dict[str, Any]]]:
+    """Turn what the student said into concrete schedule records (not saved yet)."""
+    life: list[dict[str, Any]] = []
+    cal: list[dict[str, Any]] = []
+    exc: list[dict[str, Any]] = []
+    ends = _class_ends_by_weekday(classes)
+    for ch in changes:
+        end_date = ch.end_date or ch.start_date
+        for d in _daterange(ch.start_date, end_date):
+            ds = d.isoformat()
+            if ch.type in ("busy", "unwell"):
+                life.append({"title": ch.title, "kind": "unwell" if ch.type == "unwell" else "custom", "start_date": ds, "end_date": ds,
+                             "start_time": ch.start_time or "09:00", "end_time": ch.end_time or "20:00"})
+            elif ch.type == "holiday":
+                cal.append({"scope": "student", "title": ch.title, "event_type": "holiday", "start_date": ds, "end_date": ds})
+            elif ch.type == "class_cancelled":
+                for c in classes:
+                    if c["day_of_week"] != d.weekday():
+                        continue
+                    if ch.start_time and ch.end_time and not (c["start_time"] < ch.end_time and c["end_time"] > ch.start_time):
+                        continue  # only cancel classes inside the time range the student gave
+                    exc.append({"date_str": ds, "action": "cancelled", "start_time": c["start_time"], "end_time": c["end_time"], "label": c.get("label", "Class")})
+            elif ch.type in ("class_extended", "extra_class"):
+                st = ch.start_time or ends.get(d.weekday()) or "16:00"
+                en = ch.end_time or "17:00"
+                if en <= st:
+                    en = st
+                if en > st:
+                    exc.append({"date_str": ds, "action": "extra", "start_time": st, "end_time": en,
+                                "label": "Class extended" if ch.type == "class_extended" else "Extra class"})
+    return {"life": life, "calendar": cal, "exceptions": exc}
+
+
+@router.post("/planner/interpret")
+async def planner_interpret(req: PlannerInterpretReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Read the student's message (typed or from speech) and list the changes it describes. Nothing is saved."""
+    prof = _get_profile(db, user)
+    ends = _class_ends_by_weekday(_all_class_slots(db, user.id, prof))
+    res = await planner_interpret_text(req.text, today_ist(), ends)
+    return {**res, "label": AI_LABEL}
+
+
+@router.post("/planner/preview")
+def planner_preview(req: PlannerApplyReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    prof = _get_profile(db, user)
+    classes = _all_class_slots(db, user.id, prof)
+    eff = _changes_to_effects(req.changes, classes)
+    start = min(c.start_date for c in req.changes)
+    end = max((c.end_date or c.start_date) for c in req.changes)
+    horizon = min(14, max(7, (date.fromisoformat(end) - date.fromisoformat(start)).days + 4))
+    prev = _build_reschedule_preview_for_user(
+        db, user, "Your update", start, extra_life_events=eff["life"], extra_calendar_events=eff["calendar"],
+        extra_exceptions=eff["exceptions"], horizon=horizon,
+    )
+    prev["effects"] = {"busy_blocks": len(eff["life"]), "holidays": len(eff["calendar"]), "class_changes": len(eff["exceptions"])}
+    return prev
+
+
+@router.post("/planner/apply")
+def planner_apply(req: PlannerApplyReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Save the changes, then move study tasks around them. Undo restores everything."""
+    prof = _get_profile(db, user)
+    classes = _all_class_slots(db, user.id, prof)
+    eff = _changes_to_effects(req.changes, classes)
+    start = min(c.start_date for c in req.changes)
+    end = max((c.end_date or c.start_date) for c in req.changes)
+    horizon = min(14, max(7, (date.fromisoformat(end) - date.fromisoformat(start)).days + 4))
+
+    # Plan against the new situation first, then save everything together
+    prev = _build_reschedule_preview_for_user(
+        db, user, "Your update", start, extra_life_events=eff["life"], extra_calendar_events=eff["calendar"],
+        extra_exceptions=eff["exceptions"], horizon=horizon,
+    )
+
+    created: list[dict[str, Any]] = []
+    for l in eff["life"]:
+        row = LifeEvent(user_id=user.id, **l)
+        db.add(row)
+        db.flush()
+        created.append({"entity": "life_event", "id": row.id})
+    for c in eff["calendar"]:
+        row = CalendarEvent(scope="student", user_id=user.id, title=c["title"], event_type="holiday", start_date=c["start_date"], end_date=c["end_date"], confidence="high", status="Published")
+        db.add(row)
+        db.flush()
+        created.append({"entity": "calendar_event", "id": row.id})
+    for e in eff["exceptions"]:
+        row = TimetableException(user_id=user.id, **e)
+        db.add(row)
+        db.flush()
+        created.append({"entity": "exception", "id": row.id})
+
+    before_snap, moved = [], 0
+    for mt in prev["moved_tasks"]:
+        t = db.get(TaskItem, mt["id"]) if mt.get("id") else None
+        if t and t.user_id == user.id:
+            before_snap.append({"id": t.id, "scheduled_date": t.scheduled_date, "start_time": t.start_time})
+            if t.scheduled_date != mt["to_date"]:
+                moved += 1
+            t.scheduled_date, t.start_time, t.end_time = mt["to_date"], mt.get("start_time"), mt.get("end_time")
+
+    summary = "; ".join(c.title for c in req.changes)
+    why = f"{summary}. Moved {moved} study task(s)." + (f" {len(prev['unfit_tasks'])} could not fit." if prev["unfit_tasks"] else "")
+    db.add(RescheduleLog(user_id=user.id, reason=why, snapshot_before=before_snap, snapshot_after=created))
+    db.commit()
+    return {"applied": True, "moved": moved, "unfit": len(prev["unfit_tasks"]), "why_changed": why, "first_date": start}
+
+
+# --- Week strip / overview for the Daily Plan header ---
+
+@router.get("/overview")
+def plan_overview(start: Optional[str] = None, days: int = 7, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    prof = _get_profile(db, user)
+    sp = _study_pref(db, user.id)
+    start_d = date.fromisoformat(start) if start else today_ist()
+    days = max(1, min(days, 21))
+    events = _all_calendar_events(db, user.id, prof)
+    classes = _all_class_slots(db, user.id, prof)
+    life = _life_event_dicts(db, user.id)
+    exc = _exception_dicts(db, user.id)
+    dates = [(start_d + timedelta(days=i)) for i in range(days)]
+    tasks = db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date.in_([d.isoformat() for d in dates])).all()
+    out = []
+    for d in dates:
+        ds = d.isoformat()
+        kind = "weekend" if d.weekday() >= 5 else "college_day"
+        day = build_day_layers(d, _routine_dict(db, user.id, kind), classes, events, life, exc, None, sp.commute_revision)
+        todays = [t for t in tasks if t.scheduled_date == ds]
+        marks = [ev["title"] for ev in events if ev["start_date"] <= ds <= (ev.get("end_date") or ev["start_date"]) and ev["event_type"] in ("holiday", "fest", "internal test", "theory exam", "practical exam", "lab exam", "submission", "project review")]
+        out.append({
+            "date": ds,
+            "is_holiday": day["is_holiday"],
+            "has_classes": day["has_classes"],
+            "in_class_period": day["in_class_period"],
+            "free_minutes": day["total_free_minutes"],
+            "task_count": len(todays),
+            "tasks_done": sum(1 for t in todays if t.status == "done"),
+            "marks": marks[:3],
+        })
+    c, e = class_period(events)
+    return {"days": out, "class_period": {"start": c, "end": e}}

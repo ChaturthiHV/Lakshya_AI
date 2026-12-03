@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo
 
 from dateutil.parser import isoparse
 
+from .calendar_window import class_period
+
 IST = ZoneInfo("Asia/Kolkata")
 
 
@@ -290,7 +292,9 @@ def build_day_layers(
         ev["start_date"] <= d_str <= ev.get("end_date", ev["start_date"]) and ev.get("event_type") == "special working day"
         for ev in calendar_events
     )
-    has_classes_today = (not is_holiday and not is_weekend) or special_working
+    cp_start, cp_end = class_period(calendar_events)
+    in_class_period = (not cp_start or d_str >= cp_start) and (not cp_end or d_str <= cp_end)
+    has_classes_today = ((not is_holiday and not is_weekend) and in_class_period) or special_working
 
     active_classes: list[tuple[int, int, str]] = []
     if has_classes_today:
@@ -346,6 +350,10 @@ def build_day_layers(
         "wake_min": wake_m,
         "sleep_min": sleep_m,
         "is_holiday": is_holiday,
+        "is_weekend": is_weekend,
+        "in_class_period": in_class_period,
+        "class_period": {"start": cp_start, "end": cp_end},
+        "has_classes": bool(active_classes),
         "fixed_blocks": sorted(blocks, key=lambda b: (b.start_min, b.end_min)),
         "free_slots": free_slots,
         "total_free_minutes": total_free_mins,
@@ -393,7 +401,7 @@ def fill_free_slots_with_tasks(
         if task.get("status") == "done" and task.get("start_time") and task.get("end_time"):
             s_m = hhmm_to_min(task["start_time"])
             e_m = hhmm_to_min(task["end_time"])
-            layer = "L7_study_career" if task.get("kind") == "career" else "L7_study_academic"
+            layer = {"career": "L7_study_career", "learning": "L7_study_learning"}.get(task.get("kind"), "L7_study_academic")
             blocks.append(TimeBlock(s_m, e_m, task["title"], layer, {"task": task}))
             placed.append({**task, "start_time": min_to_hhmm(s_m), "end_time": min_to_hhmm(e_m)})
             continue
@@ -411,7 +419,7 @@ def fill_free_slots_with_tasks(
             if avail >= min_block_minutes:
                 actual_dur = min(dur_to_fit, avail)
                 end_m = cursor + actual_dur
-                layer = "L7_study_career" if task.get("kind") == "career" else "L7_study_academic"
+                layer = {"career": "L7_study_career", "learning": "L7_study_learning"}.get(task.get("kind"), "L7_study_academic")
                 blocks.append(TimeBlock(cursor, end_m, task["title"], layer, {"task": task}))
                 placed.append({**task, "start_time": min_to_hhmm(cursor), "end_time": min_to_hhmm(end_m), "duration_minutes": actual_dur})
                 used_mins += actual_dur

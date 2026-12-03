@@ -160,7 +160,7 @@ export function HomePage() {
               <div className="flex-1 min-w-[140px]">
                 <b className={`text-sm block ${t.status === 'done' ? 'line-through' : ''}`}>{t.title}</b>
                 <small className="mut">
-                  {t.duration_minutes} min · {t.kind === 'career' ? 'Career' : 'Academic'}
+                  {t.duration_minutes} min · {t.kind === 'career' ? 'Career' : t.kind === 'learning' ? 'Self-learning' : 'Academic'}
                   {t.status !== 'pending' ? ` · ${t.status}` : ''}
                 </small>
               </div>

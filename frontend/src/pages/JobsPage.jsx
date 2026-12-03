@@ -422,6 +422,23 @@ export function JobsPage() {
                   )}
                 </div>
 
+                {o.required_skills?.length > 0 && (
+                  <div className="grid gap-1">
+                    <span className="text-xs font-bold uppercase tracking-wide mut">Skills required</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {o.required_skills.map((sk) => {
+                        const known = o.gap.matched_skills.some((m) => m.name.toLowerCase() === sk.toLowerCase())
+                        return (
+                          <span key={sk} className={`clean-chip ${known ? 'ok' : ''}`}>
+                            {known ? '✓ ' : ''}
+                            {sk}
+                          </span>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {o.description && (
                   <div className="text-sm">
                     <span className={openJd === o.id ? '' : 'line-clamp-3'}>{o.description}</span>
@@ -434,19 +451,20 @@ export function JobsPage() {
                 <div className="grid gap-1">
                   <small className="mut">
                     {o.gap.match_label}
-                    {o.gap.matched_skills.length > 0 ? ` · You know: ${o.gap.matched_skills.map((m) => m.name).join(', ')}` : ''}
+                    {o.gap.missing_skills.length > 0 ? ` · Learn next: ${o.gap.learn_first}` : ''}
                   </small>
                   <Bar pct={o.gap.total_count ? (o.gap.matched_count / o.gap.total_count) * 100 : 0} color="var(--ac2)" />
                 </div>
 
                 {o.url && (
-                  <div>
+                  <div className="flex items-center gap-2 flex-wrap">
                     <a className="btn s" href={o.url} target="_blank" rel="noreferrer">
-                      Apply on company page
+                      Open company page
                     </a>
+                    <small className="mut">{new URL(o.url).hostname.replace(/^www\./, '')}</small>
                   </div>
                 )}
-                {o.source === 'ai' && <small className="mut">Found by AI search. Please confirm details on the company page.</small>}
+                {o.source === 'ai' && <small className="mut">Link checked automatically. Please confirm final details on the company page.</small>}
               </div>
             ))}
           </div>

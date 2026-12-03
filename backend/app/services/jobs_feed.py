@@ -1,7 +1,10 @@
 """Adzuna off-campus job feed sync and Google Drive / YouTube / Course link checker."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import re
+from urllib.parse import urlparse
 from datetime import datetime, timezone
 from typing import Any
 
@@ -54,6 +57,15 @@ async def run_link_checker(db: Session) -> dict[str, Any]:
         checked += 1
         if not ok:
             broken.append({"type": "course", "id": course.id, "title": course.title})
+
+    ai_rows = db.query(OffCampusOpening).filter(OffCampusOpening.source == "ai", OffCampusOpening.is_deleted == False).all()  # noqa: E712
+    for row, ok in zip(ai_rows, await asyncio.gather(*[verify_opening_url(r.url, r.company) for r in ai_rows])):
+        checked += 1
+        if ok:
+            row.link_verified_at = now
+        else:
+            row.status = "Hidden"  # dead or wrong link: never show it to students
+            broken.append({"type": "opening", "id": row.id, "title": f"{row.company}: {row.title}"})
 
     db.commit()
     return {"checked": checked, "broken_count": len(broken), "broken": broken}
@@ -149,6 +161,51 @@ def goals_in_use(db: Session) -> list[CareerGoal]:
     return db.query(CareerGoal).filter(CareerGoal.id.in_(ids), CareerGoal.is_deleted == False).all()  # noqa: E712
 
 
+_BOARD_HOSTS = ("linkedin.", "naukri.", "indeed.", "glassdoor.", "foundit.", "instahyre.", "wellfound.", "internshala.", "cutshort.", "unstop.", "hirist.", "apna.")
+_BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
+
+
+def _company_token(company: str) -> str:
+    words = re.findall(r"[a-z0-9]+", company.lower())
+    words = [w for w in words if w not in {"pvt", "ltd", "limited", "private", "inc", "llp", "technologies", "technology", "solutions", "india", "the"}] or words
+    return (words[0] if words else "")[:14]
+
+
+async def verify_opening_url(url: str, company: str) -> bool:
+    """True only if the link opens and plainly belongs to this company.
+
+    Rejects dead links (404/410/5xx/unreachable) and pages that never mention the company, which is how a
+    made-up link usually fails. Job boards that block bots (403/999) are accepted only when it is a known board."""
+    if not url.startswith("http"):
+        return False
+    token = _company_token(company)
+    try:
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=_BROWSER_UA) as client:
+            resp = await client.get(url)
+    except Exception:
+        return False
+    host = urlparse(str(resp.url)).netloc.lower()
+    if resp.status_code in (401, 403, 429, 999):
+        return any(b in host for b in _BOARD_HOSTS) or (bool(token) and token in host)
+    if resp.status_code >= 400:
+        return False
+    if token and token in host:
+        return True
+    body = resp.text[:600000].lower()
+    return bool(token) and token in body
+
+
+async def verify_many(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    sem = asyncio.Semaphore(6)
+
+    async def _one(o: dict[str, Any]) -> bool:
+        async with sem:
+            return await verify_opening_url(o["url"], o["company"])
+
+    flags = await asyncio.gather(*[_one(o) for o in found])
+    return [o for o, ok in zip(found, flags) if ok]
+
+
 def _upsert_openings(db: Session, goal_id: int, found: list[dict[str, Any]]) -> tuple[int, int]:
     added = updated = 0
     for o in found:
@@ -158,6 +215,7 @@ def _upsert_openings(db: Session, goal_id: int, found: list[dict[str, Any]]) -> 
             before = (row.salary_display, row.interview_date, row.closing_date, row.url, row.description)
             row.salary_display, row.interview_date, row.closing_date = o["package"], o["interview_date"], o["closing_date"]
             row.url, row.description, row.location = o["url"], o["description"] or row.description, o["location"]
+            row.skills_text, row.link_verified_at = o.get("skills", []), datetime.now(timezone.utc)
             row.is_deleted, row.status = False, "Published"
             if before != (row.salary_display, row.interview_date, row.closing_date, row.url, row.description):
                 updated += 1
@@ -165,7 +223,8 @@ def _upsert_openings(db: Session, goal_id: int, found: list[dict[str, Any]]) -> 
             db.add(OffCampusOpening(
                 source="ai", external_id=ext, goal_id=goal_id, title=o["title"], company=o["company"],
                 location=o["location"], salary_display=o["package"], url=o["url"], description=o["description"],
-                closing_date=o["closing_date"], interview_date=o["interview_date"], status="Published",
+                closing_date=o["closing_date"], interview_date=o["interview_date"], skills_text=o.get("skills", []),
+                link_verified_at=datetime.now(timezone.utc), status="Published",
             ))
             added += 1
     db.commit()
@@ -197,10 +256,12 @@ async def sync_ai_openings(
             found = await discover_openings_online(goal.name, today_iso, skills=skills if kind == "skills" else None)
             if found is None:  # AI/search unavailable: don't mark the day as done, try again later
                 continue
+            found = await verify_many(found)  # keep only links that really open and belong to the company
             if len(found) < MIN_COMPANIES:  # too short a list: widen to closely related entry-level roles
                 more = await discover_openings_online(goal.name, today_iso, skills=skills, broaden=True) or []
                 have = {(f["company"].lower(), f["title"].lower()) for f in found}
-                found += [m for m in more if (m["company"].lower(), m["title"].lower()) not in have]
+                more = await verify_many([m for m in more if (m["company"].lower(), m["title"].lower()) not in have])
+                found += more
             searched += 1
             a, u = _upsert_openings(db, goal.id, found[:15])
             added, updated = added + a, updated + u
