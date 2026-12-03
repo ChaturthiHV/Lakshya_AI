@@ -10,6 +10,7 @@ import logging
 import os
 import random
 import re
+from datetime import datetime
 from typing import Any, Optional
 
 import httpx
@@ -88,6 +89,7 @@ async def _call_gemini_rest(
     image_mime: str = "image/jpeg",
     temperature: float = 0.25,
     max_output_tokens: int = 4096,
+    use_search: bool = False,
 ) -> tuple[Optional[str], str]:
     global _WORKING_GEMINI_MODEL
     settings = get_settings()
@@ -108,7 +110,10 @@ async def _call_gemini_rest(
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"temperature": temperature, "maxOutputTokens": max_output_tokens},
     }
-    if json_mode:
+    if use_search:
+        # Grounded web search; Gemini does not allow JSON mode together with this tool.
+        body["tools"] = [{"google_search": {}}]
+    elif json_mode:
         body["generationConfig"]["responseMimeType"] = "application/json"
 
     raw_candidates = [
@@ -134,12 +139,8 @@ async def _call_gemini_rest(
                 resp = await client.post(url, json=body)
             if resp.status_code == 200:
                 data = resp.json()
-                text = (
-                    data.get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [{}])[0]
-                    .get("text", "")
-                )
+                cand_parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])
+                text = "".join(p.get("text", "") for p in cand_parts)
                 if text:
                     _WORKING_GEMINI_MODEL = model
                     return text, model
@@ -885,6 +886,150 @@ async def extract_question_paper_with_ai(
         except Exception:
             pass
     return []
+
+
+async def find_past_questions_online(
+    db: Session,
+    ai_enabled: bool,
+    code: str,
+    name: str,
+    modules: list[dict[str, Any]],
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """Search the web by subject code for past question papers and extract the real questions.
+
+    Returns {"questions": [{module_number, text, marks, topic, exam}], "found": bool}.
+    Never invents questions: if nothing is found the list is empty.
+    """
+    empty = {"questions": [], "found": False}
+    if not ai_enabled or not (code or "").strip():
+        return empty
+    key = _hash_input("qp_web", "en", code.strip().upper())
+    if not refresh:
+        hit = _get_cached(db, key)
+        if hit and hit.get("questions"):
+            return {"questions": hit["questions"], "found": True}
+
+    mod_lines = "\n".join(f"- Module {m['number']}: {m['title']}" for m in modules) or "- (modules unknown)"
+    prompt = (
+        f"Use web search to find previous-year university question papers (VTU or the relevant university) for the "
+        f"subject with code {code.strip().upper()} ({name}). Read them and extract the REAL exam questions that appear "
+        "in them. Do not invent or paraphrase questions; if you cannot find real papers, return an empty list.\n"
+        "Assign each question to the module it belongs to, using these modules:\n"
+        f"{mod_lines}\n"
+        'Return ONLY JSON, no commentary: {"questions": [{"module_number": 1, "text": "...", "marks": 10, '
+        '"topic": "short topic", "exam": "Jun/Jul 2023"}]}. Return at most 60 questions.'
+    )
+    raw, model = await _call_gemini_rest(prompt, use_search=True, temperature=0.1, max_output_tokens=8192)
+    if not raw:
+        return empty
+    txt = _strip_json_fences(raw)
+    i, j = txt.find("{"), txt.rfind("}")
+    if i < 0 or j <= i:
+        return empty
+    try:
+        parsed = json.loads(txt[i : j + 1])
+    except Exception:
+        return empty
+    max_mod = max([m["number"] for m in modules] or [5])
+    out = []
+    for q in parsed.get("questions", []) if isinstance(parsed, dict) else []:
+        text = str((q or {}).get("text", "")).strip()
+        if len(text) < 12:
+            continue
+        try:
+            mod_no = min(max(int(q.get("module_number") or 1), 1), max_mod)
+            marks = min(max(int(q.get("marks") or 10), 1), 30)
+        except (TypeError, ValueError):
+            mod_no, marks = 1, 10
+        out.append({
+            "module_number": mod_no,
+            "text": text,
+            "marks": marks,
+            "topic": str(q.get("topic") or "General")[:150],
+            "exam": str(q.get("exam") or "")[:40],
+        })
+    if not out:
+        return empty
+    _save_cache(db, key, "qp_web", "en", key, {"questions": out}, model)
+    return {"questions": out, "found": True}
+
+
+async def discover_openings_online(
+    goal_name: str, today_iso: str, skills: Optional[list[str]] = None, broaden: bool = False
+) -> Optional[list[dict[str, Any]]]:
+    """Find real, currently open off-campus fresher roles for a career goal using grounded web search.
+
+    Returns None when the AI/search call itself failed (so the caller can retry later),
+    or a (possibly empty) list of cleaned openings. Details the posting does not state are left blank, never guessed.
+    """
+    focus = f"for the role: {goal_name}"
+    if skills:
+        focus += f", favouring openings that ask for these skills the candidate already knows: {', '.join(skills[:10])}"
+    if broaden:
+        focus = (f"for {goal_name} and closely related entry-level roles"
+                 + (f" that use these skills: {', '.join(skills[:10])}" if skills else ""))
+    prompt = (
+        f"Today is {today_iso}. Use web search to find genuine, currently open off-campus hiring posts in India for "
+        f"freshers / entry-level / 0-2 years experience {focus}. Prefer official company career pages "
+        "and well-known job boards. Include only openings that are still open today.\n"
+        "Give a wide list: at least 12 and up to 15 openings from DIFFERENT companies (only fewer if that many real ones do not exist).\n"
+        "For each opening return:\n"
+        "- company: the real hiring company name\n"
+        "- title: the role title\n"
+        "- location: city or Remote\n"
+        "- description: a clear 4-6 sentence job description summary (responsibilities, required skills, eligibility) taken from the posting\n"
+        "- package: the pay stated in the posting (e.g. '₹4-6 LPA'). If the posting does not state pay, write 'Not disclosed' and, "
+        "only if you are confident, add the typical fresher range labelled as an estimate, e.g. 'Not disclosed (typical ₹3-5 LPA, estimate)'\n"
+        "- interview_date: YYYY-MM-DD ONLY if the posting states an interview, walk-in or drive date, otherwise null\n"
+        "- closing_date: YYYY-MM-DD last date to apply if stated, otherwise null\n"
+        "- apply_url: the real link to the posting\n"
+        "Never invent a company, link, date or salary. If you cannot find real openings, return an empty list.\n"
+        'Return ONLY JSON, no commentary: {"openings": [{"company": "", "title": "", "location": "", "description": "", '
+        '"package": "", "interview_date": null, "closing_date": null, "apply_url": ""}]}. At most 15 openings.'
+    )
+    raw, _ = await _call_gemini_rest(prompt, use_search=True, temperature=0.1, max_output_tokens=16384)
+    if not raw:
+        return None
+    txt = _strip_json_fences(raw)
+    i, j = txt.find("{"), txt.rfind("}")
+    if i < 0 or j <= i:
+        return None
+    try:
+        parsed = json.loads(txt[i : j + 1])
+    except Exception:
+        return None
+
+    def _iso(v: Any) -> Optional[str]:
+        try:
+            return datetime.strptime(str(v)[:10], "%Y-%m-%d").date().isoformat() if v else None
+        except ValueError:
+            return None
+
+    out: list[dict[str, Any]] = []
+    for o in parsed.get("openings", []) if isinstance(parsed, dict) else []:
+        o = o or {}
+        company, title, url = str(o.get("company", "")).strip(), str(o.get("title", "")).strip(), str(o.get("apply_url", "")).strip()
+        if len(company) < 2 or len(title) < 3 or not url.startswith("http"):
+            continue  # unverifiable: no company or no real link
+        closing, interview = _iso(o.get("closing_date")), _iso(o.get("interview_date"))
+        if (closing and closing < today_iso) or (interview and interview < today_iso):
+            continue
+        out.append({
+            "company": company[:150], "title": title[:190],
+            "location": (str(o.get("location") or "India").strip() or "India")[:150],
+            "description": str(o.get("description", "")).strip()[:2500],
+            "package": (str(o.get("package") or "Not disclosed").strip() or "Not disclosed")[:120],
+            "interview_date": interview, "closing_date": closing, "url": url[:500],
+        })
+    seen: set[tuple[str, str]] = set()
+    uniq = []
+    for o in out:
+        k = (o["company"].lower(), o["title"].lower())
+        if k not in seen:
+            seen.add(k)
+            uniq.append(o)
+    return uniq[:15]
 
 
 async def copilot_answer(

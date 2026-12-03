@@ -31,6 +31,7 @@ from ..models import (
 from ..services.ai_service import (
     AI_LABEL,
     explain_module_concept,
+    find_past_questions_online,
     generate_module_flashcards,
     generate_module_quiz,
     grade_short_answer,
@@ -38,7 +39,8 @@ from ..services.ai_service import (
 )
 from ..services.graph_matching import group_question_bank_by_module
 from ..services.parsers import build_drive_urls, build_youtube_embed_url
-from ..services.scheduler import PlannerConfig, compute_subject_priority
+from ..services.scheduler import PlannerConfig, today_ist
+from ..services.student_dates import next_date_for_subject, student_academic_events
 from .deps import limiter
 
 router = APIRouter(prefix="/api/student/academic", tags=["student-academic"])
@@ -58,13 +60,8 @@ def _get_profile(db: Session, user: User) -> StudentProfile:
     prof = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
     if not prof:
         raise HTTPException(status_code=404, detail="Student profile not found")
+    prof.ai_enabled = True  # AI is built into the app and always on
     return prof
-
-
-class SubjectInputReq(BaseModel):
-    difficulty: Optional[str] = None
-    internal_marks: Optional[float] = Field(default=None, ge=0, le=100)
-    exam_date: Optional[str] = None
 
 
 class ModuleToggleReq(BaseModel):
@@ -136,6 +133,7 @@ def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depen
         for st in db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()
     }
     cfg = _planner_cfg()
+    my_events = student_academic_events(db, user.id)
 
     out = []
     for sub in visible:
@@ -147,22 +145,9 @@ def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depen
         )
         st = states.get(sub.id)
         done_ids = set(st.completed_module_ids if st else [])
-        diff = st.difficulty if st else "Medium"
-        marks = st.internal_marks if st else None
-        exam = (st.exam_date if st and st.exam_date else sub.exam_date)
+        exam = next_date_for_subject(my_events, sub.code, today_ist())
         weak_topics = st.weak_topics if st else []
         quiz_acc = st.quiz_accuracy if st else None
-
-        score = compute_subject_priority(
-            difficulty=diff,
-            internal_marks=marks,
-            exam_date=exam,
-            total_modules=len(mods),
-            completed_modules=len([m for m in mods if m.id in done_ids]),
-            weak_topics_count=len(weak_topics),
-            quiz_accuracy=quiz_acc,
-            cfg=cfg,
-        )
 
         # Skill bridge (S19)
         bridge_rows = (
@@ -189,10 +174,8 @@ def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depen
             "description": sub.description,
             "subject_type": sub.subject_type,
             "is_elective": sub.is_elective,
-            "difficulty": diff,
-            "internal_marks": marks,
             "exam_date": exam,
-            "priority_score": score,
+            "priority": sub.priority,
             "weak_topics": weak_topics,
             "quiz_accuracy": quiz_acc,
             "completed_module_ids": list(done_ids),
@@ -201,7 +184,7 @@ def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depen
             "skill_bridges": skill_bridges,
         })
 
-    out.sort(key=lambda x: -x["priority_score"])
+    out.sort(key=lambda x: (-x["priority"], x["code"]))
     return out
 
 
@@ -288,9 +271,8 @@ def get_subject_detail(subject_id: int, user: User = Depends(get_current_user), 
         "credits": sub.credits,
         "description": sub.description,
         "subject_type": sub.subject_type,
-        "difficulty": st.difficulty if st else "Medium",
-        "internal_marks": st.internal_marks if st else None,
-        "exam_date": (st.exam_date if st and st.exam_date else sub.exam_date),
+        "priority": sub.priority,
+        "exam_date": next_date_for_subject(student_academic_events(db, user.id), sub.code, today_ist()),
         "weak_topics": st.weak_topics if st else [],
         "modules": [
             {
@@ -349,32 +331,6 @@ def get_subject_detail(subject_id: int, user: User = Depends(get_current_user), 
             for rsc in res_rows
         ],
     }
-
-
-@router.put("/subjects/{subject_id}/inputs")
-def update_subject_inputs(
-    subject_id: int,
-    req: SubjectInputReq,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    sub = db.get(Subject, subject_id)
-    if not sub:
-        raise HTTPException(status_code=404, detail="Subject not found")
-    st = db.query(StudentSubjectState).filter(
-        StudentSubjectState.user_id == user.id, StudentSubjectState.subject_id == subject_id
-    ).first()
-    if not st:
-        st = StudentSubjectState(user_id=user.id, subject_id=subject_id)
-        db.add(st)
-    if req.difficulty in ("Easy", "Medium", "Hard"):
-        st.difficulty = req.difficulty
-    if req.internal_marks is not None:
-        st.internal_marks = req.internal_marks
-    if req.exam_date is not None:
-        st.exam_date = req.exam_date or None
-    db.commit()
-    return {"updated": True, "subject_id": subject_id}
 
 
 @router.put("/subjects/{subject_id}/modules/toggle")
@@ -759,24 +715,113 @@ async def subject_doubt_chat(req: DoubtChatReq, user: User = Depends(get_current
     return {"answer": res["explanation"], "source": res["source"], "label": res["label"]}
 
 
+def _bank_for_subject(db: Session, subject_id: int) -> tuple[list[dict], list]:
+    """Past-paper questions stored for this subject, grouped by module with repeat counts."""
+    mods = db.query(Module).filter(Module.subject_id == subject_id, Module.is_deleted == False, Module.status == "Published").order_by(Module.module_number).all()  # noqa: E712
+    mod_num = {m.id: m.module_number for m in mods}
+    papers = {p.id: f"{p.exam_month} {p.exam_year}" for p in db.query(QuestionPaper).filter(QuestionPaper.subject_id == subject_id, QuestionPaper.is_deleted == False).all()}  # noqa: E712
+    items = db.query(QuestionItem).filter(QuestionItem.subject_id == subject_id, QuestionItem.is_deleted == False, QuestionItem.status == "Published").all()  # noqa: E712
+    grouped = group_question_bank_by_module([
+        {"id": q.id, "module_number": mod_num.get(q.module_id, 1), "q_number": q.q_number, "part": q.part, "text": q.text,
+         "marks": q.marks, "topic": q.topic, "exam_label": papers.get(q.paper_id, "")}
+        for q in items
+    ])
+    return grouped, mods
+
+
+def _group_web_questions(rows: list[dict]) -> list[dict]:
+    return group_question_bank_by_module([
+        {"id": f"web-{i}", "module_number": r["module_number"], "q_number": "", "part": "", "text": r["text"],
+         "marks": r["marks"], "topic": r["topic"], "exam_label": r.get("exam", "")}
+        for i, r in enumerate(rows)
+    ])
+
+
+def _pick_choice(pool: list[dict], target: int = 20) -> list[dict]:
+    """Take the most-repeated questions until the choice is worth about `target` marks."""
+    chosen, total = [], 0
+    while pool and total < target and len(chosen) < 3:
+        q = pool.pop(0)
+        chosen.append(q)
+        total += int(q.get("marks") or 10)
+    return chosen
+
+
+async def _bank_with_web_fallback(db: Session, user: User, sub: Subject, refresh: bool = False) -> dict:
+    """Stored past-paper questions first; if there are too few, search the web by subject code."""
+    prof = _get_profile(db, user)
+    grouped, mods = _bank_for_subject(db, sub.id)
+    stored = sum(g["total_questions"] for g in grouped)
+    if stored >= 10:
+        return {"modules": grouped, "mods": mods, "source": "past_papers", "stored": stored, "web": 0}
+    web = await find_past_questions_online(
+        db, prof.ai_enabled, sub.code, sub.name,
+        [{"number": m.module_number, "title": m.title} for m in mods], refresh=refresh,
+    )
+    if not web["found"]:
+        return {"modules": grouped, "mods": mods, "source": "past_papers" if stored else "none", "stored": stored, "web": 0}
+    merged = group_question_bank_by_module(
+        [{"id": q["id"], "module_number": g["module_number"], "q_number": q["q_number"], "part": q["part"], "text": q["text"],
+          "marks": q["marks"], "topic": q["topic"], "exam_label": (q["years"] or [""])[0]}
+         for g in grouped for q in g["questions"]]
+        + [{"id": f"web-{i}", "module_number": r["module_number"], "q_number": "", "part": "", "text": r["text"],
+            "marks": r["marks"], "topic": r["topic"], "exam_label": r.get("exam", "")} for i, r in enumerate(web["questions"])]
+    )
+    return {"modules": merged, "mods": mods, "source": "mixed" if stored else "web", "stored": stored, "web": len(web["questions"])}
+
+
 @router.get("/ai/practice-paper/{subject_id}")
-def generate_practice_paper(subject_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """S14: Mock paper in scheme format from the module question bank."""
+async def generate_practice_paper(subject_id: int, refresh: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Mock paper built from real past-paper questions (stored ones, else found online by subject code)."""
     sub = db.get(Subject, subject_id)
     if not sub:
         raise HTTPException(status_code=404, detail="Subject not found")
-    items = db.query(QuestionItem).filter(
-        QuestionItem.subject_id == subject_id, QuestionItem.is_deleted == False, QuestionItem.status == "Published"
-    ).limit(10).all()
-    return {
-        "subject": sub.name,
-        "code": sub.code,
-        "format": "VTU 5-Module Pattern (100 marks)",
-        "questions": [
-            {"q_number": q.q_number, "part": q.part, "text": q.text, "marks": q.marks, "topic": q.topic}
-            for q in items
-        ],
+    bank = await _bank_with_web_fallback(db, user, sub, refresh)
+    title_of = {m.module_number: m.title for m in bank["mods"]}
+    sections = []
+    for g in sorted(bank["modules"], key=lambda x: x["module_number"])[:5]:
+        pool = [dict(q) for q in g["questions"]]
+        a, b = _pick_choice(pool), _pick_choice(pool)
+        choices = [c for c in (a, b) if c]
+        if not choices:
+            continue
+        sections.append({
+            "module_number": g["module_number"],
+            "title": title_of.get(g["module_number"], ""),
+            "choices": [
+                {
+                    "label": f"Q{2 * len(sections) + i + 1}",
+                    "marks": sum(int(q.get("marks") or 10) for q in c),
+                    "parts": [{"text": q["text"], "marks": q["marks"], "topic": q.get("topic", ""),
+                               "repeat_count": q.get("repeat_count", 1), "years": [y for y in q.get("years", []) if y]} for q in c],
+                }
+                for i, c in enumerate(choices)
+            ],
+        })
+    if not sections:
+        msg = ("No past question papers are uploaded for this subject yet, and none could be found online right now. "
+               "Try again in a little while, or ask your admin to upload papers.")
+        return {"subject": sub.name, "code": sub.code, "sections": [], "source": "none", "note": msg}
+    notes = {
+        "past_papers": "Built from past question papers uploaded for this subject. Most repeated questions come first.",
+        "mixed": f"Built from {bank['stored']} uploaded past-paper questions plus {bank['web']} found online by subject code {sub.code}.",
+        "web": f"No past papers were uploaded, so these questions were found online by subject code {sub.code}. Please verify against your official papers.",
     }
+    return {
+        "subject": sub.name, "code": sub.code, "format": "Answer any ONE full question from each module",
+        "total_marks": sum(max(c["marks"] for c in s["choices"]) for s in sections),
+        "sections": sections, "source": bank["source"], "note": notes.get(bank["source"], ""),
+    }
+
+
+@router.get("/ai/find-past-questions/{subject_id}")
+async def find_past_questions(subject_id: int, refresh: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Question bank lookup: stored past questions, plus an online search by subject code when there are too few."""
+    sub = db.get(Subject, subject_id)
+    if not sub:
+        raise HTTPException(status_code=404, detail="Subject not found")
+    bank = await _bank_with_web_fallback(db, user, sub, refresh)
+    return {"source": bank["source"], "web_count": bank["web"], "question_bank": bank["modules"]}
 
 
 @router.post("/ai/answer-check")

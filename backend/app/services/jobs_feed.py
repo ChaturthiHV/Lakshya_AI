@@ -1,6 +1,7 @@
 """Adzuna off-campus job feed sync and Google Drive / YouTube / Course link checker."""
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timezone
 from typing import Any
 
@@ -8,8 +9,10 @@ import httpx
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
-from ..models import Course, JobFeedSettings, NoteResource, OffCampusOpening, YouTubeLink
+from ..models import CareerGoal, Course, JobFeedSettings, NoteResource, OffCampusOpening, StudentProfile, YouTubeLink
+from .ai_service import _get_cached, _hash_input, _save_cache, discover_openings_online
 from .parsers import build_drive_urls
+from .scheduler import today_ist
 
 
 async def check_single_url(url: str) -> bool:
@@ -132,3 +135,74 @@ async def sync_adzuna_jobs(db: Session) -> dict[str, Any]:
         "calls_used_this_month": cfg.calls_used_this_month,
         "calls_remaining": max(0, settings.adzuna_monthly_limit - cfg.calls_used_this_month),
     }
+
+
+def goals_in_use(db: Session) -> list[CareerGoal]:
+    """Career goals that at least one student has picked (so we only search what is needed)."""
+    ids: set[int] = set()
+    for prof in db.query(StudentProfile).all():
+        ids.update(int(i) for i in (prof.career_goal_ids or []) if i)
+        if prof.career_goal_id:
+            ids.add(prof.career_goal_id)
+    if not ids:
+        return []
+    return db.query(CareerGoal).filter(CareerGoal.id.in_(ids), CareerGoal.is_deleted == False).all()  # noqa: E712
+
+
+def _upsert_openings(db: Session, goal_id: int, found: list[dict[str, Any]]) -> tuple[int, int]:
+    added = updated = 0
+    for o in found:
+        ext = hashlib.sha1(f"{o['company'].lower()}|{o['title'].lower()}|{goal_id}".encode()).hexdigest()[:40]
+        row = db.query(OffCampusOpening).filter(OffCampusOpening.external_id == ext).first()
+        if row:
+            before = (row.salary_display, row.interview_date, row.closing_date, row.url, row.description)
+            row.salary_display, row.interview_date, row.closing_date = o["package"], o["interview_date"], o["closing_date"]
+            row.url, row.description, row.location = o["url"], o["description"] or row.description, o["location"]
+            row.is_deleted, row.status = False, "Published"
+            if before != (row.salary_display, row.interview_date, row.closing_date, row.url, row.description):
+                updated += 1
+        else:
+            db.add(OffCampusOpening(
+                source="ai", external_id=ext, goal_id=goal_id, title=o["title"], company=o["company"],
+                location=o["location"], salary_display=o["package"], url=o["url"], description=o["description"],
+                closing_date=o["closing_date"], interview_date=o["interview_date"], status="Published",
+            ))
+            added += 1
+    db.commit()
+    return added, updated
+
+
+MIN_COMPANIES = 10
+
+
+async def sync_ai_openings(
+    db: Session,
+    goals: list[CareerGoal],
+    force: bool = False,
+    skills: list[str] | None = None,
+    skills_key: str = "",
+) -> dict[str, Any]:
+    """AI + web search for real off-campus openings per career goal (10-15 companies each). New ones are added, known
+    ones are updated (package, interview date, closing date, JD). Each goal is searched at most once a day unless forced.
+    When `skills` (what the student already knows) is given, an extra skills-based search runs once a day per student."""
+    today_iso = today_ist().isoformat()
+    added = updated = searched = 0
+    for goal in goals:
+        for kind in ("goal", "skills"):
+            if kind == "skills" and not skills:
+                continue
+            marker = _hash_input("openings_day", today_iso, f"{goal.id}:{kind}:{skills_key if kind == 'skills' else ''}")
+            if not force and _get_cached(db, marker):
+                continue
+            found = await discover_openings_online(goal.name, today_iso, skills=skills if kind == "skills" else None)
+            if found is None:  # AI/search unavailable: don't mark the day as done, try again later
+                continue
+            if len(found) < MIN_COMPANIES:  # too short a list: widen to closely related entry-level roles
+                more = await discover_openings_online(goal.name, today_iso, skills=skills, broaden=True) or []
+                have = {(f["company"].lower(), f["title"].lower()) for f in found}
+                found += [m for m in more if (m["company"].lower(), m["title"].lower()) not in have]
+            searched += 1
+            a, u = _upsert_openings(db, goal.id, found[:15])
+            added, updated = added + a, updated + u
+            _save_cache(db, marker, "openings_day", today_iso, marker, {"count": len(found)}, "marker")
+    return {"goals_searched": searched, "added": added, "updated": updated}

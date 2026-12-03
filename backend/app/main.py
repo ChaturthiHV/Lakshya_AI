@@ -30,6 +30,16 @@ async def lifespan(_app: FastAPI):
                 conn.execute(text("ALTER TABLE student_profiles ADD COLUMN profile_completed BOOLEAN NOT NULL DEFAULT 0"))
             if "career_goal_ids" not in cols:
                 conn.execute(text("ALTER TABLE student_profiles ADD COLUMN career_goal_ids JSON NOT NULL DEFAULT '[]'"))
+    if "subjects" in insp.get_table_names():
+        scols = {c["name"] for c in insp.get_columns("subjects")}
+        if "priority" not in scols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE subjects ADD COLUMN priority INTEGER NOT NULL DEFAULT 5"))
+    if "off_campus_openings" in insp.get_table_names():
+        ocols = {c["name"] for c in insp.get_columns("off_campus_openings")}
+        if "interview_date" not in ocols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE off_campus_openings ADD COLUMN interview_date VARCHAR(20)"))
     if "subject_resources" in insp.get_table_names():
         rcols = {c["name"] for c in insp.get_columns("subject_resources")}
         if "url" not in rcols:

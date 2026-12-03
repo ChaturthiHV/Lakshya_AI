@@ -54,12 +54,11 @@ def test_student_study_career_and_planning_flows(db_and_client):
     assert subs.status_code == 200
     assert len(subs.json()) >= 4
 
-    # AI opt-out works and falls back gracefully
-    client.put("/api/auth/consent", headers=h, json={"consent_accepted": True, "ai_enabled": False})
+    # AI is always on; trying to switch it off has no effect, and explain still works (offline fallback without a key)
+    consent = client.put("/api/auth/consent", headers=h, json={"consent_accepted": True, "ai_enabled": False})
+    assert consent.json()["ai_enabled"] is True
     exp = client.post("/api/student/academic/ai/explain", headers=h, json={"module_id": 3, "topic": "Normalisation"})
     assert exp.status_code == 200
-    assert exp.json()["ai_used"] is False
-    assert "Module 3 notes" in exp.json()["source"]
 
     # Diagnostic quiz grades & overrides skill claim
     quiz = client.get("/api/student/career/diagnostic/1", headers=h).json()

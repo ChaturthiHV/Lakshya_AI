@@ -295,7 +295,7 @@ class SubjectReq(BaseModel):
     description: str = ""
     subject_type: str = "Theory"
     is_elective: bool = False
-    exam_date: Optional[str] = None
+    priority: int = Field(default=5, ge=1, le=10)
     status: str = "Draft"
 
 
@@ -376,7 +376,7 @@ def admin_list_subjects(include_deleted: bool = False, admin: User = Depends(req
             "description": s.description,
             "subject_type": s.subject_type,
             "is_elective": s.is_elective,
-            "exam_date": s.exam_date,
+            "priority": s.priority,
             "status": s.status,
             "is_deleted": s.is_deleted,
             "modules": [{"id": m.id, "module_number": m.module_number, "title": m.title, "description": m.description, "topics": m.topics, "estimated_hours": m.estimated_hours, "status": m.status} for m in mods],
@@ -687,6 +687,7 @@ class OpeningReq(BaseModel):
     url: str = ""
     description: str = ""
     closing_date: Optional[str] = None
+    interview_date: Optional[str] = None
     status: str = "Published"
 
 

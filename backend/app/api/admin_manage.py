@@ -426,12 +426,12 @@ class GroupReq(BaseModel):
     description: str = ""
     subject_type: str = "Theory"
     is_elective: bool = False
-    exam_date: Optional[str] = None
+    priority: int = Field(default=5, ge=1, le=10)
     status: str = "Published"
     branch_ids: list[int] = Field(min_length=1)
 
 
-_SHARED = ("code", "name", "semester", "credits", "description", "subject_type", "is_elective", "exam_date")
+_SHARED = ("code", "name", "semester", "credits", "description", "subject_type", "is_elective", "priority")
 
 
 def _group_out(db: Session, g: list[Subject]) -> dict:
@@ -441,7 +441,7 @@ def _group_out(db: Session, g: list[Subject]) -> dict:
     return {
         "id": pid, "ids": [x.id for x in g], "code": primary.code, "name": primary.name, "semester": primary.semester,
         "credits": primary.credits, "description": primary.description, "subject_type": primary.subject_type,
-        "is_elective": primary.is_elective, "exam_date": primary.exam_date, "status": primary.status,
+        "is_elective": primary.is_elective, "priority": primary.priority, "status": primary.status,
         "is_deleted": primary.is_deleted,
         "branches": [{"subject_id": x.id, "branch_id": x.branch_id, "code": br.get(x.branch_id, "?")} for x in g],
         "modules": db.query(Module).filter(Module.subject_id == pid, Module.is_deleted == False).count(),  # noqa: E712
@@ -470,7 +470,7 @@ def create_subject_group(req: GroupReq, admin: User = Depends(require_admin), db
     for b in branches:
         sub = Subject(scheme_id=b.scheme_id, branch_id=b.id, semester=req.semester, code=code, name=req.name.strip(),
                       credits=req.credits, description=req.description, subject_type=req.subject_type,
-                      is_elective=req.is_elective, exam_date=req.exam_date or None, status=req.status)
+                      is_elective=req.is_elective, priority=req.priority, status=req.status)
         db.add(sub)
         db.flush()
         if first is None:
@@ -502,7 +502,8 @@ def update_subject_group(subject_id: int, req: GroupReq, admin: User = Depends(r
     old = {"code": primary.code, "name": primary.name, "credits": primary.credits}
     for m in members:
         m.code, m.name, m.semester, m.credits = code, req.name.strip(), req.semester, req.credits
-        m.description, m.subject_type, m.is_elective, m.exam_date = req.description, req.subject_type, req.is_elective, req.exam_date or None
+        m.description, m.subject_type, m.is_elective = req.description, req.subject_type, req.is_elective
+        m.priority = req.priority
         m.status = req.status
         log_edit(db, "subjects", m.id, "edit", admin.id, old, {"code": code, "name": m.name, "credits": m.credits})
     have = {m.branch_id: m for m in members}
@@ -510,7 +511,7 @@ def update_subject_group(subject_id: int, req: GroupReq, admin: User = Depends(r
         br = db.get(Branch, bid)
         new = Subject(scheme_id=br.scheme_id, branch_id=bid, semester=req.semester, code=code, name=req.name.strip(),
                       credits=req.credits, description=req.description, subject_type=req.subject_type,
-                      is_elective=req.is_elective, exam_date=req.exam_date or None, status=req.status)
+                      is_elective=req.is_elective, priority=req.priority, status=req.status)
         db.add(new)
         db.flush()
         _clone_content(db, primary, new)

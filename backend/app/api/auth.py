@@ -1,4 +1,4 @@
-"""Authentication, consent & AI opt-out, student profile, and account deletion (S1-S3, A8, AD1)."""
+"""Authentication, consent, student profile, and account deletion (S1-S3, A8, AD1)."""
 
 from datetime import datetime, timezone
 import secrets
@@ -39,7 +39,7 @@ CONSENT_TEXT = (
     "translate study material, extract calendar/JD skills, and answer Copilot questions. "
     "Only a pseudonym ID and study/skill data are sent to Gemini—never your name, email, CGPA, or backlogs. "
     "Free-tier content sent to Gemini may be processed by Google under AI Studio terms. "
-    "You can switch AI off at any time; planning, MCQs, and keyword matching keep working offline."
+    "AI is built into the app; if it is briefly unavailable, planning, MCQs, and keyword matching keep working offline."
 )
 
 
@@ -291,7 +291,7 @@ def register_student(request: Request, req: StudentRegisterReq = Body(...), db: 
         user_id=user.id,
         consent_accepted=req.consent_accepted,
         consent_at=datetime.now(timezone.utc) if req.consent_accepted else None,
-        ai_enabled=req.ai_enabled,
+        ai_enabled=True,
         college_id=college_id,
         scheme_id=scheme_id,
         branch_id=branch.id if branch else None,
@@ -379,7 +379,7 @@ def update_consent(req: ConsentReq, user: User = Depends(get_current_user), db: 
     if not prof:
         raise HTTPException(status_code=404, detail="Profile not found")
     prof.consent_accepted = req.consent_accepted
-    prof.ai_enabled = req.ai_enabled
+    prof.ai_enabled = True  # AI cannot be switched off
     if req.consent_accepted:
         prof.consent_at = datetime.now(timezone.utc)
     db.commit()

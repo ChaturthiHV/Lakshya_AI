@@ -1,7 +1,7 @@
 # Lakshya AI — Academic and Career Balance Planner
 
 One app with two dashboards:
-- **Student Dashboard**: Auto-loaded subjects (VTU / Autonomous), embedded Google Drive notes & YouTube videos, AI concept explainer / quiz / regional translation (with opt-out & pseudonym ID privacy), question bank with repeat counts, claimed vs verified skills, NetworkX prerequisite graph, on-campus drives & Campus Fit, off-campus openings, paste-a-JD analyzer, top 10 free courses, project recommender, dynamic calendar (PDF/Image/ICS/CSV upload with review screen), 7-layer IST daily timetable, life-event rescheduling with preview & undo, time budget feasibility, and Copilot.
+- **Student Dashboard**: Auto-loaded subjects (VTU / Autonomous), embedded Google Drive notes & YouTube videos, AI concept explainer / quiz / regional translation (always on, with pseudonym ID privacy), question bank with repeat counts, claimed vs verified skills, NetworkX prerequisite graph, on-campus drives & Campus Fit, off-campus openings, paste-a-JD analyzer, top 10 free courses, project recommender, dynamic calendar (PDF/Image/ICS/CSV upload with review screen), 7-layer IST daily timetable, life-event rescheduling with preview & undo, time budget feasibility, and Copilot.
 - **Admin Dashboard**: Role-gated (`college_admin`, `super_admin`), Add/Edit/Hide/Soft-Delete (30 days)/Restore, dependents warning, cascading hide, edit history & undo, Drive notes + Extract Text for AI, question paper extraction & side-by-side review screen, cycle-checked prerequisites, anonymous placement analytics, reports inbox, bulk CSV dry-run, link checker, college calendar & section timetables.
 
 ## Local Development

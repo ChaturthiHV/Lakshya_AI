@@ -127,7 +127,7 @@ export function AdminContentPage() {
   const [depWarn, setDepWarn] = useState(null)
 
   const [branchList, setBranchList] = useState([])
-  const blankSub = { branch_ids: [], semester: 4, code: '', name: '', credits: 4, description: '', subject_type: 'Theory', exam_date: '', status: 'Published' }
+  const blankSub = { branch_ids: [], semester: 4, code: '', name: '', credits: 4, description: '', subject_type: 'Theory', priority: 5, status: 'Published' }
   const [subForm, setSubForm] = useState(blankSub)
   const [editId, setEditId] = useState(null)
   const [paperForm, setPaperForm] = useState({ title: '', drive_url: '', exam_month: 'Dec', exam_year: 2025, raw_text: '' })
@@ -164,7 +164,7 @@ export function AdminContentPage() {
     setEditId(r.id)
     setSubForm({
       branch_ids: r.branches.map((b) => b.branch_id), semester: r.semester, code: r.code, name: r.name,
-      credits: r.credits, description: r.description || '', subject_type: r.subject_type, exam_date: r.exam_date || '', status: r.status,
+      credits: r.credits, description: r.description || '', subject_type: r.subject_type, priority: r.priority ?? 5, status: r.status,
     })
     setAddModal(true)
   }
@@ -175,7 +175,7 @@ export function AdminContentPage() {
   const createSub = async (e) => {
     e.preventDefault()
     if (!subForm.branch_ids.length) return toast('Pick at least one branch')
-    const body = { ...subForm, semester: Number(subForm.semester), credits: Number(subForm.credits), exam_date: subForm.exam_date || null }
+    const body = { ...subForm, semester: Number(subForm.semester), credits: Number(subForm.credits), priority: Number(subForm.priority) || 5 }
     try {
       await api(editId ? `/api/admin/academic/subject-groups/${editId}` : '/api/admin/academic/subject-groups', { method: editId ? 'PUT' : 'POST', body })
       setAddModal(false)
@@ -333,14 +333,19 @@ export function AdminContentPage() {
               </div>
               <input type="number" min={0} max={30} title="Credits" placeholder="Credits" className="col-span-2" value={subForm.credits} onChange={(e) => setSubForm({ ...subForm, credits: e.target.value })} />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <select value={subForm.subject_type} onChange={(e) => setSubForm({ ...subForm, subject_type: e.target.value })}>
-                <option>Theory</option>
-                <option>Lab</option>
-                <option>Non-credit</option>
+            <select value={subForm.subject_type} onChange={(e) => setSubForm({ ...subForm, subject_type: e.target.value })}>
+              <option>Theory</option>
+              <option>Lab</option>
+              <option>Non-credit</option>
+            </select>
+            <label className="grid gap-1 text-sm font-semibold">
+              Study priority (1 = low, 10 = high). Students see this but cannot change it.
+              <select value={subForm.priority} onChange={(e) => setSubForm({ ...subForm, priority: Number(e.target.value) })}>
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                  <option key={n} value={n}>{n}{n === 5 ? ' (default)' : ''}</option>
+                ))}
               </select>
-              <input type="date" title="Exam date" value={subForm.exam_date} onChange={(e) => setSubForm({ ...subForm, exam_date: e.target.value })} />
-            </div>
+            </label>
             <textarea rows={3} placeholder="Subject description" value={subForm.description} onChange={(e) => setSubForm({ ...subForm, description: e.target.value })} />
             <select value={subForm.status} onChange={(e) => setSubForm({ ...subForm, status: e.target.value })}>
               <option value="Draft">Draft</option>

@@ -11,6 +11,10 @@ export function JobsPage() {
   const [coursesData, setCoursesData] = useState(null)
   const [projects, setProjects] = useState([])
   const [goalId, setGoalId] = useState(null)
+  const [openBusy, setOpenBusy] = useState(false)
+  const [openNote, setOpenNote] = useState('')
+  const [openJd, setOpenJd] = useState(null)
+  const [autoTried, setAutoTried] = useState(false)
   const [focusSkills, setFocusSkills] = useState([])
   const [courseBusy, setCourseBusy] = useState(false)
   const [projBusy, setProjBusy] = useState(false)
@@ -39,7 +43,7 @@ export function JobsPage() {
     const q = buildCareerQuery(goalId, focusSkills, false)
     const [dr, op, co, pr] = await Promise.all([
       api('/api/student/career/drives'),
-      api('/api/student/career/openings'),
+      api(`/api/student/career/openings${goalId ? `?goal_id=${goalId}` : ''}`),
       api(`/api/student/career/courses${q}`),
       api(`/api/student/career/projects${q}`),
     ])
@@ -53,7 +57,36 @@ export function JobsPage() {
     load()
   }, [user])
 
+  // First time the Off-campus tab is opened with a short list, search automatically (once).
+  useEffect(() => {
+    if (user && tab === 1 && !autoTried && openings.length < 10) {
+      setAutoTried(true)
+      findNewOpenings()
+    }
+  }, [user, tab, openings.length])
+
   if (!user) return <Empty t="Opportunities" d="Sign in to view on-campus drives, off-campus openings, paste a JD, AI free courses & upcoming cohorts, and AI project recommendations." />
+
+  const findNewOpenings = async () => {
+    setOpenBusy(true)
+    setOpenNote('')
+    try {
+      const res = await api(`/api/student/career/openings/refresh${goalId ? `?goal_id=${goalId}` : ''}`, { method: 'POST' })
+      setOpenings(await api(`/api/student/career/openings${goalId ? `?goal_id=${goalId}` : ''}`))
+      setOpenNote(
+        res.goals_searched === 0
+          ? 'Already checked today. New openings and interview dates are picked up every morning.'
+          : `Found ${res.added} new and updated ${res.updated} opening(s).`
+      )
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setOpenBusy(false)
+    }
+  }
+
+  const prettyDay = (iso) =>
+    new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 
   const applyCareerFilter = async (nextGoalId, nextFocusSkills) => {
     setGoalId(nextGoalId)
@@ -329,29 +362,94 @@ export function JobsPage() {
       )}
 
       {tab === 1 && (
-        <div className="grid g2">
-          {openings.map((o) => (
-            <div key={o.id} className="card lift">
-              <div className="flex justify-between items-start gap-2">
-                <div>
-                  <h3 className="mb-0">{o.title}</h3>
-                  <small className="mut">
-                    {o.company} · {o.location} · {o.source}
-                  </small>
-                </div>
-                <span className={`chip ${o.salary_display === 'Not listed' ? '' : 'ok'}`}>
-                  Salary: {o.salary_display}
-                </span>
-              </div>
-              <p className="text-sm my-2">{o.gap.match_label}</p>
-              <Bar pct={o.gap.total_count ? (o.gap.matched_count / o.gap.total_count) * 100 : 0} color="var(--ac2)" />
-              {o.url && (
-                <a className="btn s mt-3" href={o.url} target="_blank" rel="noreferrer">
-                  Open listing
-                </a>
-              )}
+        <div className="grid gap-4">
+          <div className="card flex items-center justify-between gap-3 flex-wrap">
+            <div>
+              <h3 className="mb-0">
+                Off-campus openings{openings.length ? ` · ${openings.length} companies` : ''}
+              </h3>
+              <small className="mut">
+                Matched to your career goal and the skills you already know, best match first. Package and interview dates
+                are shown when announced. Updated every morning.
+              </small>
+              {openNote && <small className="block mt-1 font-semibold">{openNote}</small>}
             </div>
-          ))}
+            <button type="button" className="btn s" disabled={openBusy} onClick={findNewOpenings}>
+              {openBusy ? 'Searching...' : 'Find new openings'}
+            </button>
+          </div>
+
+          {!openings.length && (
+            <div className="card text-sm mut">
+              No open roles yet for your goal. Tap &quot;Find new openings&quot; (pick a career goal first).
+            </div>
+          )}
+
+          <div className="grid g2">
+            {openings.map((o) => (
+              <div key={o.id} className="card grid gap-3 content-start">
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <h3 className="mb-0">{o.title}</h3>
+                    <small className="mut">
+                      {o.company} · {o.location}
+                    </small>
+                  </div>
+                  <div className="flex gap-1.5 flex-wrap justify-end">
+                    {o.is_new && <span className="chip ok">New</span>}
+                    {o.gap.total_count > 0 && (
+                      <span className={`chip ${o.skill_match_pct >= 60 ? 'ok' : o.skill_match_pct >= 30 ? 'warn' : ''}`}>
+                        {o.skill_match_pct}% skill match
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-sm">
+                  <div>
+                    <span className="text-xs font-bold uppercase tracking-wide mut block">Package</span>
+                    <b>{o.salary_display}</b>
+                  </div>
+                  <div>
+                    <span className="text-xs font-bold uppercase tracking-wide mut block">Interview / drive</span>
+                    <b>{o.interview_date ? prettyDay(o.interview_date) : 'Not announced yet'}</b>
+                  </div>
+                  {o.closing_date && (
+                    <div className="col-span-2">
+                      <span className="text-xs font-bold uppercase tracking-wide mut block">Apply by</span>
+                      <b>{prettyDay(o.closing_date)}</b>
+                    </div>
+                  )}
+                </div>
+
+                {o.description && (
+                  <div className="text-sm">
+                    <span className={openJd === o.id ? '' : 'line-clamp-3'}>{o.description}</span>
+                    <button type="button" className="block text-xs font-bold underline mt-1" onClick={() => setOpenJd(openJd === o.id ? null : o.id)}>
+                      {openJd === o.id ? 'Show less' : 'Read full description'}
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid gap-1">
+                  <small className="mut">
+                    {o.gap.match_label}
+                    {o.gap.matched_skills.length > 0 ? ` · You know: ${o.gap.matched_skills.map((m) => m.name).join(', ')}` : ''}
+                  </small>
+                  <Bar pct={o.gap.total_count ? (o.gap.matched_count / o.gap.total_count) * 100 : 0} color="var(--ac2)" />
+                </div>
+
+                {o.url && (
+                  <div>
+                    <a className="btn s" href={o.url} target="_blank" rel="noreferrer">
+                      Apply on company page
+                    </a>
+                  </div>
+                )}
+                {o.source === 'ai' && <small className="mut">Found by AI search. Please confirm details on the company page.</small>}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

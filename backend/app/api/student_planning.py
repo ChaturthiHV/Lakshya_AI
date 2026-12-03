@@ -46,13 +46,15 @@ from ..services.parsers import (
     parse_timetable_csv_bytes,
     validate_calendar_row,
 )
+from ..services.student_dates import (
+    CIE_TYPES, EXAM_TYPES, next_date_for_subject, student_academic_events, upcoming,
+)
 from ..services.scheduler import (
     IST,
     PlannerConfig,
     build_day_layers,
     compute_balance_and_clash,
     compute_estimate_correction,
-    compute_subject_priority,
     compute_time_budget_feasibility,
     days_until,
     fill_free_slots_with_tasks,
@@ -89,6 +91,7 @@ def _get_profile(db: Session, user: User) -> StudentProfile:
     prof = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
     if not prof:
         raise HTTPException(status_code=404, detail="Profile not found")
+    prof.ai_enabled = True  # AI is built into the app and always on
     return prof
 
 
@@ -200,27 +203,12 @@ def _dashboard_context(db: Session, user: User) -> dict[str, Any]:
     subjects = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published").all()
     states = {st.subject_id: st for st in db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()}
 
-    exam_dates: list[str] = []
-    subject_cards = []
-    for sub in subjects:
-        st = states.get(sub.id)
-        ex = (st.exam_date if st and st.exam_date else sub.exam_date)
-        if ex:
-            exam_dates.append(ex)
-        mods = db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False).all()
-        done_ids = set(st.completed_module_ids if st else [])
-        pr = compute_subject_priority(
-            difficulty=st.difficulty if st else "Medium",
-            internal_marks=st.internal_marks if st else None,
-            exam_date=ex,
-            total_modules=len(mods),
-            completed_modules=len([m for m in mods if m.id in done_ids]),
-            weak_topics_count=len(st.weak_topics if st else []),
-            quiz_accuracy=st.quiz_accuracy if st else None,
-            ref_date=today,
-            cfg=cfg,
-        )
-        subject_cards.append({"id": sub.id, "name": sub.name, "code": sub.code, "exam_date": ex, "priority": pr})
+    my_events = student_academic_events(db, user.id)
+    exam_dates = [e["date"] for e in my_events if e["event_type"] in (EXAM_TYPES | CIE_TYPES)]
+    subject_cards = [
+        {"id": sub.id, "name": sub.name, "code": sub.code, "priority": int(sub.priority)}
+        for sub in subjects
+    ]
 
     drives = db.query(Drive).filter(Drive.is_deleted == False, Drive.status == "Published").all()
     regs = {r.drive_id for r in db.query(StudentDriveRegistration).filter(StudentDriveRegistration.user_id == user.id).all()}
@@ -228,12 +216,9 @@ def _dashboard_context(db: Session, user: User) -> dict[str, Any]:
 
     balance = compute_balance_and_clash(exam_dates, drive_dates, ref_date=today, cfg=cfg)
 
-    upcoming_exams = [
-        {**s, "days_left": days_until(s["exam_date"], today)}
-        for s in subject_cards
-        if s["exam_date"] and (days_until(s["exam_date"], today) or -1) >= 0
-    ]
-    upcoming_exams.sort(key=lambda x: x["days_left"])
+    upcoming_exams = [{**e, "name": e["title"], "code": e["subject_code"]} for e in upcoming(my_events, today, EXAM_TYPES)]
+    upcoming_cies = upcoming(my_events, today, CIE_TYPES)
+    upcoming_deadlines = upcoming(my_events, today)[:6]
 
     upcoming_drives = [
         {"id": d.id, "company": d.company_name, "role": d.role, "drive_date": d.drive_date, "days_left": days_until(d.drive_date, today)}
@@ -245,14 +230,15 @@ def _dashboard_context(db: Session, user: User) -> dict[str, Any]:
     all_tasks = db.query(TaskItem).filter(TaskItem.user_id == user.id).order_by(TaskItem.scheduled_date, TaskItem.start_time).all()
     today_iso = today.isoformat()
     today_tasks = [t for t in all_tasks if t.scheduled_date == today_iso]
-    if not today_tasks:
-        today_tasks = all_tasks[:6]
 
     done_count = sum(1 for t in all_tasks if t.status == "done")
     missed_count = sum(1 for t in all_tasks if t.status == "missed")
     total_count = len(all_tasks)
-    completion_pct = round(done_count / total_count * 100) if total_count else 100
-    risk_status = "On track" if completion_pct >= 65 and missed_count <= 2 else ("At risk" if completion_pct >= 40 else "Behind")
+    if total_count:
+        completion_pct = round(done_count / total_count * 100)
+        risk_status = "On track" if completion_pct >= 65 and missed_count <= 2 else ("At risk" if completion_pct >= 40 else "Behind")
+    else:  # nothing planned yet: don't invent a score
+        completion_pct, risk_status = None, None
 
     # Week strip (M..S)
     week_start = today - timedelta(days=today.weekday())
@@ -266,15 +252,35 @@ def _dashboard_context(db: Session, user: User) -> dict[str, Any]:
         (InAppNotice.user_id == user.id) | (InAppNotice.college_id == prof.college_id)
     ).order_by(InAppNotice.created_at.desc()).limit(10).all()
 
-    subject_cards.sort(key=lambda x: -x["priority"])
+    subject_cards.sort(key=lambda x: (-x["priority"], x["code"]))
+
+    # Real progress numbers (counts the student actually did; nothing estimated)
+    chapters_total = chapters_done = 0
+    for sub in subjects:
+        mod_ids = {m.id for m in db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False, Module.status == "Published").all()}  # noqa: E712
+        st = states.get(sub.id)
+        chapters_total += len(mod_ids)
+        chapters_done += len(mod_ids & set(st.completed_module_ids if st else []))
+    week_ids = {(week_start + timedelta(days=i)).isoformat() for i in range(7)}
+    week_tasks = [t for t in all_tasks if t.scheduled_date in week_ids]
 
     return {
+        "progress": {
+            "chapters_done": chapters_done,
+            "chapters_total": chapters_total,
+            "week_tasks_done": sum(1 for t in week_tasks if t.status == "done"),
+            "week_tasks_total": len(week_tasks),
+        },
         "balance": balance,
         "risk_status": risk_status,
         "completion_pct": completion_pct,
         "next_exam": upcoming_exams[0] if upcoming_exams else None,
+        "next_cie": upcoming_cies[0] if upcoming_cies else None,
+        "upcoming_deadlines": upcoming_deadlines,
+        "has_calendar": bool(my_events),
         "next_drive": upcoming_drives[0] if upcoming_drives else None,
         "top_subject": subject_cards[0] if subject_cards else None,
+        "priority_subjects": subject_cards[:5],
         "today_tasks": [
             {
                 "id": t.id,
@@ -325,7 +331,7 @@ def get_calendar(user: User = Depends(get_current_user), db: Session = Depends(g
 
     return {
         "events": events,
-        "exams": [{"id": s.id, "title": f"{s.name} exam", "event_type": "theory exam", "start_date": s.exam_date, "end_date": s.exam_date} for s in subjects if s.exam_date],
+        "exams": [],
         "drives": [{"id": d.id, "title": f"{d.company_name} drive ({d.role})", "event_type": "drive", "start_date": d.drive_date, "end_date": d.drive_date} for d in drives if d.drive_date],
         "tasks": [{"id": t.id, "title": t.title, "kind": t.kind, "scheduled_date": t.scheduled_date, "status": t.status} for t in tasks],
         "event_types": EVENT_TYPES,
@@ -781,6 +787,7 @@ def generate_weekly_roadmap(user: User = Depends(get_current_user), db: Session 
     subjects = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published").all()
     states = {st.subject_id: st for st in db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()}
 
+    my_events = student_academic_events(db, user.id)
     academic_pool = []
     for sub in subjects:
         st = states.get(sub.id)
@@ -793,8 +800,8 @@ def generate_weekly_roadmap(user: User = Depends(get_current_user), db: Session 
                 "subject_id": sub.id,
                 "module_id": next_mod.id,
                 "duration": int(min(90, next_mod.estimated_hours * 20)),
-                "hard_deadline": st.exam_date if st and st.exam_date else sub.exam_date,
-                "priority": 8.0,
+                "hard_deadline": next_date_for_subject(my_events, sub.code, today),
+                "priority": float(sub.priority),
             })
 
     drives = db.query(Drive).filter(Drive.is_deleted == False, Drive.status == "Published").all()

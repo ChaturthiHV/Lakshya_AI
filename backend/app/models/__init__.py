@@ -148,6 +148,8 @@ class Subject(AdminEntityMixin, Base):
     subject_type: Mapped[str] = mapped_column(String(20), default="Theory", nullable=False)  # Theory | Lab | Non-credit
     is_elective: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     exam_date: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Study priority 1 (low) .. 10 (high). Set by an admin only; students see it read-only.
+    priority: Mapped[int] = mapped_column(Integer, default=5, nullable=False, server_default="5")
 
     modules: Mapped[list["Module"]] = relationship(back_populates="subject", cascade="all, delete-orphan")
 
@@ -359,6 +361,7 @@ class OffCampusOpening(AdminEntityMixin, Base):
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     extracted_skill_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     closing_date: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    interview_date: Mapped[str | None] = mapped_column(String(20), nullable=True)  # interview / walk-in / drive date, if announced
 
 
 class Course(AdminEntityMixin, Base):

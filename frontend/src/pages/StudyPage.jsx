@@ -52,6 +52,9 @@ export function StudyPage() {
 
   // Question Bank & History
   const [practicePaper, setPracticePaper] = useState(null)
+  const [paperBusy, setPaperBusy] = useState(false)
+  const [foundBank, setFoundBank] = useState(null) // question bank incl. questions found online
+  const [bankBusy, setBankBusy] = useState(false)
   const [subHistory, setSubHistory] = useState(null)
 
   const load = async () => {
@@ -84,6 +87,7 @@ export function StudyPage() {
       setQuizRes(null)
       setRevision(null)
       setPracticePaper(null)
+      setFoundBank(null)
       setPreviewNoteId(null)
     }
     loadSubjectHistory(id)
@@ -99,13 +103,6 @@ export function StudyPage() {
     setQuizRes(null)
     setQuizAns({})
     setPreviewNoteId(null)
-  }
-
-  const updateInputs = async (subId, patch) => {
-    await api(`/api/student/academic/subjects/${subId}/inputs`, { method: 'PUT', body: patch })
-    toast('Subject priority updated')
-    load()
-    if (detail?.id === subId) openSubject(subId, true)
   }
 
   const toggleMod = async (mod) => {
@@ -218,9 +215,31 @@ export function StudyPage() {
     }
   }
 
-  const loadPractice = async () => {
-    const res = await api(`/api/student/academic/ai/practice-paper/${detail.id}`)
-    setPracticePaper(res)
+  const loadPractice = async (refresh = false) => {
+    setPaperBusy(true)
+    try {
+      const res = await api(`/api/student/academic/ai/practice-paper/${detail.id}?refresh=${refresh}`)
+      setPracticePaper(res)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setPaperBusy(false)
+    }
+  }
+
+  const findOnline = async () => {
+    setBankBusy(true)
+    try {
+      const res = await api(`/api/student/academic/ai/find-past-questions/${detail.id}`)
+      setFoundBank(res)
+      if (!res.question_bank.some((g) => g.questions.length)) {
+        toast('No past questions found online for this subject code.')
+      }
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setBankBusy(false)
+    }
   }
 
   const bookmarkSubject = async (s) => {
@@ -240,7 +259,7 @@ export function StudyPage() {
     const activeMod = mods[activeModIdx] || mods[0]
     const doneCount = mods.filter((m) => m.done).length
     const pct = mods.length ? Math.round((doneCount / mods.length) * 100) : 0
-    const chapterQuestions = (detail.question_bank || []).filter(
+    const chapterQuestions = (foundBank?.question_bank || detail.question_bank || []).filter(
       (grp) => !activeMod || grp.module_number === activeMod.module_number
     )
     const cards = revision?.flashcards || []
@@ -261,7 +280,7 @@ export function StudyPage() {
                 </h2>
                 <small className="mut">
                   {detail.credits} credits · {doneCount}/{mods.length} chapters done ({pct}%)
-                  {detail.exam_date ? ` · Exam: ${detail.exam_date}` : ''}
+                  {detail.exam_date ? ` · Next date: ${detail.exam_date}` : ''}
                 </small>
               </div>
             </div>
@@ -689,40 +708,6 @@ export function StudyPage() {
                             Next Card →
                           </button>
                         </div>
-
-                        {/* Colorful Mini-Cards Deck Grid */}
-                        <div className="pt-2 border-t border-dashed border-[var(--ln)] grid gap-2">
-                          <b className="text-xs uppercase tracking-wide mut">All Color Flashcards ({cards.length}) — tap any card to open</b>
-                          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                            {cards.map((c, idx) => {
-                              const th = FLASHCARD_COLORS[idx % FLASHCARD_COLORS.length]
-                              const isActive = idx === cardIdx
-                              return (
-                                <button
-                                  key={c.id || idx}
-                                  type="button"
-                                  onClick={() => {
-                                    setCardIdx(idx)
-                                    setCardFlipped(false)
-                                  }}
-                                  className="p-3 rounded-xl border-2 text-left cursor-pointer transition-transform grid gap-1"
-                                  style={{
-                                    borderColor: '#0e1a4f',
-                                    background: th.frontBg,
-                                    color: '#0e1a4f',
-                                    boxShadow: isActive ? '4px 4px 0 #0e1a4f' : '2px 2px 0 #0e1a4f',
-                                    transform: isActive ? 'translate(-2px, -2px)' : 'none',
-                                  }}
-                                >
-                                  <div className="flex items-center justify-between gap-1 text-[11px] font-bold">
-                                    <span style={{ color: th.accent }}>#{idx + 1} · {c.topic || 'Concept'}</span>
-                                  </div>
-                                  <div className="text-xs font-bold leading-snug">{c.front}</div>
-                                </button>
-                              )
-                            })}
-                          </div>
-                        </div>
                       </div>
                     )
                   })()
@@ -831,49 +816,109 @@ export function StudyPage() {
 
         {/* TAB 3: Question Bank & Mock Paper */}
         {tab === 3 && (
-          <div className="grid gap-4">
-            <div className="card flex items-center justify-between gap-2 flex-wrap">
-              <div>
-                <h3 className="mb-0">Past Exam Question Bank & Mock Paper</h3>
-                <small className="mut">Filtered to Chapter {activeMod?.module_number} or generate a full subject mock paper.</small>
+          <div className="grid gap-5">
+            <div className="card grid gap-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <h3 className="mb-0">Mock Paper</h3>
+                  <small className="mut">
+                    Built from past question papers for {detail.code}. If none are uploaded, Lakshya searches for them by subject code.
+                  </small>
+                </div>
+                <div className="flex gap-2">
+                  {practicePaper?.sections?.length > 0 && (
+                    <button type="button" className="btn s g" disabled={paperBusy} onClick={() => loadPractice(true)}>
+                      Search again
+                    </button>
+                  )}
+                  <button type="button" className="btn s" disabled={paperBusy} onClick={() => loadPractice(false)}>
+                    {paperBusy ? 'Preparing paper...' : practicePaper ? 'Regenerate' : 'Generate Mock Paper'}
+                  </button>
+                </div>
               </div>
-              <button type="button" className="btn s" onClick={loadPractice}>
-                Generate Mock Paper
-              </button>
-            </div>
 
-            {practicePaper && (
-              <div className="card grid gap-2">
-                <b>Mock Paper ({practicePaper.format})</b>
-                <ul className="list-disc pl-5 text-sm grid gap-1">
-                  {practicePaper.questions.map((q, i) => (
-                    <li key={i}>
-                      Q{q.q_number}{q.part}: {q.text} <b>[{q.marks}M]</b>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+              {practicePaper && !practicePaper.sections.length && (
+                <div className="p-3 rounded-lg border-2 border-dashed border-[var(--ln)] text-sm mut">{practicePaper.note}</div>
+              )}
 
-            {chapterQuestions.length > 0 ? (
-              chapterQuestions.map((grp) => (
-                <div key={grp.module_number} className="card grid gap-2">
-                  <b>Module {grp.module_number} Past Questions</b>
-                  {grp.questions.map((q) => (
-                    <div key={q.id} className="text-sm py-2 border-t border-dashed border-[var(--ln)] flex justify-between gap-2">
-                      <span>
-                        {q.text} <small className="mut">({q.topic})</small>
-                      </span>
-                      <span className="chip warn shrink-0">
-                        {q.marks}M · repeated {q.repeat_count}x
-                      </span>
+              {practicePaper?.sections?.length > 0 && (
+                <div className="grid gap-4">
+                  <div className="p-3 rounded-lg bg-[var(--bg)] border border-[var(--ln)] text-sm grid gap-1">
+                    <b>
+                      {practicePaper.code} · {practicePaper.subject} · {practicePaper.total_marks} marks
+                    </b>
+                    <span className="mut">{practicePaper.format}</span>
+                    {practicePaper.note && <span className="mut">{practicePaper.note}</span>}
+                  </div>
+
+                  {practicePaper.sections.map((sec) => (
+                    <div key={sec.module_number} className="grid gap-2">
+                      <b className="text-sm uppercase tracking-wide">
+                        Module {sec.module_number}
+                        {sec.title ? ` · ${sec.title}` : ''}
+                      </b>
+                      {sec.choices.map((ch, ci) => (
+                        <div key={ch.label} className="grid gap-2">
+                          {ci > 0 && <div className="text-center text-xs font-bold mut">— OR —</div>}
+                          <div className="p-3 rounded-xl border-2 border-[var(--bd)] bg-[var(--bg)] grid gap-2">
+                            <div className="flex justify-between text-sm font-bold">
+                              <span>{ch.label}</span>
+                              <span>{ch.marks} marks</span>
+                            </div>
+                            {ch.parts.map((pt, pi) => (
+                              <div key={pi} className="text-sm flex justify-between gap-3">
+                                <span>
+                                  <span className="mut">{String.fromCharCode(97 + pi)}) </span>
+                                  {pt.text}
+                                </span>
+                                <span className="shrink-0 mut">[{pt.marks}M]</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   ))}
                 </div>
-              ))
-            ) : (
-              <div className="card text-sm mut">No past exam questions mapped to this chapter yet.</div>
-            )}
+              )}
+            </div>
+
+            <div className="card grid gap-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <h3 className="mb-0">Question Bank · Chapter {activeMod?.module_number}</h3>
+                  <small className="mut">Real questions from past papers, most repeated first.</small>
+                </div>
+                <button type="button" className="btn s g" disabled={bankBusy} onClick={findOnline}>
+                  {bankBusy ? 'Searching...' : 'Find more online'}
+                </button>
+              </div>
+
+              {foundBank?.web_count > 0 && (
+                <small className="mut">
+                  Includes {foundBank.web_count} question(s) found online by subject code {detail.code}. Verify against your official papers.
+                </small>
+              )}
+
+              {chapterQuestions.some((g) => g.questions.length) ? (
+                chapterQuestions.map((grp) =>
+                  grp.questions.map((q) => (
+                    <div key={q.id} className="clean-row">
+                      <span className="flex-1 text-sm">
+                        {q.text} <small className="mut">({q.topic})</small>
+                      </span>
+                      <span className="clean-chip shrink-0">
+                        {q.marks}M{q.repeat_count > 1 ? ` · repeated ${q.repeat_count}x` : ''}
+                      </span>
+                    </div>
+                  ))
+                )
+              ) : (
+                <p className="mut text-sm mb-0">
+                  No past questions stored for this chapter. Tap &quot;Find more online&quot; to search by subject code.
+                </p>
+              )}
+            </div>
           </div>
         )}
 
@@ -944,20 +989,20 @@ export function StudyPage() {
                 <div>
                   <h3 className="mb-0">{s.name}</h3>
                   <small className="mut">
-                    {s.code} · {s.credits} credits · Priority {s.priority_score}/10
+                    {s.code} · {s.credits} credits
                   </small>
                 </div>
-                <span className={`chip ${s.difficulty === 'Hard' ? 'bad' : s.difficulty === 'Easy' ? 'ok' : 'warn'}`}>
-                  {s.difficulty}
+                <span className={`chip ${s.priority >= 8 ? 'bad' : s.priority >= 5 ? 'warn' : 'ok'}`}>
+                  Priority {s.priority}/10
                 </span>
               </div>
 
               <div className="grid gap-2 my-3">
                 <div className="flex justify-between text-xs mut">
-                  <span>Priority score</span>
-                  <span>{s.priority_score}/10</span>
+                  <span>Priority (set by admin)</span>
+                  <span>{s.priority}/10</span>
                 </div>
-                <Bar pct={s.priority_score * 10} />
+                <Bar pct={s.priority * 10} />
                 <div className="flex justify-between text-xs mut">
                   <span>Chapters completed</span>
                   <span>
@@ -976,35 +1021,6 @@ export function StudyPage() {
                   ))}
                 </div>
               )}
-
-              <div className="grid grid-cols-3 gap-2 my-3 text-xs font-semibold">
-                <label>
-                  Difficulty
-                  <select value={s.difficulty} onChange={(e) => updateInputs(s.id, { difficulty: e.target.value })}>
-                    <option>Easy</option>
-                    <option>Medium</option>
-                    <option>Hard</option>
-                  </select>
-                </label>
-                <label>
-                  Internal %
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    defaultValue={s.internal_marks ?? ''}
-                    onBlur={(e) => e.target.value !== '' && updateInputs(s.id, { internal_marks: Number(e.target.value) })}
-                  />
-                </label>
-                <label>
-                  Exam date
-                  <input
-                    type="date"
-                    value={s.exam_date || ''}
-                    onChange={(e) => updateInputs(s.id, { exam_date: e.target.value })}
-                  />
-                </label>
-              </div>
 
               <div className="flex gap-2">
                 <button type="button" className="btn s" onClick={() => openSubject(s.id)}>

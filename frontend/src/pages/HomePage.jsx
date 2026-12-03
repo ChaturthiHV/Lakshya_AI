@@ -1,26 +1,59 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { PieChart, Pie, Cell, ResponsiveContainer } from 'recharts'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
-import { Stat, AIBox, Empty } from '../ui'
+import { AIBox, Bar, Empty } from '../ui'
+
+const TYPE_LABEL = {
+  'internal test': 'CIE',
+  submission: 'Submission',
+  'theory exam': 'Exam',
+  'practical exam': 'Practical',
+  'lab exam': 'Lab exam',
+  'project review': 'Review',
+}
+
+const daysText = (n) => (n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `in ${n} days`)
+const prettyDate = (iso) =>
+  new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+
+function Tile({ label, value, sub, pct, to, toLabel }) {
+  return (
+    <div className="card grid gap-2 content-start">
+      <span className="text-xs font-bold uppercase tracking-wide mut">{label}</span>
+      <div className="big">{value}</div>
+      {pct != null && <Bar pct={pct} color="var(--ok)" />}
+      {sub && <p className="mut text-sm mb-0">{sub}</p>}
+      {to && (
+        <Link to={to} className="text-sm font-bold underline">
+          {toLabel}
+        </Link>
+      )}
+    </div>
+  )
+}
 
 export function HomePage() {
   const { user, toast } = useApp()
   const [dash, setDash] = useState(null)
   const [fit, setFit] = useState(null)
-  const [overrideMode, setOverrideMode] = useState(null)
+  const [error, setError] = useState('')
   const [newTask, setNewTask] = useState('')
   const [newKind, setNewKind] = useState('academic')
 
   const load = async () => {
     if (!user) return
-    const [d, dr] = await Promise.all([
-      api('/api/student/planning/dashboard'),
-      api('/api/student/career/drives').catch(() => null),
-    ])
-    setDash(d)
-    setFit(dr?.campus_fit || null)
+    try {
+      const [d, dr] = await Promise.all([
+        api('/api/student/planning/dashboard'),
+        api('/api/student/career/drives').catch(() => null),
+      ])
+      setDash(d)
+      setFit(dr?.campus_fit || null)
+      setError('')
+    } catch (ex) {
+      setError(ex.message || 'Could not load your dashboard.')
+    }
   }
 
   useEffect(() => {
@@ -35,28 +68,17 @@ export function HomePage() {
       />
     )
   }
-  if (!dash) return <div className="card">Loading your balanced plan...</div>
+  if (error) return <Empty t="Could not load your dashboard" d={error} />
+  if (!dash) return <div className="card">Loading your dashboard...</div>
 
-  const bal = dash.balance || { academic_pct: 60, career_pct: 40, mode: 'normal', clash_warning: false, note: '' }
-  const activeAc = overrideMode === 'exam' ? 75 : overrideMode === 'normal' ? 60 : bal.academic_pct
-  const activeCa = 100 - activeAc
-  const pieData = [
-    { name: 'Academic', value: activeAc },
-    { name: 'Career', value: activeCa },
-  ]
+  const { balance: bal, progress: pr } = dash
+  const chapterPct = pr.chapters_total ? Math.round((pr.chapters_done / pr.chapters_total) * 100) : null
+  const weekPct = pr.week_tasks_total ? Math.round((pr.week_tasks_done / pr.week_tasks_total) * 100) : null
+  const nextDate = dash.upcoming_deadlines?.[0]
 
   const checkin = async (task, status) => {
-    const res = await api(`/api/student/planning/tasks/${task.id}/checkin`, {
-      method: 'PUT',
-      body: { status },
-    })
-    toast(res.note || (status === 'done' ? 'Checked in: Done' : `Updated: ${status}`))
-    load()
-  }
-
-  const togglePin = async (task) => {
-    await api(`/api/student/planning/tasks/${task.id}/pin`, { method: 'PUT' })
-    toast(task.pinned ? 'Task unpinned' : 'Task pinned (never auto-moved)')
+    const res = await api(`/api/student/planning/tasks/${task.id}/checkin`, { method: 'PUT', body: { status } })
+    toast(res.note || (status === 'done' ? 'Marked done' : 'Marked missed'))
     load()
   }
 
@@ -74,7 +96,7 @@ export function HomePage() {
 
   const regen = async () => {
     const res = await api('/api/student/planning/roadmap/generate', { method: 'POST' })
-    toast(`Generated ${res.generated_tasks} balanced tasks for this week`)
+    toast(`Added ${res.generated_tasks} tasks for this week`)
     load()
   }
 
@@ -83,7 +105,7 @@ export function HomePage() {
       {bal.clash_warning && (
         <div className="alert flex flex-wrap justify-between items-center gap-2">
           <span>
-            <b>Clash warning:</b> {bal.note}
+            <b>Busy week:</b> {bal.note}
           </span>
           <Link to="/day" className="underline font-bold">
             See daily plan
@@ -91,83 +113,75 @@ export function HomePage() {
         </div>
       )}
 
-      <div className="card hero">
-        <div className="w-[210px] h-[210px] relative">
-          <ResponsiveContainer width="100%" height="100%">
-            <PieChart>
-              <Pie
-                data={pieData}
-                dataKey="value"
-                innerRadius={64}
-                outerRadius={92}
-                startAngle={90}
-                endAngle={-270}
-                stroke="none"
-              >
-                <Cell fill="#8fa2ff" />
-                <Cell fill="#ffd23f" />
-              </Pie>
-            </PieChart>
-          </ResponsiveContainer>
-          <div className="absolute inset-0 grid place-content-center text-center pointer-events-none">
-            <span className="big">{activeAc}%</span>
-            <small className="text-indigo-200 text-xs">academic share</small>
-          </div>
-        </div>
-
-        <div>
-          <h2 className="text-3xl mb-1">Your balance this week</h2>
-          <p className="mut text-sm mb-2">
-            Academic share rises before exams, career share rises before a registered drive.
-          </p>
-          <div className="mode">
-            <button
-              type="button"
-              className={(overrideMode || (bal.mode === 'exam' ? 'exam' : 'normal')) === 'normal' ? 'on' : ''}
-              onClick={() => {
-                setOverrideMode('normal')
-                toast('Normal week preview: 60% academic / 40% career')
-              }}
-            >
-              Normal week
-            </button>
-            <button
-              type="button"
-              className={(overrideMode || (bal.mode === 'exam' ? 'exam' : 'normal')) === 'exam' ? 'on' : ''}
-              onClick={() => {
-                setOverrideMode('exam')
-                toast('Exam week preview: 75% academic / 25% career')
-              }}
-            >
-              Exam week
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-2 mt-2">
-            <span className={`chip ${dash.risk_status === 'On track' ? 'ok' : dash.risk_status === 'At risk' ? 'warn' : 'bad'}`}>
-              {dash.risk_status} ({dash.completion_pct}%)
-            </span>
-            {bal.clash_warning && <span className="chip warn">Clash week ahead</span>}
-            <button type="button" className="btn s g" onClick={regen}>
-              Auto-build weekly roadmap
-            </button>
-          </div>
-        </div>
+      {/* 1. Three real numbers */}
+      <div className="grid g3">
+        <Tile
+          label="Chapters completed"
+          value={chapterPct == null ? '—' : `${chapterPct}%`}
+          pct={chapterPct}
+          sub={pr.chapters_total ? `${pr.chapters_done} of ${pr.chapters_total} chapters` : 'No chapters published yet'}
+          to="/study"
+          toLabel="Open Study"
+        />
+        <Tile
+          label="This week's tasks"
+          value={weekPct == null ? '—' : `${weekPct}%`}
+          pct={weekPct}
+          sub={pr.week_tasks_total ? `${pr.week_tasks_done} of ${pr.week_tasks_total} done` : 'No tasks planned this week'}
+        />
+        <Tile
+          label="Next date"
+          value={nextDate ? daysText(nextDate.days_left) : '—'}
+          sub={
+            nextDate
+              ? `${TYPE_LABEL[nextDate.event_type] || 'Event'} · ${nextDate.title} · ${prettyDate(nextDate.date)}`
+              : 'Upload your academic calendar to see CIEs, submissions and exams'
+          }
+          to={nextDate ? undefined : '/calendar'}
+          toLabel="Open Calendar"
+        />
       </div>
 
+      {/* 2. Tasks and dates side by side */}
       <div className="grid g2">
-        <div className="card">
-          <div className="flex justify-between items-center gap-2 mb-3">
+        <div className="card grid gap-3 content-start">
+          <div className="flex justify-between items-center gap-2 flex-wrap">
             <h3 className="mb-0">Today&apos;s tasks</h3>
-            <Link to="/day" className="btn s g">
-              7-layer timeline
-            </Link>
+            <button type="button" className="btn s g" onClick={regen}>
+              Plan my week
+            </button>
           </div>
 
-          <form className="flex flex-wrap gap-2 mb-3" onSubmit={addTask}>
+          {!dash.today_tasks.length && (
+            <p className="mut text-sm mb-0">Nothing planned for today. Add a task below or tap &quot;Plan my week&quot;.</p>
+          )}
+          {dash.today_tasks.map((t) => (
+            <div key={t.id} className={`clean-row ${t.status === 'done' ? 'opacity-60' : ''}`}>
+              <div className="flex-1 min-w-[140px]">
+                <b className={`text-sm block ${t.status === 'done' ? 'line-through' : ''}`}>{t.title}</b>
+                <small className="mut">
+                  {t.duration_minutes} min · {t.kind === 'career' ? 'Career' : 'Academic'}
+                  {t.status !== 'pending' ? ` · ${t.status}` : ''}
+                </small>
+              </div>
+              {t.status === 'pending' && (
+                <div className="flex gap-1.5">
+                  <button type="button" className="btn s" onClick={() => checkin(t, 'done')}>
+                    Done
+                  </button>
+                  <button type="button" className="btn s g" onClick={() => checkin(t, 'missed')}>
+                    Missed
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+
+          <form className="flex flex-wrap gap-2 pt-3 border-t border-dashed border-[var(--ln)]" onSubmit={addTask}>
             <input
               type="text"
               className="flex-1 min-w-[160px]"
-              placeholder="Add task, e.g. DBMS Module 3"
+              placeholder="Add a task"
               value={newTask}
               onChange={(e) => setNewTask(e.target.value)}
             />
@@ -177,68 +191,87 @@ export function HomePage() {
             </select>
             <button className="btn s">Add</button>
           </form>
-
-          {!dash.today_tasks.length && <p className="mut text-sm">No tasks yet. Click &quot;Auto-build weekly roadmap&quot; or add one above.</p>}
-          {dash.today_tasks.map((t) => (
-            <div key={t.id} className={`task ${t.kind === 'career' ? 'car' : ''} ${t.status}`}>
-              <span className={`dot ${t.kind === 'career' ? 'c' : ''}`} />
-              <div className="flex-1 min-w-[140px]">
-                <div className="task-title font-semibold">
-                  {t.pinned ? '📌 ' : ''}
-                  {t.title}
-                </div>
-                <small className="mut">
-                  {t.duration_minutes} min · {t.kind} · priority {t.priority_score}
-                </small>
-              </div>
-              <div className="flex gap-1 flex-wrap">
-                <button type="button" className="btn s" onClick={() => checkin(t, 'done')}>
-                  Done
-                </button>
-                <button type="button" className="btn s g" onClick={() => checkin(t, 'partial')}>
-                  Part
-                </button>
-                <button type="button" className="btn s g" onClick={() => checkin(t, 'missed')}>
-                  Missed
-                </button>
-                <button type="button" className="btn s g" onClick={() => togglePin(t)} title="Pin task">
-                  {t.pinned ? 'Unpin' : 'Pin'}
-                </button>
-              </div>
-            </div>
-          ))}
         </div>
 
-        <div className="grid gap-6 content-start">
-          <Stat
-            t="Next exam"
-            chip={dash.next_exam?.code || 'Study'}
-            chipTone="bad"
-            v={dash.next_exam ? `${dash.next_exam.days_left} days` : 'None set'}
-            d={
-              dash.next_exam
-                ? `${dash.next_exam.name} · ${dash.next_exam.exam_date} · Priority ${dash.next_exam.priority}`
-                : 'Set exam dates on the Study page.'
-            }
-          />
-          <Stat
-            t="Next drive"
-            chip={dash.next_drive?.company || 'Career'}
-            chipTone="car"
-            v={dash.next_drive ? `${dash.next_drive.days_left} days` : 'Not listed'}
-            d={
-              dash.next_drive
-                ? `${dash.next_drive.role} · ${dash.next_drive.drive_date}`
-                : 'Upcoming college drives will appear here.'
-            }
-          />
+        <div className="card grid gap-3 content-start">
+          <div className="flex justify-between items-center gap-2">
+            <h3 className="mb-0">Upcoming dates</h3>
+            <Link to="/calendar" className="text-sm font-bold underline">
+              Calendar
+            </Link>
+          </div>
+          {!dash.upcoming_deadlines.length ? (
+            <p className="mut text-sm mb-0">
+              {dash.has_calendar
+                ? 'No upcoming CIEs, submissions or exams in your calendar.'
+                : 'Nothing yet. Upload your academic calendar and your CIE dates, assignment submissions and exams will appear here.'}
+            </p>
+          ) : (
+            dash.upcoming_deadlines.map((e) => (
+              <div key={e.id} className="clean-row">
+                <div className="flex-1 min-w-[140px]">
+                  <b className="text-sm block">{e.title}</b>
+                  <small className="mut">
+                    {prettyDate(e.date)}
+                    {e.subject_code ? ` · ${e.subject_code}` : ''}
+                  </small>
+                </div>
+                <span className={`clean-chip ${e.days_left <= 3 ? 'bad' : e.days_left <= 7 ? 'warn' : ''}`}>
+                  {TYPE_LABEL[e.event_type] || 'Event'} · {daysText(e.days_left)}
+                </span>
+              </div>
+            ))
+          )}
         </div>
       </div>
 
-      {fit && (
-        <div className="card lift">
-          <h3>Campus Fit</h3>
-          <div className="grid g3 mb-2">
+      {/* 3. Secondary info, compact */}
+      <div className="grid g2">
+        {dash.priority_subjects?.length > 0 && (
+          <div className="card grid gap-2 content-start">
+            <h3 className="mb-0">Subject priorities</h3>
+            <small className="mut">Set by your admin</small>
+            {dash.priority_subjects.map((sb) => (
+              <div key={sb.id} className="clean-row">
+                <span className="flex-1 text-sm font-semibold">
+                  {sb.code} · {sb.name}
+                </span>
+                <span className={`clean-chip ${sb.priority >= 8 ? 'bad' : sb.priority >= 5 ? 'warn' : 'ok'}`}>
+                  {sb.priority}/10
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="grid gap-6 content-start">
+          <div className="card grid gap-2">
+            <h3 className="mb-0">Study / career split</h3>
+            <small className="mut">Suggested from your calendar and campus drives</small>
+            <div className="flex justify-between text-sm font-semibold">
+              <span>Academic {bal.academic_pct}%</span>
+              <span>Career {bal.career_pct}%</span>
+            </div>
+            <Bar pct={bal.academic_pct} />
+            {!bal.clash_warning && <p className="mut text-sm mb-0">{bal.note}</p>}
+          </div>
+
+          {dash.next_drive && (
+            <div className="card grid gap-1">
+              <h3 className="mb-0">Next campus drive</h3>
+              <b>{dash.next_drive.company}</b>
+              <small className="mut">
+                {dash.next_drive.role} · {prettyDate(dash.next_drive.drive_date)} · {daysText(dash.next_drive.days_left)}
+              </small>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {fit && fit.total_drives > 0 && (
+        <div className="card grid gap-3">
+          <h3 className="mb-0">Campus fit</h3>
+          <div className="grid g3">
             <div>
               <div className="big">{fit.total_drives}</div>
               <span className="mut text-sm">drives at your college</span>
@@ -255,20 +288,6 @@ export function HomePage() {
           <AIBox text={fit.summary} label={fit.label} targetType="ai_answer" />
         </div>
       )}
-
-      <div className="card">
-        <h3>This week</h3>
-        <div className="wk">
-          {dash.week_streak.map((d) => (
-            <i key={d.date} className={`${d.active ? 'd' : ''} ${d.is_today ? 't' : ''}`} title={d.date}>
-              {d.label}
-            </i>
-          ))}
-        </div>
-        <p className="mut text-sm mt-3">
-          Highlighted yellow squares show days with completed study sessions. Dashed outline is today.
-        </p>
-      </div>
     </div>
   )
 }

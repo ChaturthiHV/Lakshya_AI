@@ -50,6 +50,7 @@ from ..services.graph_matching import (
     compute_role_gap,
     extract_skills_with_rapidfuzz,
 )
+from ..services.jobs_feed import sync_ai_openings
 from ..services.scheduler import days_until, today_ist
 from .deps import limiter
 
@@ -60,6 +61,7 @@ def _get_profile(db: Session, user: User) -> StudentProfile:
     prof = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
     if not prof:
         raise HTTPException(status_code=404, detail="Profile not found")
+    prof.ai_enabled = True  # AI is built into the app and always on
     return prof
 
 
@@ -784,33 +786,73 @@ def toggle_drive_registration(drive_id: int, user: User = Depends(get_current_us
     return {"registered": True}
 
 
+def _student_goal_ids(prof: StudentProfile, goal_id: Optional[int]) -> list[int]:
+    if goal_id:
+        return [goal_id]
+    ids = [int(i) for i in (prof.career_goal_ids or []) if i]
+    if prof.career_goal_id and prof.career_goal_id not in ids:
+        ids.append(prof.career_goal_id)
+    return ids
+
+
 @router.get("/openings")
-def list_off_campus_openings(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """K13-K14: Live off-campus openings + admin manual walk-ins with role-based gap."""
+def list_off_campus_openings(goal_id: Optional[int] = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Off-campus openings for the student's career goal(s): package, JD, interview/closing dates, skill gap."""
+    prof = _get_profile(db, user)
+    goal_ids = _student_goal_ids(prof, goal_id)
     skills = db.query(Skill).filter(Skill.is_deleted == False).all()
     skills_by_id = {s.id: {"id": s.id, "name": s.name} for s in skills}
     effective, _ = _student_effective_levels(db, user.id)
     edges = _prereq_edges(db)
 
+    today_iso = today_ist().isoformat()
+    now = datetime.now(timezone.utc)
     rows = db.query(OffCampusOpening).filter(
         OffCampusOpening.is_deleted == False, OffCampusOpening.status == "Published"
     ).all()
     out = []
     for o in rows:
+        if o.goal_id and goal_ids and o.goal_id not in goal_ids:
+            continue  # tied to a different goal
+        if (o.closing_date and o.closing_date < today_iso) or (o.interview_date and o.interview_date < today_iso):
+            continue  # already over
         req_ids = o.extracted_skill_ids or extract_skills_with_rapidfuzz(o.description + " " + o.title, list(skills_by_id.values()))["matched_skill_ids"]
         gap = compute_role_gap(req_ids, skills_by_id, effective, edges)
+        created = o.created_at if o.created_at.tzinfo else o.created_at.replace(tzinfo=timezone.utc)
         out.append({
             "id": o.id,
             "source": o.source,
             "title": o.title,
             "company": o.company,
             "location": o.location,
-            "salary_display": o.salary_display or "Not listed",
+            "salary_display": o.salary_display or "Not disclosed",
+            "description": o.description,
             "url": o.url,
             "closing_date": o.closing_date,
+            "interview_date": o.interview_date,
+            "is_new": (now - created).days <= 3,
+            "matches_goal": bool(o.goal_id and o.goal_id in goal_ids),
+            "skill_match_pct": round(gap["matched_count"] / gap["total_count"] * 100) if gap["total_count"] else 0,
             "gap": gap,
         })
+    # best skill match first, then nearest interview, then newest
+    out.sort(key=lambda x: (-x["skill_match_pct"], x["interview_date"] is None, x["interview_date"] or "", -x["id"]))
     return out
+
+
+@router.post("/openings/refresh")
+@limiter.limit("6/hour")
+async def refresh_off_campus_openings(request: Request, goal_id: Optional[int] = None, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Look for new openings (and new interview dates) for this student's goal(s). Each goal is searched once a day."""
+    prof = _get_profile(db, user)
+    goals = db.query(CareerGoal).filter(CareerGoal.id.in_(_student_goal_ids(prof, goal_id)), CareerGoal.is_deleted == False).all()  # noqa: E712
+    if not goals:
+        raise HTTPException(status_code=400, detail="Pick a career goal first so we know which roles to search.")
+    effective, _ = _student_effective_levels(db, user.id)
+    names = {s.id: s.name for s in db.query(Skill).filter(Skill.is_deleted == False).all()}  # noqa: E712
+    known = [names[sid] for sid, lvl in sorted(effective.items(), key=lambda kv: -kv[1]) if lvl >= 2 and sid in names][:10]
+    res = await sync_ai_openings(db, goals, skills=known or None, skills_key=str(user.id))
+    return {**res, "known_skills": known, "label": AI_LABEL}
 
 
 @router.post("/paste-jd")
