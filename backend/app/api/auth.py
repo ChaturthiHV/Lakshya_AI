@@ -22,7 +22,6 @@ from ..models import (
     Branch,
     CareerGoal,
     College,
-    DailyRoutineProfile,
     Scheme,
     StudentProfile,
     StudentRoster,
@@ -298,7 +297,6 @@ def register_student(request: Request, req: StudentRegisterReq = Body(...), db: 
         semester=r.semester,
         ics_token=secrets.token_urlsafe(24),
     ))
-    db.add(DailyRoutineProfile(user_id=user.id, profile_kind="college_day"))
     db.add(StudyPreference(user_id=user.id))
     db.commit()
     db.refresh(user)

@@ -258,6 +258,8 @@ def build_day_layers(
     bf_e = bf_s + int(r.get("breakfast_mins", 20))
     lunch_s = hhmm_to_min(r.get("lunch_time", "13:00"))
     lunch_e = lunch_s + int(r.get("lunch_mins", 45))
+    snk_s = hhmm_to_min(r.get("snacks_time", "17:30"))
+    snk_e = snk_s + int(r.get("snacks_mins", 20))
     din_s = hhmm_to_min(r.get("dinner_time", "19:30"))
     din_e = din_s + int(r.get("dinner_mins", 45))
 
@@ -266,6 +268,7 @@ def build_day_layers(
         (bath_s, bath_e, "Bath & get ready"),
         (bf_s, bf_e, "Breakfast"),
         (lunch_s, lunch_e, "Lunch"),
+        (snk_s, snk_e, "Evening snacks"),
         (din_s, din_e, "Dinner"),
     ]
     for s, e, title in routine_items:
@@ -361,6 +364,85 @@ def build_day_layers(
     }
 
 
+def routine_kind_for(d: date, calendar_events: list[dict[str, Any]]) -> str:
+    """Which daily routine applies: a holiday/fest uses the 'holiday' routine, Sat/Sun the 'weekend' one."""
+    ds = d.isoformat()
+    for ev in calendar_events:
+        if ev["start_date"] <= ds <= (ev.get("end_date") or ev["start_date"]) and ev.get("event_type") in ("holiday", "fest"):
+            return "holiday"
+    return "weekend" if d.weekday() >= 5 else "college_day"
+
+
+def _subtract_from_slots(slots: list[tuple[int, int]], cuts: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for sl in slots:
+        out.extend(subtract_intervals(sl, cuts))
+    return [(a, b) for a, b in out if b > a]
+
+
+def _tid(task: dict[str, Any]) -> Any:
+    return task.get("id", task.get("title"))
+
+
+def _task_layer(task: dict[str, Any]) -> str:
+    return {"career": "L7_study_career", "learning": "L7_study_learning"}.get(task.get("kind"), "L7_study_academic")
+
+
+def _pack(
+    ordered: list[dict[str, Any]],
+    slots: list[tuple[int, int]],
+    usable_mins: int,
+    session_minutes: int,
+    break_minutes: int,
+    min_block: int,
+) -> dict[str, Any]:
+    """Place tasks one after another in the free slots. A task that does not fit before a meal or class is split:
+    the rest continues in the next free slot (shown as "(cont.)") instead of being silently cut."""
+    blocks: list[TimeBlock] = []
+    placed: list[dict[str, Any]] = []
+    unplaced: list[dict[str, Any]] = []
+    used = 0
+    si = 0
+    cursor = slots[0][0] if slots else 0
+
+    for task in ordered:
+        dur = int(task.get("duration_minutes", session_minutes))
+        remaining = min(dur, max(0, usable_mins - used))
+        if remaining < min(min_block, dur):
+            unplaced.append(task)
+            continue
+        first_start: Optional[int] = None
+        last_end = 0
+        placed_total = 0
+        while remaining > 0 and si < len(slots):
+            s_start, s_end = slots[si]
+            cursor = max(cursor, s_start)
+            avail = s_end - cursor
+            if avail >= min(remaining, min_block):
+                chunk = min(remaining, avail)
+                end_m = cursor + chunk
+                title = task["title"] if first_start is None else f"{task['title']} (cont.)"
+                blocks.append(TimeBlock(cursor, end_m, title, _task_layer(task), {"task": task}))
+                if first_start is None:
+                    first_start = cursor
+                last_end = end_m
+                placed_total += chunk
+                used += chunk
+                remaining -= chunk
+                cursor = end_m + break_minutes
+            else:
+                si += 1
+                if si < len(slots):
+                    cursor = slots[si][0]
+        if first_start is None:
+            unplaced.append(task)
+            continue
+        placed.append({**task, "start_time": min_to_hhmm(first_start), "end_time": min_to_hhmm(last_end), "duration_minutes": placed_total})
+        if remaining > 0:  # part of it did not fit today
+            unplaced.append({**task, "duration_minutes": remaining})
+    return {"blocks": blocks, "placed": placed, "unplaced": unplaced, "used": used, "cursor": cursor}
+
+
 def fill_free_slots_with_tasks(
     day_info: dict[str, Any],
     tasks: list[dict[str, Any]],
@@ -370,86 +452,94 @@ def fill_free_slots_with_tasks(
     break_minutes: int = 15,
     min_block_minutes: int = 25,
     minimum_plan_mode: bool = False,
+    now_min: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Place study tasks into free slots respecting buffer, max study hours, and health guard."""
-    free_slots = list(day_info["free_slots"])
-    blocks = list(day_info["fixed_blocks"])
+    """Place study tasks into free slots respecting buffer, max study hours, and health guard.
 
+    - A task checked in as done with real start/end times is history: its time is taken out of the free slots, so
+      finishing early lets the next task start earlier (and overrunning pushes the next ones later).
+    - With now_min (today only), nothing new is placed in the past: a task that is running right now stays where it
+      is, and tasks whose slot has already passed without being done are moved to after now.
+    """
+    blocks = list(day_info["fixed_blocks"])
     cap_mins = int(max_study_hours * 60)
     if minimum_plan_mode:
         cap_mins = min(cap_mins, 120)
 
-    total_free = day_info["total_free_minutes"]
-    # Health guard (PDF A7/A8): always reserve the full buffer first so free time is never filled to the brim
-    reserved_buffer = min(buffer_minutes, total_free)
-    usable_mins = min(cap_mins, max(0, total_free - reserved_buffer))
-
-    ordered = sorted(
-        [t for t in tasks if t.get("status") not in ("skipped",)],
-        key=lambda t: (0 if t.get("pinned") else 1, -float(t.get("priority_score", 5.0))),
-    )
-
-    placed: list[dict[str, Any]] = []
-    unplaced: list[dict[str, Any]] = []
-    used_mins = 0
-
-    slot_idx = 0
-    cursor = free_slots[0][0] if free_slots else 0
-
-    for task in ordered:
-        dur = int(task.get("duration_minutes", session_minutes))
-        if task.get("status") == "done" and task.get("start_time") and task.get("end_time"):
-            s_m = hhmm_to_min(task["start_time"])
-            e_m = hhmm_to_min(task["end_time"])
-            layer = {"career": "L7_study_career", "learning": "L7_study_learning"}.get(task.get("kind"), "L7_study_academic")
-            blocks.append(TimeBlock(s_m, e_m, task["title"], layer, {"task": task}))
-            placed.append({**task, "start_time": min_to_hhmm(s_m), "end_time": min_to_hhmm(e_m)})
+    done_iv: list[tuple[int, int]] = []
+    done_mins = 0
+    pending: list[dict[str, Any]] = []
+    placed_done: list[dict[str, Any]] = []
+    for t in tasks:
+        if t.get("status") == "skipped":
             continue
+        if t.get("status") == "done" and t.get("start_time") and t.get("end_time"):
+            s_m, e_m = hhmm_to_min(t["start_time"]), hhmm_to_min(t["end_time"])
+            if e_m > s_m:
+                blocks.append(TimeBlock(s_m, e_m, t["title"], _task_layer(t), {"task": t}))
+                placed_done.append({**t, "start_time": min_to_hhmm(s_m), "end_time": min_to_hhmm(e_m)})
+                done_iv.append((s_m, e_m))
+                done_mins += e_m - s_m
+                continue
+        pending.append(t)
 
-        if used_mins + min_block_minutes > usable_mins:
-            unplaced.append(task)
-            continue
+    ordered = sorted(pending, key=lambda t: (0 if t.get("pinned") else 1, -float(t.get("priority_score", 5.0))))
+    slots = _subtract_from_slots(list(day_info["free_slots"]), done_iv)
 
-        dur_to_fit = min(dur, usable_mins - used_mins)
-        fitted = False
-        while slot_idx < len(free_slots):
-            s_start, s_end = free_slots[slot_idx]
-            cursor = max(cursor, s_start)
-            avail = s_end - cursor
-            if avail >= min_block_minutes:
-                actual_dur = min(dur_to_fit, avail)
-                end_m = cursor + actual_dur
-                layer = {"career": "L7_study_career", "learning": "L7_study_learning"}.get(task.get("kind"), "L7_study_academic")
-                blocks.append(TimeBlock(cursor, end_m, task["title"], layer, {"task": task}))
-                placed.append({**task, "start_time": min_to_hhmm(cursor), "end_time": min_to_hhmm(end_m), "duration_minutes": actual_dur})
-                used_mins += actual_dur
-                cursor = end_m + break_minutes
-                fitted = True
-                break
-            slot_idx += 1
-            if slot_idx < len(free_slots):
-                cursor = free_slots[slot_idx][0]
+    def budget(sl: list[tuple[int, int]], already_used: int) -> tuple[int, int]:
+        total = sum(b - a for a, b in sl)
+        reserved = min(buffer_minutes, total)
+        return reserved, min(cap_mins - done_mins - already_used, max(0, total - reserved))
 
-        if not fitted:
-            unplaced.append(task)
+    reserved_buffer, usable = budget(slots, 0)
+    res = _pack(ordered, slots, max(0, usable), session_minutes, break_minutes, min_block_minutes)
+    final_blocks, final_placed, final_unplaced, used, cursor, final_slots = res["blocks"], res["placed"], res["unplaced"], res["used"], res["cursor"], slots
 
-    # Add visible buffer block in remaining space if available
-    if reserved_buffer > 0 and free_slots:
-        last_s, last_e = free_slots[-1]
+    if now_min is not None and final_blocks:
+        running_ids = {_tid(b.meta["task"]) for b in final_blocks if b.start_min <= now_min < b.end_min}
+        overdue = {_tid(b.meta["task"]) for b in final_blocks if b.end_min <= now_min} - running_ids
+        if overdue:
+            keep = [b for b in final_blocks if _tid(b.meta["task"]) in running_ids]
+            keep_iv = [(b.start_min, b.end_min) for b in keep]
+            keep_mins = sum(e - s for s, e in keep_iv)
+            slots2 = _subtract_from_slots(slots, [(0, now_min)] + keep_iv)
+            rest = [t for t in ordered if _tid(t) not in running_ids]
+            reserved_buffer, usable2 = budget(slots2, keep_mins)
+            res2 = _pack(rest, slots2, max(0, usable2), session_minutes, break_minutes, min_block_minutes)
+            final_blocks = keep + res2["blocks"]
+            final_placed = [p for p in final_placed if _tid(p) in running_ids] + res2["placed"]
+            final_unplaced = res2["unplaced"]
+            used = keep_mins + res2["used"]
+            cursor = res2["cursor"]
+            final_slots = slots2
+
+    blocks.extend(final_blocks)
+
+    # Visible buffer block in the remaining space
+    if reserved_buffer > 0 and final_slots:
+        last_s, last_e = final_slots[-1]
         buf_start = max(last_s, min(cursor, last_e - reserved_buffer))
         if last_e - buf_start >= 15:
             blocks.append(TimeBlock(buf_start, min(last_e, buf_start + reserved_buffer), "Buffer (overrun / recovery)", "L7_buffer"))
 
-    overload_warning = len(unplaced) > 0 and day_info["total_free_minutes"] < cap_mins
+    overload_warning = len(final_unplaced) > 0 and day_info["total_free_minutes"] < cap_mins
     return {
         "date": day_info["date"],
         "blocks": sorted(blocks, key=lambda b: (b.start_min, b.end_min)),
-        "placed_tasks": placed,
-        "unplaced_tasks": unplaced,
-        "used_study_minutes": used_mins,
+        "placed_tasks": placed_done + final_placed,
+        "unplaced_tasks": final_unplaced,
+        "used_study_minutes": used + done_mins,
         "reserved_buffer_minutes": reserved_buffer,
         "overload_warning": overload_warning or day_info["health_warning"],
     }
+
+
+def add_free_time_blocks(blocks: list[TimeBlock], min_gap: int = 10) -> list[TimeBlock]:
+    """Complete the 0-24h view: every gap not covered by a block becomes a 'Free time' block."""
+    covered = [(b.start_min, b.end_min) for b in blocks if not (b.meta or {}).get("non_blocking") and b.end_min > b.start_min]
+    gaps = subtract_intervals((0, 1440), covered)
+    extra = [TimeBlock(a, b, "Free time", "L0_free") for a, b in gaps if b - a >= min_gap]
+    return sorted(blocks + extra, key=lambda b: (b.start_min, b.end_min))
 
 
 def preview_reschedule(

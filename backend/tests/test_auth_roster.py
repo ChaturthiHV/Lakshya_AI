@@ -44,6 +44,9 @@ def test_student_register_flow(db_and_client):
     slots = client.get("/api/student/planning/timetable/slots", headers=h).json()
     assert len(slots) == 1 and slots[0]["label"] == "DBMS"
     assert client.delete(f"/api/student/planning/timetable/slots/{slots[0]['id']}", headers=h).status_code == 200
+    # a new student has not answered the daily-routine questions yet: defaults apply and the planner asks
+    rt = client.get("/api/student/planning/routine", headers=h).json()["profiles"]
+    assert rt["college_day"]["saved"] is False and rt["college_day"]["snacks_time"] == "17:30"
     assert client.put("/api/auth/profile", headers=h, json={"weekly_study_hours": 28, "career_goal_ids": [1, 2], "profile_completed": True}).json()["profile"]["profile_completed"] is True
 
     # Multiple known skills + multiple career goals gap + auto-generated skill quiz tier

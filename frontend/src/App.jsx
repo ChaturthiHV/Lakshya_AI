@@ -11,6 +11,7 @@ import { SkillsPage } from './pages/SkillsPage'
 import { JobsPage } from './pages/JobsPage'
 import { CalendarPage } from './pages/CalendarPage'
 import { DayPlanPage } from './pages/DayPlanPage'
+import { AlarmManager } from './components/AlarmManager'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { HistoryPage } from './pages/HistoryPage'
 import { AdminStudentsPage } from './pages/AdminManage'
@@ -210,6 +211,8 @@ export default function App() {
             Profile / Account
           </button>
         </div>
+
+        {!isAdminUser && !needsOnboarding && <AlarmManager />}
 
         <Routes>
           <Route path="/" element={<HomePage />} />

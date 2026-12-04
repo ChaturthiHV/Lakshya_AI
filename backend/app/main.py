@@ -44,6 +44,13 @@ async def lifespan(_app: FastAPI):
                 conn.execute(text("ALTER TABLE off_campus_openings ADD COLUMN skills_text JSON NOT NULL DEFAULT '[]'"))
             if "link_verified_at" not in ocols:
                 conn.execute(text("ALTER TABLE off_campus_openings ADD COLUMN link_verified_at DATETIME"))
+    if "daily_routine_profiles" in insp.get_table_names():
+        rcols = {c["name"] for c in insp.get_columns("daily_routine_profiles")}
+        with engine.begin() as conn:
+            if "snacks_time" not in rcols:
+                conn.execute(text("ALTER TABLE daily_routine_profiles ADD COLUMN snacks_time VARCHAR(10) NOT NULL DEFAULT '17:30'"))
+            if "snacks_mins" not in rcols:
+                conn.execute(text("ALTER TABLE daily_routine_profiles ADD COLUMN snacks_mins INTEGER NOT NULL DEFAULT 20"))
     if "drives" in insp.get_table_names():
         dcols = {c["name"] for c in insp.get_columns("drives")}
         with engine.begin() as conn:
@@ -66,6 +73,15 @@ async def lifespan(_app: FastAPI):
         from seed import ensure_roster_branches, seed_all
         seed_all(db)  # catalog content only; no demo accounts
         ensure_roster_branches(db)
+        # Remove the three old sample companies (they were demo data, not real recruiters).
+        from .models import Company as _Company, Drive as _Drive, StudentDriveRegistration as _Reg
+        _sample = ["Northwind Analytics", "Kiran Soft", "Bluegrid"]
+        _ids = [d.id for d in db.query(_Drive).filter(_Drive.company_name.in_(_sample)).all()]
+        if _ids:
+            db.query(_Reg).filter(_Reg.drive_id.in_(_ids)).delete(synchronize_session=False)
+            db.query(_Drive).filter(_Drive.id.in_(_ids)).delete(synchronize_session=False)
+        db.query(_Company).filter(_Company.name.in_(_sample)).delete(synchronize_session=False)
+        db.commit()
         # Load the 2026 on-campus recruiter list once (skipped if any of those companies already exist, even deleted ones,
         # so admin edits and deletions are never overwritten on restart).
         from .models import Drive

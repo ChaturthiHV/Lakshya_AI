@@ -354,41 +354,6 @@ def seed_all(db: Session | None = None, demo_users: bool = False) -> None:
         ])
 
         # 6. Companies, Drives, Openings, Courses, Projects
-        comp1 = Company(name="Northwind Analytics", company_type="Analytics", website="https://northwind.example.com")
-        comp2 = Company(name="Kiran Soft", company_type="Product", website="https://kiransoft.example.com")
-        comp3 = Company(name="Bluegrid", company_type="Services", website="https://bluegrid.example.com")
-        db.add_all([comp1, comp2, comp3])
-        db.flush()
-
-        db.add_all([
-            Drive(
-                college_id=c1.id, company_id=comp1.id, company_name="Northwind Analytics",
-                role="Data Analyst", goal_id=g_da.id,
-                jd_text="Hiring fresher Data Analysts skilled in SQL, Excel, Python, Statistics and Power BI.",
-                skill_ids=[sk_sql.id, sk_excel.id, sk_py.id, sk_stats.id, sk_pbi.id],
-                drive_date=d_plus(18), package_lpa=6.0, min_cgpa=7.0, max_backlogs=0,
-                rounds=["Online SQL & Aptitude Test", "Technical Case Study", "HR Round"],
-                registration_link="https://placements.example.edu/northwind", status="Published",
-            ),
-            Drive(
-                college_id=c1.id, company_id=comp2.id, company_name="Kiran Soft",
-                role="Web Developer", goal_id=g_wd.id,
-                jd_text="Full-stack graduate engineer with React, Git, and SQL skills.",
-                skill_ids=[sk_react.id, sk_git.id, sk_sql.id],
-                drive_date=d_plus(23), package_lpa=4.5, min_cgpa=6.5, max_backlogs=1,
-                rounds=["Coding Round", "Technical Interview"],
-                registration_link="https://placements.example.edu/kiransoft", status="Published",
-            ),
-            Drive(
-                college_id=c1.id, company_id=comp3.id, company_name="Bluegrid",
-                role="QA & Data Associate", goal_id=g_da.id,
-                jd_text="SQL testing, Excel reporting, Python scripting.",
-                skill_ids=[sk_sql.id, sk_excel.id, sk_py.id],
-                drive_date=d_plus(35), package_lpa=None, min_cgpa=7.5, max_backlogs=0,
-                rounds=["Aptitude", "Interview"], status="Published",
-            ),
-        ])
-
         db.add_all([
             OffCampusOpening(source="admin", title="Junior Data Analyst", company="Orbit Labs", location="Bengaluru", salary_display="Not listed", url="https://jobs.example.com/orbit", description="SQL, Excel, and Power BI dashboards for retail analytics.", extracted_skill_ids=[sk_sql.id, sk_excel.id, sk_pbi.id]),
             OffCampusOpening(source="admin", title="Business Analyst Intern", company="Mangala Tech", location="Mangaluru", salary_display="₹20k/month", url="https://jobs.example.com/mangala", description="Python data cleaning, SQL queries, and Statistics.", extracted_skill_ids=[sk_sql.id, sk_py.id, sk_stats.id]),

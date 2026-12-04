@@ -505,6 +505,8 @@ class DailyRoutineProfile(Base):
     lunch_time: Mapped[str] = mapped_column(String(10), default="13:00", nullable=False)
     lunch_mins: Mapped[int] = mapped_column(Integer, default=45, nullable=False)
     travel_from_mins: Mapped[int] = mapped_column(Integer, default=45, nullable=False)
+    snacks_time: Mapped[str] = mapped_column(String(10), default="17:30", nullable=False)
+    snacks_mins: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     dinner_time: Mapped[str] = mapped_column(String(10), default="19:30", nullable=False)
     dinner_mins: Mapped[int] = mapped_column(Integer, default=45, nullable=False)
 

@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
 import { Bar, Empty, Modal } from '../ui'
+import { planChanged } from '../alarmSettings'
+import { AlarmSettingsCard } from '../components/AlarmManager'
+import { RoutineEditor } from '../components/RoutineEditor'
 
 // Local-date helpers (toISOString() would give the UTC date, which is yesterday early morning in IST)
 const localISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -21,6 +24,7 @@ const longDate = (s) => fromISO(s).toLocaleDateString(undefined, { weekday: 'lon
 const shortDay = (s) => fromISO(s).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
 
 const LAYER = {
+  L0_free: { label: 'Free time', color: 'var(--ln)' },
   L1_sleep: { label: 'Sleep', color: '#c9d3f5', quiet: true },
   L2_routine: { label: 'Routine', color: '#c9d3f5', quiet: true },
   L3_travel: { label: 'Travel', color: '#8a8fb8' },
@@ -68,7 +72,8 @@ export function DayPlanPage() {
   const [overview, setOverview] = useState(null)
   const [routineData, setRoutineData] = useState(null)
   const [targets, setTargets] = useState([])
-  const [showRoutine, setShowRoutine] = useState(false)
+  const [showRoutine, setShowRoutine] = useState(true) // full 0-24h view by default
+  const [slotForm, setSlotForm] = useState({ day_of_week: 0, start_time: '09:00', end_time: '10:00', label: '' })
   const [routineModal, setRoutineModal] = useState(false)
   const [targetForm, setTargetForm] = useState({ title: '', target_type: 'skill', mode: 'finish_in_days', value: 14, total_hours_needed: 18, hard_deadline: '' })
 
@@ -96,7 +101,22 @@ export function DayPlanPage() {
     setOverview(ov)
     setRoutineData(rt)
     setTargets(tg)
+    planChanged() // alarms re-read the plan
   }
+
+  // keep the NOW marker and the plan fresh while the page is open
+  useEffect(() => {
+    if (!user || dateStr !== today) return undefined
+    const t = setInterval(async () => {
+      try {
+        setTimeline(await api(`/api/student/planning/day/${dateStr}`))
+      } catch {
+        /* next tick */
+      }
+    }, 60000)
+    return () => clearInterval(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, dateStr])
 
   useEffect(() => {
     load().catch((ex) => toast(ex.message))
@@ -200,14 +220,75 @@ export function DayPlanPage() {
 
   /* ---------- Timeline actions ---------- */
   const checkin = async (taskId, status) => {
-    await api(`/api/student/planning/tasks/${taskId}/checkin`, { method: 'PUT', body: { status } })
+    try {
+      const res = await api(`/api/student/planning/tasks/${taskId}/checkin`, { method: 'PUT', body: { status } })
+      if (res.note) toast(res.note)
+      else if (status === 'done') toast('Marked done')
+    } catch (ex) {
+      toast(ex.message)
+    }
     load()
   }
 
-  const extendTask = async (taskId) => {
-    const res = await api(`/api/student/planning/tasks/${taskId}/extend`, { method: 'POST', body: { extra_minutes: 30 } })
-    toast(res.note)
+  const extendTask = async (taskId, minutes) => {
+    try {
+      const res = await api(`/api/student/planning/tasks/${taskId}/extend`, { method: 'POST', body: { extra_minutes: minutes } })
+      toast(res.note)
+    } catch (ex) {
+      toast(ex.message)
+    }
     load()
+  }
+
+  const postponeTask = async (taskId) => {
+    try {
+      await api(`/api/student/planning/tasks/${taskId}/move`, { method: 'POST', body: { to_date: addDays(dateStr, 1) } })
+      toast('Moved to tomorrow')
+    } catch (ex) {
+      toast(ex.message)
+    }
+    load()
+  }
+
+  const keepDefaultRoutine = async () => {
+    try {
+      for (const k of ['college_day', 'weekend', 'holiday']) {
+        const { saved, ...rest } = routineData.profiles[k]
+        await api('/api/student/planning/routine', { method: 'PUT', body: { ...rest, profile_kind: k } })
+      }
+      toast('Using the default routine. You can change it any time.')
+      load()
+    } catch (ex) {
+      toast(ex.message)
+    }
+  }
+
+  const addSlot = async (e) => {
+    e.preventDefault()
+    if (!slotForm.label.trim() || slotForm.end_time <= slotForm.start_time) {
+      toast('Add a class name and make sure it ends after it starts.')
+      return
+    }
+    try {
+      await api('/api/student/planning/timetable/slots?keep_shared=true', {
+        method: 'POST',
+        body: { ...slotForm, day_of_week: Number(slotForm.day_of_week), label: slotForm.label.trim() },
+      })
+      setSlotForm({ ...slotForm, label: '' })
+      toast('Class added. Your day is rebuilt around it.')
+      load()
+    } catch (ex) {
+      toast(ex.message)
+    }
+  }
+
+  const removeSlot = async (id) => {
+    try {
+      await api(`/api/student/planning/timetable/slots/${id}`, { method: 'DELETE' })
+      load()
+    } catch (ex) {
+      toast(ex.message)
+    }
   }
 
   /* ---------- Settings ---------- */
@@ -316,6 +397,23 @@ export function DayPlanPage() {
         </div>
       </div>
 
+      {!routineData.profiles.college_day.saved && (
+        <div className="card grid gap-2" style={{ border: '2px solid var(--ac)' }}>
+          <b>Set up your day</b>
+          <small className="mut">
+            Tell Lakshya when you wake up, eat and sleep so the timetable fits your day. Until then it uses sensible defaults (wake 6:30, lunch 1:00, snacks 5:30, dinner 7:30, sleep 10:30).
+          </small>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn s" onClick={() => setRoutineModal(true)}>
+              Answer a few questions
+            </button>
+            <button type="button" className="btn s g" onClick={keepDefaultRoutine}>
+              Keep defaults
+            </button>
+          </div>
+        </div>
+      )}
+
       {timeline.overload_warning && (
         <div className="alert text-sm font-semibold">
           Today is tight. Tell Lakshya what is going on below, or switch on Minimum plan in Settings.
@@ -358,16 +456,32 @@ export function DayPlanPage() {
                     </small>
                   </div>
                   {isTask && b.task_status !== 'done' ? (
-                    <div className="flex gap-1.5">
-                      <button type="button" className="btn s" onClick={() => checkin(b.task_id, 'done')}>
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      <button type="button" className="btn s" onClick={() => checkin(b.task_id, 'done')} title="Finished? The next task starts from now">
                         Done
                       </button>
-                      <button type="button" className="btn s g" onClick={() => extendTask(b.task_id)} title="Add 30 minutes">
-                        +30m
+                      <select
+                        aria-label="Need more time"
+                        value=""
+                        style={{ width: 'auto', padding: '4px 6px' }}
+                        onChange={(e) => e.target.value && extendTask(b.task_id, Number(e.target.value))}
+                      >
+                        <option value="">More time</option>
+                        <option value="15">+15 min</option>
+                        <option value="30">+30 min</option>
+                        <option value="60">+1 hour</option>
+                      </select>
+                      <button type="button" className="btn s g" onClick={() => postponeTask(b.task_id)} title="Move to tomorrow">
+                        Tomorrow
                       </button>
                     </div>
                   ) : isTask ? (
-                    <span className="clean-chip ok">Done</span>
+                    <div className="flex items-center gap-2">
+                      <span className="clean-chip ok">Done</span>
+                      <button type="button" className="btn s g" onClick={() => checkin(b.task_id, 'pending')} title="Not actually done? Put it back">
+                        Undo
+                      </button>
+                    </div>
                   ) : null}
                 </div>
               )
@@ -377,13 +491,24 @@ export function DayPlanPage() {
           {timeline.unplaced_tasks.length > 0 && (
             <div className="p-3 rounded-xl border-2 border-dashed border-[var(--bad)] text-sm grid gap-1">
               <b>{timeline.unplaced_tasks.length} task(s) did not fit today</b>
-              <small className="mut">{timeline.unplaced_tasks.map((t) => t.title).join(' · ')}</small>
+              {timeline.unplaced_tasks.map((t) => (
+                <div key={`${t.id}-${t.duration_minutes}`} className="flex items-center justify-between gap-2">
+                  <small className="mut">
+                    {t.title} · {fmtMin(t.duration_minutes)}
+                  </small>
+                  <button type="button" className="btn s g" onClick={() => postponeTask(t.id)}>
+                    Move to tomorrow
+                  </button>
+                </div>
+              ))}
             </div>
           )}
         </div>
 
         {/* 3. Right column */}
         <div className="grid gap-6">
+          <AlarmSettingsCard />
+
           {/* Tell Lakshya */}
           <div className="card grid gap-3">
             <div>
@@ -602,6 +727,11 @@ export function DayPlanPage() {
       <Modal open={routineModal} onClose={() => setRoutineModal(false)} title="Routine, study limits and class timetable">
         {routineData && (
           <div className="grid gap-4">
+            <div>
+              <b className="text-sm block mb-1">My daily routine</b>
+              <RoutineEditor profiles={routineData.profiles} toast={toast} onSaved={load} />
+            </div>
+            <hr className="border-[var(--ln)]" />
             <div className="grid sm:grid-cols-2 gap-3 text-sm">
               <label className="font-semibold">
                 Max study hours per day
@@ -622,10 +752,28 @@ export function DayPlanPage() {
             </div>
             <div>
               <b className="text-sm block mb-1">Weekly classes ({routineData.timetable_slots.length})</b>
+              <form className="grid grid-cols-[auto_auto_auto_1fr_auto] items-center gap-2 mb-2 text-xs" onSubmit={addSlot}>
+                <select value={slotForm.day_of_week} onChange={(e) => setSlotForm({ ...slotForm, day_of_week: e.target.value })} style={{ width: 'auto' }}>
+                  {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d, i) => (
+                    <option key={d} value={i}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+                <input type="time" value={slotForm.start_time} onChange={(e) => setSlotForm({ ...slotForm, start_time: e.target.value })} style={{ width: 104 }} />
+                <input type="time" value={slotForm.end_time} onChange={(e) => setSlotForm({ ...slotForm, end_time: e.target.value })} style={{ width: 104 }} />
+                <input type="text" placeholder="Class (e.g. DBMS)" value={slotForm.label} onChange={(e) => setSlotForm({ ...slotForm, label: e.target.value })} />
+                <button className="btn s">Add</button>
+              </form>
               <div className="grid gap-1 max-h-40 overflow-auto text-xs">
                 {routineData.timetable_slots.map((s) => (
-                  <div key={s.id} className="p-1.5 border border-[var(--ln)] rounded">
-                    {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][s.day_of_week]} · {s.start_time}-{s.end_time} · {s.label}
+                  <div key={s.id} className="p-1.5 border border-[var(--ln)] rounded flex items-center justify-between gap-2">
+                    <span>
+                      {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][s.day_of_week]} · {s.start_time}-{s.end_time} · {s.label}
+                    </span>
+                    <button type="button" className="btn s g" onClick={() => removeSlot(s.id)} aria-label={`Remove ${s.label}`}>
+                      Remove
+                    </button>
                   </div>
                 ))}
               </div>
