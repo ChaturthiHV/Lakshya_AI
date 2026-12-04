@@ -77,13 +77,86 @@ def _find_or_create(db: Session, scheme_id: int, br, sem: int, code: str, name: 
     return sub
 
 
+def _read_draft() -> dict[str, dict[int, tuple[str, str]]]:
+    """modules_draft.psv (pipe separated): codes|module_no|module_title|description. One row may serve several codes."""
+    p = DIR / "modules_draft.psv"
+    out: dict[str, dict[int, tuple[str, str]]] = {}
+    if not p.exists():
+        return out
+    with p.open(newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f, delimiter="|"):
+            n = _int(r.get("module_no"))
+            if n is None:
+                continue
+            for code in (r.get("codes") or "").split(";"):
+                if code.strip():
+                    out.setdefault(code.strip(), {})[n] = ((r.get("module_title") or "").strip(), (r.get("description") or "").strip())
+    return out
+
+
+def fill_missing_modules(db: Session, stats: dict | None = None) -> dict:
+    """Give EVERY chapter a real name and description.
+
+    1. A subject whose chapters are still 'Module 3' style placeholders copies them from another branch's
+       subject with the same code (the workbook lists a code under one branch only, e.g. BCS503).
+    2. Anything still left uses data/modules_yt/modules_draft.psv (drafted from the standard VTU 2022 topic
+       lists; staff should proof-read). Real titles and real descriptions are never overwritten.
+    """
+    stats = stats if stats is not None else {}
+    stats.setdefault("modules_copied", 0)
+    stats.setdefault("modules_drafted", 0)
+    subjects = db.query(Subject).filter(Subject.is_deleted == False).all()  # noqa: E712
+    mods_by_sub: dict[int, list[Module]] = {}
+    for m in db.query(Module).filter(Module.is_deleted == False).all():  # noqa: E712
+        mods_by_sub.setdefault(m.subject_id, []).append(m)
+
+    def needs(m: Module) -> bool:
+        return bool(PLACEHOLDER.match(m.title or "")) or not (m.description or "").strip()
+
+    # 1. same code, other branch
+    donors: dict[str, dict[int, Module]] = {}
+    for sub in subjects:
+        real = {m.module_number: m for m in mods_by_sub.get(sub.id, []) if not PLACEHOLDER.match(m.title or "") and (m.description or "").strip()}
+        if real and len(real) >= len(donors.get(sub.code, {})):
+            donors[sub.code] = real
+    for sub in subjects:
+        for m in mods_by_sub.get(sub.id, []):
+            d = donors.get(sub.code, {}).get(m.module_number)
+            if d is not None and d.subject_id != sub.id and needs(m):
+                if PLACEHOLDER.match(m.title or ""):
+                    m.title = d.title
+                if not (m.description or "").strip():
+                    m.description = d.description
+                if not m.topics and d.topics:
+                    m.topics = list(d.topics)
+                stats["modules_copied"] += 1
+
+    # 2. drafted list for whatever is left
+    draft = _read_draft()
+    for sub in subjects:
+        spec = draft.get(sub.code)
+        if not spec:
+            continue
+        for m in mods_by_sub.get(sub.id, []):
+            row = spec.get(m.module_number)
+            if row and needs(m):
+                title, desc = row
+                if PLACEHOLDER.match(m.title or ""):
+                    m.title = title
+                if not (m.description or "").strip():
+                    m.description = desc
+                stats["modules_drafted"] += 1
+    db.commit()
+    return stats
+
+
 def load_modules_yt(db: Session) -> dict:
     from seed import ensure_roster_branches
 
     stats = {"subjects": 0, "modules_updated": 0, "modules_created": 0, "youtube": 0, "conflicts": [], "aliases": []}
     mrows, yrows = _read("modules.csv"), _read("youtube_links.csv")
     if not (mrows or yrows):
-        return stats
+        return fill_missing_modules(db, stats)
     branches = ensure_roster_branches(db)
     if not branches:
         return stats
@@ -138,6 +211,7 @@ def load_modules_yt(db: Session) -> dict:
                                title=r["label"][:300], link_type="ytsearch", drive_id=key, url=url))
         stats["youtube"] += 1
     db.commit()
+    fill_missing_modules(db, stats)
     log.info("modules_yt_loader: %s", {k: (v if not isinstance(v, list) else len(v)) for k, v in stats.items()})
     return stats
 

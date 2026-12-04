@@ -1,0 +1,179 @@
+codes|module_no|module_title|description
+BCS302|1|Principles of Combinational Logic|Number systems, Boolean algebra, minterms/maxterms, K-map and Quine-McCluskey simplification, adders, multiplexers and decoders.
+BCS302|2|Flip-Flops and Sequential Circuits|Latches, SR/JK/D/T flip-flops, registers, shift registers and counters, and how sequential circuits store state.
+BCS302|3|Basic Structure of Computers|Functional units, bus structures, performance, machine instructions, addressing modes and assembly language basics.
+BCS302|4|Input/Output Organisation|Accessing I/O devices, interrupts, DMA, buses and interface circuits such as PCI and USB.
+BCS302|5|Memory System and Processing Unit|Memory hierarchy, cache and virtual memory, plus the datapath, ALU operations and control unit design.
+BCS303|1|Introduction to Operating Systems|What an OS does, system calls, OS structures, and the process concept with its states and operations.
+BCS303|2|Multithreaded Programming and CPU Scheduling|Threads and thread models, scheduling criteria and algorithms (FCFS, SJF, Priority, Round Robin), multiprocessor scheduling.
+BCS303|3|Process Synchronisation and Deadlocks|Critical section, semaphores, classic synchronisation problems, monitors, and deadlock characterisation, prevention, avoidance and recovery.
+BCS303|4|Memory Management|Swapping, contiguous allocation, paging, segmentation, virtual memory, demand paging and page replacement.
+BCS303|5|File Systems and Secondary Storage|File concepts, directory structure, allocation methods, disk scheduling, and protection and security basics.
+BCS304|1|Introduction, Arrays and Stacks|Data structure basics, pointers, dynamic memory, arrays, stack operations, expression conversion and recursion.
+BCS304|2|Queues and Linked Lists|Queue types and applications, singly linked lists, and linked implementations of stacks and queues.
+BCS304|3|Advanced Linked Lists|Doubly and circular linked lists, header nodes, polynomial representation and sparse matrices.
+BCS304|4|Trees|Binary trees, traversals, binary search trees, threaded and expression trees, and tree applications.
+BCS304|5|Graphs, Sorting and Hashing|Graph representation, BFS and DFS, common sorting algorithms, hash functions and collision handling.
+BCS306A|1|Introduction to OOP and Java Basics|Object-oriented principles, Java program structure, data types, operators, control statements and arrays.
+BCS306A|2|Classes, Objects and Methods|Class design, constructors, method overloading, this keyword, static members, nested classes and garbage collection.
+BCS306A|3|Inheritance and Polymorphism|Inheritance types, super keyword, method overriding, abstract classes, final keyword and dynamic dispatch.
+BCS306A|4|Packages, Interfaces and Exception Handling|Creating packages, access control, interfaces, try/catch/finally, throw and throws, and custom exceptions.
+BCS306A|5|Multithreading, Enumerations and Collections|Thread creation and synchronisation, enumerations, autoboxing, generics and the collections framework.
+BCSL305|1|Data Structures Lab Programs|Implementation exercises in C covering stacks, queues, linked lists, trees, graphs, sorting and hashing.
+BMATS301|1|Probability and Random Variables|Probability axioms, conditional probability, Bayes theorem, discrete and continuous random variables and expectation.
+BMATS301|2|Probability Distributions|Binomial, Poisson, exponential and normal distributions with their properties and applications.
+BMATS301|3|Joint Distributions and Markov Chains|Joint probability distributions, covariance and correlation, and Markov chains with transition matrices.
+BMATS301|4|Statistical Inference|Sampling distributions, estimation, hypothesis testing and significance tests.
+BMATS301|5|Numerical Methods and Optimisation|Numerical solution of equations, interpolation and numerical integration used in computing problems.
+BBOC407|1|Cell Biology and Biomolecules|The cell as the basic unit of life, major biomolecules, and how living systems are organised.
+BBOC407|2|Genetics and Heredity|Mendelian inheritance, DNA structure and replication, genes, mutation and genetic engineering basics.
+BBOC407|3|Human Physiology and Bioinformation|Human organ systems seen as information-processing systems, and biological databases.
+BBOC407|4|Biosensors and Biomechanics|Biosensor principles and types, bioelectronics, and mechanics of human movement.
+BBOC407|5|Bio-Inspired Computing|Neural networks, genetic algorithms and swarm intelligence, with applications in computer engineering.
+BCS405A|1|Fundamentals of Logic|Propositions, logical connectives, truth tables, tautologies, rules of inference and quantifiers.
+BCS405A|2|Proof Techniques and Mathematical Induction|Direct and indirect proofs, mathematical induction, well-ordering principle and recursive definitions.
+BCS405A|3|Sets, Relations and Functions|Set operations, relations and their properties, equivalence relations, partial orders and types of functions.
+BCS405A|4|Counting and Recurrence Relations|Permutations, combinations, the pigeonhole principle, inclusion-exclusion and solving recurrence relations.
+BCS405A|5|Graph Theory and Algebraic Structures|Graphs, trees, Euler and Hamilton paths, and groups, rings and Boolean algebra.
+BUHK408|1|Introduction to Value Education|Need for value education, self-exploration, basic human aspirations, happiness and prosperity.
+BUHK408|2|Harmony in the Human Being|Understanding the human being as body and self, needs of each, and health and self-regulation.
+BUHK408|3|Harmony in the Family and Society|Values in relationships such as trust and respect, and harmony from family to society.
+BUHK408|4|Harmony in Nature and Existence|Interconnectedness of nature, co-existence and mutual fulfilment among the four orders of nature.
+BUHK408|5|Professional Ethics|Ethical human conduct, competence in professional ethics and holistic technologies.
+BCS401|1|Introduction and Algorithm Analysis|What an algorithm is, analysis framework, asymptotic notations, brute-force approaches and basic efficiency classes.
+BCS401|2|Divide and Conquer|Merge sort, quick sort, binary search, Strassen's matrix multiplication and decrease-and-conquer ideas.
+BCS401|3|Greedy Method|Knapsack, job sequencing, Prim's and Kruskal's spanning trees, Dijkstra's shortest paths and Huffman codes.
+BCS401|4|Dynamic Programming|Principle of optimality, Warshall and Floyd algorithms, 0/1 knapsack, optimal binary search trees.
+BCS401|5|Backtracking, Branch and Bound, NP-Completeness|N-Queens, subset sum, assignment problem, and P, NP and NP-complete problems.
+BCS402;BAI402;BCS515B|1|Introduction to AI and Intelligent Agents|What AI is, history and applications, agents and environments, and types of agent architectures.
+BCS402;BAI402;BCS515B|2|Problem Solving by Searching|Problem formulation, uninformed search (BFS, DFS, UCS), informed search (greedy, A*) and heuristics.
+BCS402;BAI402;BCS515B|3|Logic and Knowledge-Based Agents|Knowledge bases, propositional logic, inference and the Wumpus world example.
+BCS402;BAI402;BCS515B|4|First-Order Logic and Inference|First-order logic syntax, unification, forward and backward chaining, and resolution.
+BCS402;BAI402;BCS515B|5|Planning and Reasoning Under Uncertainty|Classical planning, probability basics, Bayes rule and Bayesian networks.
+BCS403|1|Introduction to Databases and ER Modelling|Database approach, data models, three-schema architecture, entity-relationship diagrams and design.
+BCS403|2|Relational Model and Relational Algebra|Relational model concepts, constraints, keys, relational algebra and mapping ER to relational schemas.
+BCS403|3|SQL|DDL and DML, queries, joins, nested queries, aggregates, views, triggers and assertions.
+BCS403|4|Normalisation|Functional dependencies, 1NF to BCNF, decomposition and lossless-join and dependency-preserving properties.
+BCS403|5|Transactions, Concurrency Control and Recovery|ACID properties, schedules and serialisability, locking protocols, and database recovery techniques.
+BCS515C|1|Introduction to Unix and File I/O|Unix architecture, files and file I/O, system calls and the standard library.
+BCS515C|2|Files and Directories|File attributes, permissions, links, directories and special files.
+BCS515C|3|Process Environment and Control|Process creation with fork and exec, wait, environment, and process relationships.
+BCS515C|4|Signals and Daemon Processes|Signals and their handling, daemon characteristics and coding rules.
+BCS515C|5|Inter-Process Communication|Pipes, FIFOs, message queues, semaphores and shared memory.
+BCS515D|1|Introduction to Distributed Systems|Goals, types and architectures of distributed systems and middleware.
+BCS515D|2|Processes and Communication|Threads, virtualisation, remote procedure calls and message-oriented communication.
+BCS515D|3|Naming and Coordination|Naming systems, clock synchronisation, logical clocks and mutual exclusion.
+BCS515D|4|Consistency, Replication and Fault Tolerance|Consistency models, replication, process resilience and recovery.
+BCS515D|5|Distributed File Systems and Security|Distributed file systems, case studies and basic security mechanisms.
+BAI515A|1|Introduction to Computer Vision and Image Formation|Image formation, cameras, colour models and digital image representation.
+BAI515A|2|Image Processing and Filtering|Point operations, spatial filtering, convolution, edge detection and histogram methods.
+BAI515A|3|Feature Detection and Matching|Corners, SIFT-style features, descriptors and image matching.
+BAI515A|4|Segmentation and Recognition|Thresholding, clustering-based segmentation and object recognition basics.
+BAI515A|5|Deep Learning for Vision|Convolutional neural networks and applications such as classification and detection.
+BAI515B|1|Introduction to Information Retrieval|IR basics, the Boolean model, term-document matrix and inverted indexes.
+BAI515B|2|Index Construction and Compression|Tokenisation, dictionaries, index construction and compression techniques.
+BAI515B|3|Ranking and the Vector Space Model|TF-IDF weighting, scoring, cosine similarity and ranked retrieval.
+BAI515B|4|Evaluation and Relevance Feedback|Precision, recall and F-measure, test collections and query expansion.
+BAI515B|5|Web Search and Text Classification|Web crawling, link analysis, and text classification and clustering.
+BAI515E|1|Introduction to Exploratory Data Analysis|Role of EDA, data types, summary statistics and the data science workflow.
+BAI515E|2|Data Cleaning and Preparation|Handling missing values and outliers, transformation, encoding and feature scaling.
+BAI515E|3|Univariate and Bivariate Analysis|Distributions, histograms, box plots, scatter plots, correlation and cross-tabulation.
+BAI515E|4|Multivariate Analysis and Visualisation|Pair plots, heat maps, dimensionality reduction and visual storytelling.
+BAI515E|5|EDA Case Studies and Tools|Applying pandas and visualisation libraries on real datasets end to end.
+BEC515C|1|Introduction to C++ and OOP|C++ basics, classes and objects, constructors and destructors.
+BEC515C|2|Linear Data Structures|Arrays, stacks and queues implemented with C++ classes.
+BEC515C|3|Linked Lists|Singly, doubly and circular linked lists using pointers and dynamic memory.
+BEC515C|4|Trees|Binary trees, binary search trees and their traversals.
+BEC515C|5|Graphs, Sorting and Searching|Graph representation, traversals, sorting and searching techniques.
+BEIKS609|1|Introduction to Indian Knowledge System|Concept, scope and importance of the Indian knowledge tradition and its sources.
+BEIKS609|2|Vedic and Indian Mathematics|Number system, Vedic mathematics techniques and contributions of ancient Indian mathematicians.
+BEIKS609|3|Indian Astronomy and Sciences|Astronomical concepts and traditions, calendar systems and early sciences.
+BEIKS609|4|Ayurveda, Yoga and Wellbeing|Principles of Ayurveda, yoga and holistic health practices.
+BEIKS609|5|Arts, Architecture and Indian Languages|Indian art and architecture, Sanskrit and linguistics, and knowledge preservation.
+BIS613D|1|Introduction to Cloud Computing|Cloud definition, service and deployment models, and benefits and challenges.
+BIS613D|2|Virtualisation and Cloud Architecture|Virtualisation types, hypervisors, containers and reference architectures.
+BIS613D|3|Cloud Platforms and Services|Major cloud providers, storage, compute and networking services.
+BIS613D|4|Cloud Security|Security threats, identity and access management, data protection and compliance.
+BIS613D|5|Cloud Governance and Applications|Resource management, monitoring, cost optimisation and cloud application case studies.
+BME755A|1|Introduction to Non-Traditional Machining|Need for non-conventional processes, classification and process selection.
+BME755A|2|Mechanical Energy Processes|Abrasive jet, water jet and ultrasonic machining principles and uses.
+BME755A|3|Electrochemical and Chemical Processes|Electrochemical machining and grinding, and chemical machining.
+BME755A|4|Thermal Energy Processes|Electric discharge machining, plasma arc and laser beam machining.
+BME755A|5|Electron Beam, Applications and Economics|Electron and ion beam machining, applications and comparison of processes.
+BYOK559|1|Foundations and Orientation|Aims of the activity course, discipline, teamwork and personal fitness goals.
+BYOK559|2|Core Practices|Basic exercises and techniques involved in the chosen activity.
+BYOK559|3|Health and Wellbeing|Nutrition, hygiene, stress management and injury prevention.
+BYOK559|4|Skill Development and Participation|Skill drills, group activities and community participation.
+BYOK559|5|Assessment and Reflection|Evaluation of participation and reflection on personal growth.
+BCS405|1|Process Models and Agile|Software process models such as waterfall, incremental and spiral, and agile methods including Scrum.
+BCS405|2|Requirements Engineering|Eliciting, specifying and validating requirements, and writing a software requirements specification.
+BCS405|3|Software Design and UML|Design principles and modelling the system with UML class, sequence and use-case diagrams.
+BCS405|4|Testing and Verification|Unit, integration and system testing, black-box and white-box techniques, and verification versus validation.
+BCS405|5|Project Management and Quality|Estimation, scheduling, risk management, configuration management and software quality assurance.
+BAI602;BIS602;BCS602|1|Introduction to Machine Learning|Types of learning, applications, the ML workflow, and well-posed learning problems.
+BAI602;BIS602;BCS602|2|Supervised Learning|Linear and logistic regression, decision trees, k-nearest neighbours, and evaluating classifiers.
+BAI602;BIS602;BCS602|3|Probabilistic Models and Bayesian Learning|Bayes theorem, naive Bayes classifier, and Bayesian belief networks.
+BAI602;BIS602;BCS602|4|Support Vector Machines and Ensembles|Maximum-margin classifiers, kernels, bagging, boosting and random forests.
+BAI602;BIS602;BCS602|5|Unsupervised Learning and Evaluation|Clustering with k-means, dimensionality reduction with PCA, and model validation and tuning.
+BAI701|1|Neural Network Fundamentals|Perceptrons, activation functions, forward and back propagation, and gradient descent.
+BAI701|2|Training Deep Networks|Regularisation, dropout, batch normalisation, optimisers and tuning hyperparameters.
+BAI701|3|Convolutional Neural Networks|Convolution and pooling layers, popular CNN architectures and image applications.
+BAI701|4|Sequence Models|Recurrent networks, LSTM and GRU, attention and transformers.
+BAI701|5|Reinforcement Learning|Markov decision processes, value and policy methods, Q-learning and deep RL.
+BAI702|1|Machine Learning Foundations Revisited|Recap of the learning problem, bias and variance, and model selection.
+BAI702|2|Advanced Supervised Methods|Ensembles, gradient boosting, regularised models and feature engineering.
+BAI702|3|Unsupervised and Semi-Supervised Learning|Advanced clustering, mixture models, anomaly detection and semi-supervised ideas.
+BAI702|4|Dimensionality Reduction and Feature Learning|PCA, manifold methods, autoencoders and feature selection.
+BAI702|5|ML in Practice|Pipelines, evaluation at scale, deployment considerations and responsible AI.
+BEC503|1|Digital Communication Basics and Sampling|Elements of a digital system, sampling, quantisation and pulse code modulation.
+BEC503|2|Baseband Transmission|Line codes, pulse shaping, inter-symbol interference and equalisation.
+BEC503|3|Digital Modulation|ASK, FSK, PSK, QPSK and their spectra and performance.
+BEC503|4|Detection and Error Probability|Matched filter, optimal receivers and bit error rate analysis.
+BEC503|5|Coding and Spread Spectrum|Channel coding, error control codes and spread spectrum techniques.
+BEC701|1|Microwave Transmission Lines|Transmission-line equations, impedance matching and the Smith chart.
+BEC701|2|Waveguides and Cavities|Rectangular waveguides, modes, and resonant cavities.
+BEC701|3|Microwave Components and Devices|Couplers, isolators, circulators and microwave sources.
+BEC701|4|Antenna Fundamentals|Radiation patterns, gain, directivity, impedance and polarisation.
+BEC701|5|Antenna Types and Arrays|Dipole, horn and microstrip antennas, and array theory.
+BEC702|1|Introduction to Networks and Layered Models|OSI and TCP/IP models, network types and switching.
+BEC702|2|Data Link Layer|Framing, error detection and correction, MAC protocols and Ethernet.
+BEC702|3|Network Layer and Routing|IP addressing, routing algorithms and protocols, and congestion control.
+BEC702|4|Transport Layer|UDP and TCP, flow and congestion control, and connection management.
+BEC702|5|Application Layer and Network Security|DNS, HTTP, email and an introduction to network security.
+BEC703|1|Optical Fibre Basics|Light propagation in fibres, modes, attenuation and dispersion.
+BEC703|2|Optical Sources and Detectors|LEDs, laser diodes, photodiodes and receiver design.
+BEC703|3|Optical Networks|WDM, optical amplifiers, add-drop elements and network architectures.
+BEC703|4|Wireless Communication Fundamentals|Cellular concepts, propagation, fading and multiple access.
+BEC703|5|Modern Wireless Systems|GSM, CDMA, LTE and an overview of 5G.
+BESK508|1|Environment and Ecosystems|Components of the environment, ecosystems, food chains and biodiversity.
+BESK508|2|Natural Resources|Water, forest, energy and mineral resources and their sustainable use.
+BESK508|3|Environmental Pollution|Air, water, soil and noise pollution, causes, effects and control.
+BESK508|4|Global Environmental Issues|Climate change, ozone depletion, acid rain and waste management.
+BESK508|5|Environmental Laws and Sustainability|Environmental legislation, impact assessment and sustainable development.
+BCS701|1|Introduction to IoT|IoT definition, architecture, enabling technologies and application domains.
+BCS701|2|Sensors, Actuators and Hardware|Sensing and actuation, microcontrollers and IoT boards.
+BCS701|3|IoT Networking and Protocols|Connectivity options such as Wi-Fi, BLE and LoRa, and MQTT and CoAP.
+BCS701|4|IoT Platforms and Data|Cloud platforms, data collection, storage and analytics for IoT.
+BCS701|5|IoT Security and Case Studies|Security and privacy challenges and smart home, city and industry applications.
+BCS702;BIS702|1|Introduction to Parallel Computing|Need for parallelism, parallel hardware and software, and performance measures.
+BCS702;BIS702|2|Parallel Architectures|Shared and distributed memory systems, interconnection networks and cache coherence.
+BCS702;BIS702|3|Shared-Memory Programming with OpenMP|Threads, parallel regions, synchronisation and loop scheduling.
+BCS702;BIS702|4|Distributed-Memory Programming with MPI|Message passing, collective communication and MPI programs.
+BCS702;BIS702|5|GPU Computing and Performance|CUDA basics, speedup, efficiency and scalability analysis.
+BCS703|1|Introduction to Security and Classical Ciphers|Security goals, attacks, and substitution and transposition ciphers.
+BCS703|2|Symmetric Key Cryptography|Block ciphers, DES and AES, and modes of operation.
+BCS703|3|Public Key Cryptography|Number theory basics, RSA, Diffie-Hellman and elliptic-curve ideas.
+BCS703|4|Hash Functions and Authentication|Hash functions, MACs, digital signatures and key management.
+BCS703|5|Network Security Applications|SSL/TLS, IPsec, firewalls and email security.
+BIS703|1|Introduction to Information Security|Security goals, threats, vulnerabilities and classical encryption.
+BIS703|2|Cryptographic Algorithms|Symmetric and public-key algorithms and their uses.
+BIS703|3|Authentication and Access Control|Passwords, biometrics, digital signatures and access control models.
+BIS703|4|Network Security Protocols|SSL/TLS, IPsec, VPNs and wireless security.
+BIS703|5|System Security and Risk Management|Malware, intrusion detection, firewalls and security policy and risk.
+BRMK557|1|Research Methodology Basics|Meaning and types of research, research problem and objectives.
+BRMK557|2|Research Design and Literature Review|Research design, hypotheses and reviewing literature.
+BRMK557|3|Data Collection and Analysis|Sampling, data collection methods and basic statistical analysis.
+BRMK557|4|Report Writing and Ethics|Structuring a thesis or paper, citations and research ethics.
+BRMK557|5|Intellectual Property Rights|Patents, copyrights, trademarks, designs and the filing process.
+BAIL504|1|Data Visualization Lab Programs|Practical exercises building charts and dashboards with Python visualisation libraries.
+BECL504|1|Digital Communication Lab Experiments|Experiments on sampling, modulation, detection and coding using simulation and hardware.

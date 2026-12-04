@@ -1,0 +1,151 @@
+branch,semester,code,subject,type,notes_status,notes_files,modules_without_notes,placeholder_titles,missing_descriptions,no_notes_expected
+CSE,3,BCS302,Digital Design and Computer Organisation (DDCO),Theory,OK,7,,0,0,False
+CSE,3,BCS303,Operating Systems (OS),Theory,OK,7,,0,0,False
+CSE,3,BCS304,Data Structures and Applications (DSA),Theory,OK,5,,0,0,False
+CSE,3,BCS306A,Object Oriented Programming with Java (OOPs),Theory,NO NOTES,0,all,0,0,False
+CSE,3,BCSL305,Data Structures Lab,Lab,NO NOTES,0,all,0,0,False
+CSE,3,BMATS301,Mathematics-III (Maths-M3),Theory,OK,5,,0,0,False
+CSE,4,BBOC407,Biology for Computer Engineers (BCE),Theory,NO NOTES,0,all,0,0,False
+CSE,4,BCS401,Operating Systems,Theory,PARTIAL,1,"1,3,4,5",0,0,False
+CSE,4,BCS402,Analysis & Design of Algorithms,Theory,NO NOTES,0,all,0,0,False
+CSE,4,BCS403,Database Management Systems,Theory,PARTIAL,1,"1,2,4,5",0,0,False
+CSE,4,BCS405,Software Engineering,Theory,NO NOTES,0,all,0,0,False
+CSE,4,BCS405A,Discrete Mathematical Systems (DMS),Theory,NO NOTES,0,all,0,0,False
+CSE,4,BUHK408,Universal Human Values (UHV),Theory,NO NOTES,0,all,0,0,False
+CSE,5,BCS501,Software Engineering and Project Management (SEPM),Theory,OK,20,,0,0,True
+CSE,5,BCS502,Computer Networks (CN),Theory,OK,12,,0,0,False
+CSE,5,BCS503,Theory of Computation (TOC),Theory,OK,13,,0,0,False
+CSE,5,BCS515B,Artificial Intelligence (AI),Theory,OK,15,,0,0,False
+CSE,5,BCS586,Mini Project,Theory,NO NOTES,0,all,0,0,True
+CSE,5,BCSL504,Web Technology Lab,Lab,NO NOTES,0,all,0,0,False
+CSE,5,BESK508,Environmental Studies,Theory,NO NOTES,0,all,0,0,False
+CSE,5,BRMK557,Research Methodology & IPR (RM),Theory,OK,25,,0,0,False
+CSE,5,BYOK559,NSS / Physical Education / Yoga,Non-credit,OK,1,"2,3,4,5",0,0,False
+CSE,6,BCS601,Cloud Computing,Theory,NO NOTES,0,all,0,0,False
+CSE,6,BCS602,Machine Learning,Theory,NO NOTES,0,all,0,0,False
+CSE,6,BCS685,Major Project Phase-I,Theory,NO NOTES,0,all,0,0,True
+CSE,6,BEIKS609,Indian Knowledge System,Theory,NO NOTES,0,all,0,0,False
+CSE,7,BCS701,Internet of Things,Theory,OK,5,,0,0,False
+CSE,7,BCS702,Parallel Computing,Theory,OK,10,,0,0,False
+CSE,7,BCS703,Cryptography & Network Security,Theory,OK,8,,0,0,False
+CSE,7,BCS786,Major Project Phase-II,Theory,NO NOTES,0,all,0,0,True
+CSE,7,BME755A,Introduction to Non-Traditional Machining,Theory,OK,5,,0,0,False
+CSE,8,BCS803,Internship,Theory,NO NOTES,0,all,0,0,True
+ISE,3,BCS302,Digital Design and Computer Organisation (DDCO),Theory,OK,7,,0,0,False
+ISE,3,BCS303,Operating Systems (OS),Theory,OK,7,,0,0,False
+ISE,3,BCS304,Data Structures and Applications (DSA),Theory,OK,5,,0,0,False
+ISE,3,BCS306A,Object Oriented Programming with Java (OOPs),Theory,NO NOTES,0,all,0,0,False
+ISE,3,BCSL305,Data Structures Lab,Lab,NO NOTES,0,all,0,0,False
+ISE,3,BMATS301,Mathematics-III (Maths-M3),Theory,OK,5,,0,0,False
+ISE,4,BBOC407,Biology for Computer Engineers (BCE),Theory,NO NOTES,0,all,0,0,False
+ISE,4,BCS401,Analysis and Design of Algorithms (ADA),Theory,NO NOTES,0,all,0,0,False
+ISE,4,BCS402,Artificial Intelligence (AI),Theory,NO NOTES,0,all,0,0,False
+ISE,4,BCS403,Database Management System (DBMS),Theory,NO NOTES,0,all,0,0,False
+ISE,4,BCS405A,Discrete Mathematical Systems (DMS),Theory,NO NOTES,0,all,0,0,False
+ISE,4,BUHK408,Universal Human Values (UHV),Theory,NO NOTES,0,all,0,0,False
+ISE,5,BCS501,Software Engineering and Project Management (SEPM),Theory,OK,20,,0,0,True
+ISE,5,BCS502,Computer Networks (CN),Theory,OK,12,,0,0,False
+ISE,5,BCS503,Theory of Computation (TOC),Theory,OK,13,,0,0,False
+ISE,5,BCS515B,Artificial Intelligence (AI),Theory,OK,15,,0,0,False
+ISE,5,BCS515C,Unix System Programming,Theory,PARTIAL,2,"3,4,5",0,0,False
+ISE,5,BCS515D,Distributed Systems,Theory,OK,8,,0,0,False
+ISE,5,BCSL504,Web Technology Lab,Lab,NO NOTES,0,all,0,0,False
+ISE,5,BRMK557,Research Methodology & IPR (RM),Theory,OK,25,,0,0,False
+ISE,5,BYOK559,NSS / Physical Education / Yoga,Non-credit,OK,1,"2,3,4,5",0,0,False
+ISE,6,BEIKS609,Indian Knowledge System,Theory,NO NOTES,0,all,0,0,False
+ISE,6,BIS601,Full Stack Development,Theory,NO NOTES,0,all,0,0,False
+ISE,6,BIS602,Machine Learning,Theory,NO NOTES,0,all,0,0,False
+ISE,6,BIS613D,Cloud Computing & Security,Theory,OK,5,,0,0,False
+ISE,6,BIS685,Major Project Phase-I,Theory,NO NOTES,0,all,0,0,True
+ISE,7,BIS701,Big Data Analytics,Theory,NO NOTES,0,all,0,0,False
+ISE,7,BIS702,Parallel Computing,Theory,OK,10,,0,0,False
+ISE,7,BIS703,Information & Network Security,Theory,OK,5,,0,0,False
+ISE,7,BIS786,Major Project Phase-II,Theory,NO NOTES,0,all,0,0,True
+ISE,7,BME755A,Introduction to Non-Traditional Machining,Theory,OK,5,,0,0,False
+ISE,8,BIS803,Internship,Theory,NO NOTES,0,all,0,0,True
+AIML,3,BCS302,Digital Design and Computer Organisation (DDCO),Theory,OK,7,,0,0,False
+AIML,3,BCS303,Operating Systems (OS),Theory,OK,7,,0,0,False
+AIML,3,BCS304,Data Structures and Applications (DSA),Theory,OK,5,,0,0,False
+AIML,3,BCS306A,Object Oriented Programming with Java (OOPs),Theory,NO NOTES,0,all,0,0,False
+AIML,3,BCSL305,Data Structures Lab,Lab,NO NOTES,0,all,0,0,False
+AIML,3,BMATS301,Mathematics-III (Maths-M3),Theory,OK,5,,0,0,False
+AIML,4,BAI402,Artificial Intelligence (AI),Theory,NO NOTES,0,all,0,0,False
+AIML,4,BBOC407,Biology for Computer Engineers (BCE),Theory,NO NOTES,0,all,0,0,False
+AIML,4,BCS401,Analysis and Design of Algorithms (ADA),Theory,NO NOTES,0,all,0,0,False
+AIML,4,BCS403,Database Management System (DBMS),Theory,NO NOTES,0,all,0,0,False
+AIML,4,BCS405A,Discrete Mathematical Systems (DMS),Theory,NO NOTES,0,all,0,0,False
+AIML,4,BUHK408,Universal Human Values (UHV),Theory,NO NOTES,0,all,0,0,False
+AIML,5,BAI515A,Computer Vision,Theory,OK,5,,0,0,False
+AIML,5,BAI515B,Information Retrieval,Theory,OK,5,,0,0,False
+AIML,5,BAI515E,Exploratory Data Analysis,Theory,OK,5,,0,0,False
+AIML,5,BAIL504,Data Visualization Lab,Lab,NO NOTES,0,all,0,0,False
+AIML,5,BCS501,Software Engineering and Project Management (SEPM),Theory,OK,20,,0,0,True
+AIML,5,BCS502,Computer Networks (CN),Theory,OK,12,,0,0,False
+AIML,5,BCS503,Theory of Computation (TOC),Theory,OK,13,,0,0,False
+AIML,5,BRMK557,Research Methodology & IPR (RM),Theory,OK,25,,0,0,False
+AIML,5,BYOK559,NSS / Physical Education / Yoga,Non-credit,OK,1,"2,3,4,5",0,0,False
+AIML,6,BAI601,Natural Language Processing,Theory,OK,6,,0,0,False
+AIML,6,BAI602,Machine Learning,Theory,OK,10,,0,0,False
+AIML,6,BAI685,Major Project Phase-I,Theory,NO NOTES,0,all,0,0,True
+AIML,6,BEIKS609,Indian Knowledge System,Theory,NO NOTES,0,all,0,0,False
+AIML,7,BAI701,Deep Learning & Reinforcement Learning,Theory,OK,5,,0,0,False
+AIML,7,BAI702,Machine Learning II,Theory,OK,6,,0,0,False
+AIML,7,BAI703,Data Security & Privacy,Theory,NO NOTES,0,all,0,0,False
+AIML,7,BAI786,Major Project Phase-II,Theory,NO NOTES,0,all,0,0,True
+AIML,7,BME755A,Introduction to Non-Traditional Machining,Theory,OK,5,,0,0,False
+AIML,8,BAI803,Internship,Theory,NO NOTES,0,all,0,0,True
+CSBS,5,BCB501,Fundamentals of Management,Theory,NO NOTES,0,all,0,0,False
+CSBS,5,BCBL504,Computational Statistics Lab,Lab,NO NOTES,0,all,0,0,False
+CSBS,5,BCS502,Computer Networks (CN),Theory,NO NOTES,0,all,0,0,False
+CSBS,5,BCS503,Theory of Computation (TOC),Theory,NO NOTES,0,all,0,0,False
+CSBS,5,BRMK557,Research Methodology & IPR (RM),Theory,NO NOTES,0,all,0,0,False
+CSBS,6,BCB601,Artificial Intelligence for Business,Theory,NO NOTES,0,all,0,0,False
+CSBS,6,BCB602,Business Strategy / Finance,Theory,NO NOTES,0,all,0,0,False
+CSBS,6,BEIKS609,Indian Knowledge System,Theory,NO NOTES,0,all,0,0,False
+CSBS,7,BCB701,Business Intelligence and Data Analytics,Theory,NO NOTES,0,all,0,0,False
+CSBS,7,BCB786,Major Project Phase-II,Theory,NO NOTES,0,all,0,0,True
+CSBS,7,BME755A,Introduction to Non-Traditional Machining,Theory,OK,5,,0,0,False
+CSBS,8,BCB803,Internship,Theory,NO NOTES,0,all,0,0,True
+CSD,3,BCS302,Digital Design and Computer Organisation (DDCO),Theory,OK,7,,0,0,False
+CSD,3,BCS303,Operating Systems (OS),Theory,OK,7,,0,0,False
+CSD,3,BCS304,Data Structures and Applications (DSA),Theory,OK,5,,0,0,False
+CSD,3,BCS306A,Object Oriented Programming with Java (OOPs),Theory,NO NOTES,0,all,0,0,False
+CSD,3,BCSL305,Data Structures Lab,Lab,NO NOTES,0,all,0,0,False
+CSD,3,BMATS301,Mathematics-III (Maths-M3),Theory,OK,5,,0,0,False
+CSD,4,BBOC407,Biology for Computer Engineers (BCE),Theory,NO NOTES,0,all,0,0,False
+CSD,4,BCS401,Analysis and Design of Algorithms (ADA),Theory,NO NOTES,0,all,0,0,False
+CSD,4,BCS402,Artificial Intelligence (AI),Theory,NO NOTES,0,all,0,0,False
+CSD,4,BCS403,Database Management System (DBMS),Theory,NO NOTES,0,all,0,0,False
+CSD,4,BCS405A,Discrete Mathematical Systems (DMS),Theory,NO NOTES,0,all,0,0,False
+CSD,4,BUHK408,Universal Human Values (UHV),Theory,NO NOTES,0,all,0,0,False
+CSD,5,BCGL504,OO Design & UML Lab,Lab,NO NOTES,0,all,0,0,False
+CSD,5,BCS501,Software Engineering and Project Management (SEPM),Theory,OK,5,,0,0,True
+CSD,5,BCS502,Computer Networks (CN),Theory,NO NOTES,0,all,0,0,False
+CSD,5,BCS503,Theory of Computation (TOC),Theory,NO NOTES,0,all,0,0,False
+CSD,5,BRMK557,Research Methodology & IPR (RM),Theory,NO NOTES,0,all,0,0,False
+CSD,6,BCG601,Machine Learning,Theory,NO NOTES,0,all,0,0,False
+CSD,6,BCG602,Human-Computer Interaction,Theory,NO NOTES,0,all,0,0,False
+CSD,6,BCGL606,UI/UX Design Lab,Lab,NO NOTES,0,all,0,0,False
+CSD,6,BEIKS609,Indian Knowledge System,Theory,NO NOTES,0,all,0,0,False
+CSD,7,BCG701,Robotic Process Automation Design & Dev (UiPath),Theory,NO NOTES,0,all,0,0,False
+CSD,7,BCG786,Major Project Phase-II,Theory,NO NOTES,0,all,0,0,True
+CSD,7,BME755A,Introduction to Non-Traditional Machining,Theory,OK,5,,0,0,False
+CSD,8,BCG803,Internship,Theory,NO NOTES,0,all,0,0,True
+ECE,5,BEC501,Technological Innovation & Mgmt Entrepreneurship,Theory,OK,5,,0,0,False
+ECE,5,BEC502,Digital Signal Processing,Theory,OK,10,,0,0,False
+ECE,5,BEC503,Digital Communication,Theory,PARTIAL,4,4,0,0,False
+ECE,5,BEC515C,Data Structures using C++,Theory,PARTIAL,1,"2,3,4,5",0,0,False
+ECE,5,BECL504,Digital Communication Lab,Lab,NO NOTES,0,all,0,0,False
+ECE,5,BESK508,Environmental Studies,Theory,OK,5,,0,0,False
+ECE,5,BRMK557,Research Methodology & IPR (RM),Theory,OK,25,,0,0,False
+ECE,5,BYOK559,NSS / Physical Education / Yoga,Non-credit,OK,1,"2,3,4,5",0,0,False
+ECE,6,BEC601,Embedded System Design,Theory,NO NOTES,0,all,0,0,False
+ECE,6,BEC602,VLSI Design & Testing,Theory,NO NOTES,0,all,0,0,False
+ECE,6,BECL606,VLSI Design & Testing Lab,Lab,NO NOTES,0,all,0,0,False
+ECE,6,BEIKS609,Indian Knowledge System,Theory,NO NOTES,0,all,0,0,False
+ECE,7,BEC701,Microwave & Antenna Theory,Theory,PARTIAL,4,2,0,0,False
+ECE,7,BEC702,Computer Networks & Protocols,Theory,OK,5,,0,0,False
+ECE,7,BEC703,Optical & Wireless Comm,Theory,OK,6,,0,0,False
+ECE,7,BEC786,Major Project Phase-II,Theory,NO NOTES,0,all,0,0,True
+ECE,7,BME755A,Introduction to Non-Traditional Machining,Theory,OK,5,,0,0,False
+ECE,8,BEC803,Internship,Theory,NO NOTES,0,all,0,0,True

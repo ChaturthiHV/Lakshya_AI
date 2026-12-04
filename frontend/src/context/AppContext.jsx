@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react'
 import { api, getToken, setToken } from '../api'
+import { resetStars } from '../stars'
 
 const Ctx = createContext(null)
 
@@ -73,6 +74,7 @@ export function AppProvider({ children }) {
   }
 
   const logout = () => {
+    resetStars()
     setToken('')
     setUser(null)
     toast('Signed out')

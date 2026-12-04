@@ -1138,6 +1138,8 @@ async def suggest_top_courses(
         "target_skills": scope["target_skill_names"],
         "ai_summary": ai_rec.get("ai_summary", ""),
         "ai_used": bool(ai_rec.get("ai_used", False)),
+        "fallback_reason": ai_rec.get("fallback_reason", ""),
+        "web_checked": bool(ai_rec.get("web_checked", False)),
         "total_referred": len(deduped),
         "top_courses": deduped,
         "upcoming_courses": upcoming,

@@ -16,6 +16,7 @@ export function QuizRunner({
   onSubmit,
   onClose,
   submitLabel = 'Submit Quiz',
+  renderStar,
 }) {
   const [step, setStep] = useState(0)
   const [showReview, setShowReview] = useState(false)
@@ -160,6 +161,7 @@ export function QuizRunner({
                   </div>
                 )}
                 <div>{d.feedback}</div>
+                {renderStar && d.prompt ? <div>{renderStar(d)}</div> : null}
               </div>
             ))}
           </div>

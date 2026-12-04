@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
-import { AIBox, Bar, Empty, Modal, Stat } from '../ui'
+import { AIBox, AIStatus, Bar, Empty, Modal, Stat } from '../ui'
 
 export function JobsPage() {
   const { user, toast } = useApp()
@@ -74,9 +74,11 @@ export function JobsPage() {
       const res = await api(`/api/student/career/openings/refresh${goalId ? `?goal_id=${goalId}` : ''}`, { method: 'POST' })
       setOpenings(await api(`/api/student/career/openings${goalId ? `?goal_id=${goalId}` : ''}`))
       setOpenNote(
-        res.goals_searched === 0
-          ? 'Already checked today. New openings and interview dates are picked up every morning.'
-          : `Found ${res.added} new and updated ${res.updated} opening(s).`
+        res.failed
+          ? `The AI job search could not run right now${res.error ? ` (${res.error})` : ''}. Nothing was updated, try again in a few minutes.`
+          : res.goals_searched === 0
+            ? 'Already checked today. New openings and interview dates are picked up every morning.'
+            : `Found ${res.added} new and updated ${res.updated} opening(s).`
       )
     } catch (ex) {
       toast(ex.message)
@@ -534,8 +536,12 @@ export function JobsPage() {
               </div>
             </div>
             {renderGoalSkillFilter()}
+            <AIStatus aiUsed={coursesData.ai_used} reason={coursesData.fallback_reason} what="These course picks" />
             {coursesData.ai_summary && (
-              <AIBox text={coursesData.ai_summary} label={coursesData.ai_used ? 'AI Personalized Advice' : 'Skill-Gap Course Plan'} />
+              <AIBox
+                text={coursesData.ai_summary}
+                label={coursesData.ai_used ? (coursesData.web_checked ? 'AI advice · courses checked on the web this week' : 'AI Personalized Advice') : 'Skill-Gap Course Plan'}
+              />
             )}
           </div>
 
@@ -628,6 +634,13 @@ export function JobsPage() {
               </button>
             </div>
             {renderGoalSkillFilter()}
+            {projects.some((p) => String(p.label || '').startsWith('Template idea')) && (
+              <AIStatus
+                aiUsed={false}
+                reason="The AI could not generate ideas right now, so the first card is a generic template. Press Update AI Projects to try again."
+                what="The first project card"
+              />
+            )}
           </div>
 
           <div className="grid g2">
@@ -645,7 +658,7 @@ export function JobsPage() {
                   </span>
                 </div>
                 {p.description && <p className="text-sm my-2">{p.description}</p>}
-                <AIBox text={`${p.why_it_fits}\nInterview tip: ${p.interview_tip}`} label={p.label} />
+                <AIBox text={`${p.tech_stack?.length ? `Tech stack: ${p.tech_stack.join(', ')}\n` : ''}${p.why_it_fits}\nInterview tip: ${p.interview_tip}`} label={p.label} />
                 {p.semester_guideline && <small className="mut block mt-2">Semester note: {p.semester_guideline}</small>}
                 <ul className="list-disc pl-5 text-xs my-2">
                   {(p.milestones || []).map((m, i) => (

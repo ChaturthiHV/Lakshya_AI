@@ -720,3 +720,23 @@ class QuizAttempt(Base):
     status: Mapped[str] = mapped_column(String(20), default="in_progress", nullable=False)  # in_progress | completed
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class StarredItem(Base):
+    """A student's starred doubt, quiz question or flashcard.
+
+    The content is copied into ``payload`` so a starred item survives deleting the
+    chat/quiz history it came from.
+    """
+    __tablename__ = "starred_items"
+    __table_args__ = (UniqueConstraint("user_id", "ref_key", name="uq_starred_user_ref"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    item_type: Mapped[str] = mapped_column(String(20), index=True, nullable=False)  # doubt | quiz_question | flashcard
+    ref_key: Mapped[str] = mapped_column(String(300), nullable=False)
+    subject_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True)
+    module_id: Mapped[int | None] = mapped_column(ForeignKey("modules.id", ondelete="SET NULL"), nullable=True)
+    title: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

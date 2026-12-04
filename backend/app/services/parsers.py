@@ -151,6 +151,71 @@ def extract_text_from_pdf_bytes(pdf_bytes: bytes) -> str:
     return "\n\n".join(texts)
 
 
+_PAGE_MARK = re.compile(r"^-{2,}\s*page\s*\d+\s*-{2,}$", re.I)
+_PAGE_NO = re.compile(r"^(page\s*)?\d{1,3}(\s*(of|/)\s*\d{1,3})?$|^[-–—\s]*\d{1,3}[-–—\s]*$", re.I)
+_HEADING = re.compile(r"^(module|unit|chapter|part)\s*[-–—:.]?\s*(\d{1,2}|[ivx]{1,4})\b.{0,70}$", re.I)
+_BOILER = re.compile(
+    r"(visvesvaraya|\bvtu\b|belagavi|belgaum|prepared by|compiled by|faculty|department of|dept\.? of|"
+    r"institute of technology|engineering college|academic year|scheme|syllabus|copyright|©|all rights reserved|"
+    r"course code|course outcomes?|textbooks?|reference books?|question bank|scan(ned)? (by|with)|camscanner|"
+    r"for more (notes|details)|downloaded from|notes\s*(by|from)|\bunit[- ]?\d)", re.I)
+_URL = re.compile(r"(https?://|www\.|\b[\w.-]+@[\w.-]+\.\w+|\b\w+\.(com|in|org|edu)\b)", re.I)
+
+
+def clean_note_text(text: str) -> str:
+    """Make raw PDF text usable for quizzes/flashcards.
+
+    Drops page markers, page numbers, 'Module 1' style headings, repeating headers/footers,
+    URLs and college/VTU boilerplate, then re-joins lines that the PDF hard-wrapped mid-sentence.
+    """
+    if not text:
+        return ""
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in text.replace("\r", "").split("\n")]
+    norm = lambda ln: re.sub(r"\d+", "#", ln.lower())
+    freq: dict[str, int] = {}
+    for ln in lines:
+        if ln:
+            freq[norm(ln)] = freq.get(norm(ln), 0) + 1
+
+    kept: list[str] = []
+    for ln in lines:
+        if not ln:
+            kept.append("")
+            continue
+        short = len(ln) < 90
+        if _PAGE_MARK.match(ln) or _PAGE_NO.match(ln):
+            continue
+        if _HEADING.match(ln) and len(ln) < 80:
+            continue
+        if _URL.search(ln) and short:
+            continue
+        if short and _BOILER.search(ln):
+            continue
+        if short and freq.get(norm(ln), 0) >= 3:  # running header / footer repeated on many pages
+            continue
+        kept.append(ln)
+
+    out: list[str] = []
+    for ln in kept:
+        if not ln:
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        if out and out[-1] != "":
+            prev = out[-1]
+            # A line continues the previous one only if it looks like a mid-sentence wrap (not a short heading).
+            wrapped = (
+                not re.search(r"[.!?:;]$", prev)
+                and not re.match(r"^([•\-*]|\d+[.)])\s", ln)
+                and (ln[:1].islower() or len(prev) >= 60)
+            )
+            if wrapped:
+                out[-1] = (prev[:-1] + ln) if prev.endswith("-") and ln[:1].islower() else f"{prev} {ln}"
+                continue
+        out.append(ln)
+    return "\n".join(out).strip()
+
+
 def parse_ics_bytes(ics_bytes: bytes) -> list[dict[str, Any]]:
     """Parse ICS calendar file in code without AI (PDF A6 step 2)."""
     cal = ICalCalendar.from_ical(ics_bytes)

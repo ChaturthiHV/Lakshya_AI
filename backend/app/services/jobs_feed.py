@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models import CareerGoal, Course, JobFeedSettings, NoteResource, OffCampusOpening, StudentProfile, YouTubeLink
-from .ai_service import _get_cached, _hash_input, _save_cache, discover_openings_online
+from .ai_service import _get_cached, _hash_input, _save_cache, discover_openings_online, get_last_ai_error
 from .parsers import build_drive_urls
 from .scheduler import today_ist
 
@@ -245,7 +245,7 @@ async def sync_ai_openings(
     ones are updated (package, interview date, closing date, JD). Each goal is searched at most once a day unless forced.
     When `skills` (what the student already knows) is given, an extra skills-based search runs once a day per student."""
     today_iso = today_ist().isoformat()
-    added = updated = searched = 0
+    added = updated = searched = failed = 0
     for goal in goals:
         for kind in ("goal", "skills"):
             if kind == "skills" and not skills:
@@ -255,6 +255,7 @@ async def sync_ai_openings(
                 continue
             found = await discover_openings_online(goal.name, today_iso, skills=skills if kind == "skills" else None)
             if found is None:  # AI/search unavailable: don't mark the day as done, try again later
+                failed += 1
                 continue
             found = await verify_many(found)  # keep only links that really open and belong to the company
             if len(found) < MIN_COMPANIES:  # too short a list: widen to closely related entry-level roles
@@ -266,4 +267,7 @@ async def sync_ai_openings(
             a, u = _upsert_openings(db, goal.id, found[:15])
             added, updated = added + a, updated + u
             _save_cache(db, marker, "openings_day", today_iso, marker, {"count": len(found)}, "marker")
-    return {"goals_searched": searched, "added": added, "updated": updated}
+    return {
+        "goals_searched": searched, "added": added, "updated": updated,
+        "failed": failed, "error": get_last_ai_error() if failed else "",
+    }

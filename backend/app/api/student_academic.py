@@ -1,5 +1,6 @@
 """Student Academic features (S4-S19): subjects, Drive viewer, AI explain/quiz/translate, question bank, bookmarks, reports."""
 
+import os
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -30,7 +31,12 @@ from ..models import (
 )
 from ..services.ai_service import (
     AI_LABEL,
+    ai_health,
     explain_module_concept,
+    generate_ai_mock_paper,
+    get_last_ai_error,
+    is_placeholder_title,
+    select_relevant_note_text,
     find_past_questions_online,
     generate_module_flashcards,
     generate_module_quiz,
@@ -89,7 +95,9 @@ class TranslateReq(BaseModel):
 
 class DoubtChatReq(BaseModel):
     subject_id: int
+    module_id: int | None = None
     question: str = Field(min_length=2, max_length=500)
+    refresh: bool = False
 
 
 class AnswerCheckReq(BaseModel):
@@ -357,15 +365,39 @@ def toggle_module_completion(
 
 
 def _module_note_text(db: Session, module_id: int) -> tuple[Module, str]:
+    """Clean note text for a chapter. Pulls missing PDF text from Drive once and stores it."""
+    from ..services.drive_text import fetch_drive_pdf_text
+    from ..services.parsers import clean_note_text
+
     mod = db.get(Module, module_id)
     if not mod or mod.is_deleted:
         raise HTTPException(status_code=404, detail="Module not found")
     notes = db.query(NoteResource).filter(
         NoteResource.module_id == module_id, NoteResource.is_deleted == False, NoteResource.status == "Published"
     ).all()
-    text = "\n\n".join(n.extracted_text for n in notes if n.extracted_text.strip())
-    if not text:
-        text = f"{mod.title}. {mod.description}. Topics: {', '.join(mod.topics or [])}."
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        fetched = 0
+        for n in notes:
+            if fetched >= 2:  # keep a click fast; the rest are picked up on the next use
+                break
+            if not (n.extracted_text or "").strip() and n.drive_file_id:
+                fetched += 1
+                txt = fetch_drive_pdf_text(n.drive_file_id)
+                if txt:
+                    n.extracted_text = txt
+                    db.commit()
+    text = "\n\n".join(clean_note_text(n.extracted_text) for n in notes if (n.extracted_text or "").strip())
+    if not text.strip():
+        sub = db.get(Subject, mod.subject_id)
+        real_title = "" if is_placeholder_title(mod.title) else mod.title.strip()
+        topics = [t for t in (mod.topics or []) if str(t).strip()]
+        parts = [real_title or (sub.name if sub else "")]
+        if (mod.description or "").strip():
+            parts.append(mod.description.strip())
+        if topics:
+            parts.append("Topics covered: " + ", ".join(topics) + ".")
+        text = ". ".join(p.rstrip(".") for p in parts if p).strip()
+        text = f"{text}." if text else ""
     return mod, text
 
 
@@ -422,6 +454,7 @@ async def ai_explain_concept(
         title=f"Explain: {req.topic} (Module {mod.module_number})",
         prompt_text=req.topic,
         response_text=res.get("explanation", ""),
+        response_json=res.get("sections"),
         source=res.get("source", ""),
         ai_used=bool(res.get("ai_used", False)),
         subject_id=mod.subject_id,
@@ -691,16 +724,27 @@ async def ai_translate_module(
 async def subject_doubt_chat(req: DoubtChatReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """S13: Doubt chat limited to that subject's saved notes."""
     prof = _get_profile(db, user)
+    chapter_mod = None
+    combined = ""
+    if req.module_id:
+        chapter_mod, chapter_text = _module_note_text(db, req.module_id)
+        if chapter_mod.subject_id != req.subject_id:
+            raise HTTPException(status_code=404, detail="Chapter not found in this subject")
+        combined = chapter_text or ""
     notes = db.query(NoteResource).filter(
         NoteResource.subject_id == req.subject_id, NoteResource.is_deleted == False, NoteResource.status == "Published"
     ).all()
-    combined = "\n".join(f"[Note: {n.title}] {n.extracted_text}" for n in notes if n.extracted_text.strip())
+    if not combined.strip():
+        combined = "\n".join(f"[Note: {n.title}] {n.extracted_text}" for n in notes if n.extracted_text.strip())
     if not combined:
         mods = db.query(Module).filter(Module.subject_id == req.subject_id, Module.is_deleted == False).all()
         combined = "\n".join(f"Module {m.module_number}: {m.title} ({', '.join(m.topics or [])}) - {m.description}" for m in mods)
     if not combined:
         return {"answer": "No extracted notes are available for this subject yet.", "label": AI_LABEL}
-    res = await explain_module_concept(db, user.pseudonym_id, prof.ai_enabled, 1, req.question, combined[:4500])
+    focused = select_relevant_note_text(combined, req.question)
+    res = await explain_module_concept(
+        db, user.pseudonym_id, prof.ai_enabled, 0, req.question, focused, mode="doubt", refresh=req.refresh
+    )
     _log_ai_history(
         db,
         user_id=user.id,
@@ -708,11 +752,26 @@ async def subject_doubt_chat(req: DoubtChatReq, user: User = Depends(get_current
         title=f"Doubt: {req.question[:120]}",
         prompt_text=req.question,
         response_text=res["explanation"],
+        response_json=res.get("sections"),
         source=res["source"],
         ai_used=bool(res.get("ai_used", False)),
         subject_id=req.subject_id,
+        module_id=chapter_mod.id if chapter_mod else None,
     )
-    return {"answer": res["explanation"], "source": res["source"], "label": res["label"]}
+    return {
+        "answer": res["explanation"],
+        "sections": res.get("sections"),
+        "source": res["source"],
+        "label": res["label"],
+        "ai_used": bool(res.get("ai_used", False)),
+        "fallback_reason": res.get("fallback_reason", ""),
+    }
+
+
+@router.get("/ai/health")
+async def ai_health_check(user: User = Depends(get_current_user)):
+    """Live test of the AI connection: tells you whether the key works and, if not, exactly why."""
+    return await ai_health()
 
 
 def _bank_for_subject(db: Session, subject_id: int) -> tuple[list[dict], list]:
@@ -771,46 +830,86 @@ async def _bank_with_web_fallback(db: Session, user: User, sub: Subject, refresh
 
 
 @router.get("/ai/practice-paper/{subject_id}")
-async def generate_practice_paper(subject_id: int, refresh: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Mock paper built from real past-paper questions (stored ones, else found online by subject code)."""
+async def generate_practice_paper(
+    subject_id: int,
+    refresh: bool = False,
+    mode: str = "auto",
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Mock paper. mode=auto: real past-paper questions first, AI writes any module that has none.
+    mode=ai: a fresh AI-predicted paper (past questions are only used to see which topics repeat)."""
     sub = db.get(Subject, subject_id)
     if not sub:
         raise HTTPException(status_code=404, detail="Subject not found")
-    bank = await _bank_with_web_fallback(db, user, sub, refresh)
+    prof = _get_profile(db, user)
+    if mode == "ai":
+        grouped, mods = _bank_for_subject(db, sub.id)
+        bank = {"modules": grouped, "mods": mods, "source": "past_papers", "stored": 0, "web": 0}
+    else:
+        bank = await _bank_with_web_fallback(db, user, sub, refresh)
     title_of = {m.module_number: m.title for m in bank["mods"]}
+    mod_numbers = sorted(title_of)[:5] or [1, 2, 3, 4, 5]
+
+    def _part(q: dict) -> dict:
+        return {"text": q["text"], "marks": q["marks"], "topic": q.get("topic", ""), "repeat_count": q.get("repeat_count", 1),
+                "years": [y for y in q.get("years", []) if y], "ai_generated": False}
+
+    real: dict[int, list[dict]] = {}
+    if mode != "ai":
+        for g in sorted(bank["modules"], key=lambda x: x["module_number"]):
+            pool = [dict(q) for q in g["questions"]]
+            choices = [c for c in (_pick_choice(pool), _pick_choice(pool)) if c]
+            if choices:
+                real[g["module_number"]] = [{"parts": [_part(q) for q in c]} for c in choices]
+
+    missing = [n for n in mod_numbers if n not in real]
+    ai_modules: dict[int, list[dict]] = {}
+    ai_reason = ""
+    if missing:
+        known = [
+            {"module_number": g["module_number"], "marks": q["marks"], "text": q["text"]}
+            for g in bank["modules"] for q in g["questions"]
+        ]
+        gen = await generate_ai_mock_paper(
+            db, prof.ai_enabled, sub.code, sub.name,
+            [{"number": m.module_number, "title": m.title, "topics": list(m.topics or [])} for m in bank["mods"]],
+            known, module_numbers=missing, refresh=refresh or mode == "ai",
+        )
+        ai_reason = gen["reason"]
+        for n, choices in gen["modules"].items():
+            ai_modules[n] = [{"parts": [{**p, "repeat_count": 0, "years": [], "ai_generated": True} for p in c["parts"]]} for c in choices]
+
     sections = []
-    for g in sorted(bank["modules"], key=lambda x: x["module_number"])[:5]:
-        pool = [dict(q) for q in g["questions"]]
-        a, b = _pick_choice(pool), _pick_choice(pool)
-        choices = [c for c in (a, b) if c]
-        if not choices:
-            continue
-        sections.append({
-            "module_number": g["module_number"],
-            "title": title_of.get(g["module_number"], ""),
-            "choices": [
-                {
-                    "label": f"Q{2 * len(sections) + i + 1}",
-                    "marks": sum(int(q.get("marks") or 10) for q in c),
-                    "parts": [{"text": q["text"], "marks": q["marks"], "topic": q.get("topic", ""),
-                               "repeat_count": q.get("repeat_count", 1), "years": [y for y in q.get("years", []) if y]} for q in c],
-                }
-                for i, c in enumerate(choices)
-            ],
-        })
+    for n in sorted(set(real) | set(ai_modules)):
+        raw = real.get(n) or ai_modules.get(n) or []
+        choices = []
+        for i, c in enumerate(raw):
+            choices.append({
+                "label": f"Q{2 * len(sections) + i + 1}",
+                "marks": sum(int(p.get("marks") or 10) for p in c["parts"]),
+                "parts": c["parts"],
+            })
+        sections.append({"module_number": n, "title": title_of.get(n, ""), "ai_generated": n not in real, "choices": choices})
+
     if not sections:
-        msg = ("No past question papers are uploaded for this subject yet, and none could be found online right now. "
-               "Try again in a little while, or ask your admin to upload papers.")
-        return {"subject": sub.name, "code": sub.code, "sections": [], "source": "none", "note": msg}
+        msg = ("No past question papers are uploaded for this subject, none could be found online, and the AI could not write a model paper"
+               + (f" ({ai_reason})." if ai_reason else "."))
+        return {"subject": sub.name, "code": sub.code, "sections": [], "source": "none", "note": msg, "fallback_reason": ai_reason}
+
+    n_ai = sum(1 for s in sections if s["ai_generated"])
+    source = "ai_predicted" if n_ai == len(sections) else ("mixed" if n_ai else bank["source"])
     notes = {
         "past_papers": "Built from past question papers uploaded for this subject. Most repeated questions come first.",
-        "mixed": f"Built from {bank['stored']} uploaded past-paper questions plus {bank['web']} found online by subject code {sub.code}.",
+        "mixed": (f"{len(sections) - n_ai} module(s) built from real past-paper questions; {n_ai} module(s) written by AI on the topics that repeat most. "
+                  "AI questions are marked, so please verify them."),
         "web": f"No past papers were uploaded, so these questions were found online by subject code {sub.code}. Please verify against your official papers.",
+        "ai_predicted": "AI-predicted model paper: new questions in VTU style on the most frequently asked topics. Please verify with your syllabus.",
     }
     return {
         "subject": sub.name, "code": sub.code, "format": "Answer any ONE full question from each module",
         "total_marks": sum(max(c["marks"] for c in s["choices"]) for s in sections),
-        "sections": sections, "source": bank["source"], "note": notes.get(bank["source"], ""),
+        "sections": sections, "source": source, "note": notes.get(source, ""), "fallback_reason": ai_reason,
     }
 
 
