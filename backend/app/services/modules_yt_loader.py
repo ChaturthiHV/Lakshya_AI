@@ -21,6 +21,7 @@ from rapidfuzz import fuzz
 from sqlalchemy.orm import Session
 
 from ..models import Module, Subject, SubjectResource
+from .subject_policy import default_priority, is_excluded
 
 log = logging.getLogger(__name__)
 DIR = Path(__file__).resolve().parents[3] / "data" / "modules_yt"
@@ -68,7 +69,8 @@ def _find_or_create(db: Session, scheme_id: int, br, sem: int, code: str, name: 
                 return cand
     st = _subject_type(code, name)
     sub = Subject(scheme_id=scheme_id, branch_id=br.id, semester=sem, code=code, name=name or code,
-                  credits=credits or (1 if st == "Lab" else 3), description="", subject_type=st, is_elective=False)
+                  credits=credits or (1 if st == "Lab" else 3), description="", subject_type=st, is_elective=False,
+                  priority=default_priority(code, name or code, st, credits))
     db.add(sub)
     db.flush()
     stats["subjects"] += 1
@@ -92,6 +94,9 @@ def load_modules_yt(db: Session) -> dict:
         key = (branch, sem, code)
         if key not in subs:
             br = branches.get(branch)
+            if is_excluded(branch, sem, code):
+                subs[key] = None  # subject this branch does not offer
+                return None
             subs[key] = _find_or_create(db, scheme_id, br, sem, code, name, credits, stats) if br else None
         return subs[key]
 

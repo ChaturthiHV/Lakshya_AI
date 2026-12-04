@@ -7,6 +7,7 @@ Pure Python apart from the AI call: no database access here.
 """
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from datetime import date, timedelta
@@ -239,3 +240,106 @@ async def interpret(text: str, today: date, class_ends: dict[int, str]) -> dict[
         source = "rules"
         raw = rules_parse(text, today)
     return {"changes": normalize_changes(raw, today, class_ends), "source": source}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Task commands: "I finished DBMS", "need 30 more minutes for SQL", "move aptitude to tomorrow", "skip revision".
+# Pure rules (no AI) so they always work. A sentence that is a task command is removed from the text before the
+# schedule-change reader sees it, so "I finished DBMS" is never mistaken for "busy".
+# ---------------------------------------------------------------------------------------------------------------
+_STOP = {
+    "the", "and", "for", "with", "that", "this", "task", "tasks", "study", "work", "homework", "need", "needs", "more",
+    "extra", "time", "minutes", "minute", "mins", "min", "hour", "hours", "move", "push", "shift", "skip", "drop", "done",
+    "finished", "completed", "complete", "tomorrow", "today", "postpone", "extend", "again", "have", "has", "just",
+    "now", "can", "will", "want", "please", "about", "from", "into", "its", "was", "are", "not", "doing", "take", "taking",
+    "another", "additional", "longer", "reschedule", "remove", "delete", "cancel", "over", "did",
+}
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9+#]+", text.lower()) if len(w) >= 3 and w not in _STOP]
+
+
+def _close(a: str, b: str) -> bool:
+    return a == b or (len(a) >= 4 and len(b) >= 4 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.82)
+
+
+def match_task(sentence: str, tasks: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """The task whose title shares the most words with the sentence (typo tolerant), or None."""
+    sw = _words(sentence)
+    best, best_score = None, 0
+    for t in tasks:
+        tw = _words(t["title"])
+        score = sum(1 for w in sw if any(_close(w, x) for x in tw))
+        if score > best_score:
+            best, best_score = t, score
+    return best
+
+
+def _duration_minutes(s: str) -> Optional[int]:
+    if re.search(r"\bhalf (an|a) hour\b", s):
+        return 30
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:more|extra|additional)?\s*(hours?|hrs?|h|minutes?|mins?|m)\b", s)
+    if m:
+        n = float(m.group(1))
+        return int(round(n * 60)) if m.group(2).startswith("h") else int(round(n))
+    if re.search(r"\b(an?|one)\s+(?:extra\s+|more\s+|additional\s+)?hour\b", s):
+        return 60
+    return None
+
+
+_SKIP_RE = r"\b(skip|drop|remove|delete|cancel|not doing|won'?t do|no need (to|for))\b"
+_POST_RE = r"\b(postpone|postponed|push|move|shift|reschedule|defer)\b|\bdo\b.*\b(tomorrow|tmrw|later)\b"
+_EXT_RE = r"\b(more|extra|extend|extension|longer|another|additional|add)\b"
+_DONE_RE = r"\b(finished|completed|complete|done|solved|wrapped up|submitted|over with)\b"
+_BARE_DONE = r"^\W*(i\s*(am|'m|have|'ve)?\s*)?(just\s*)?(done|finished|completed)(\s+(with\s+)?(this|it|the task|now))?\W*$"
+
+
+def parse_task_command(
+    sentence: str, tasks: list[dict[str, Any]], running: Optional[dict[str, Any]], today: date
+) -> Optional[dict[str, Any]]:
+    s = sentence.strip()
+    low = s.lower()
+    if len(low) < 3:
+        return None
+    task = match_task(s, tasks)
+
+    def cmd(action: str, t: dict[str, Any], **extra: Any) -> dict[str, Any]:
+        return {"action": action, "task_id": t["id"], "task_title": t["title"], "raw": s[:200], **extra}
+
+    if re.search(_SKIP_RE, low) and task:
+        return cmd("skip", task)
+    if re.search(_POST_RE, low) and task:
+        d1, _ = parse_dates(s, today)
+        if d1 <= today:
+            d1 = today + timedelta(days=1)
+        return cmd("postpone", task, to_date=d1.isoformat())
+    mins = _duration_minutes(low)
+    if re.search(_EXT_RE, low) and (mins or "time" in low):
+        t = task or running
+        if t:
+            return cmd("extend", t, minutes=max(5, min(240, mins or 15)))
+    if task and re.search(_DONE_RE, low):
+        return cmd("done", task)
+    if running and re.search(_BARE_DONE, low):
+        return cmd("done", running)
+    return None
+
+
+def split_task_commands(
+    text: str, tasks: list[dict[str, Any]], running: Optional[dict[str, Any]], today: date
+) -> tuple[list[dict[str, Any]], str]:
+    """Pull task commands out of the text. Returns (commands, the remaining text for the schedule-change reader)."""
+    parts = re.split(
+        r"[.;\n]+|\band also\b|\balso\b|\bplus\b|\s+(?:and|then)\s+(?=(?:i\s+)?(?:finished|completed|done|need|postpone|push|move|skip|extend))",
+        text,
+    )
+    commands: list[dict[str, Any]] = []
+    rest: list[str] = []
+    for p in (x.strip() for x in parts if x and x.strip()):
+        c = parse_task_command(p, tasks, running, today)
+        if c:
+            commands.append(c)
+        else:
+            rest.append(p)
+    return commands, ". ".join(rest)

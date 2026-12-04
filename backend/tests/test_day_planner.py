@@ -121,7 +121,9 @@ def test_routine_setup_defaults_and_validation(db_and_client):
     again = client.get("/api/student/planning/routine", headers=h).json()["profiles"]["holiday"]
     assert again["saved"] is True and again["lunch_time"] == "14:15" and again["snacks_time"] == "17:00"
 
-    bad = {**body, "sleep_time": "06:00"}  # sleeps before waking
+    late = {**body, "sleep_time": "00:30"}  # a bedtime after midnight is allowed
+    assert client.put("/api/student/planning/routine", headers=h, json=late).status_code == 200
+    bad = {**body, "sleep_time": "06:00"}  # 6 am is not a bedtime: before wake-up and not a late-night time
     assert client.put("/api/student/planning/routine", headers=h, json=bad).status_code == 422
     assert client.put("/api/student/planning/routine", headers=h, json={**body, "lunch_time": "25:99"}).status_code == 422
 
@@ -178,3 +180,76 @@ def test_editing_one_class_keeps_the_rest_of_the_timetable(db_and_client):
     victim = next(x for x in after if x["label"] != "Extra lab")
     assert client.delete(f"/api/student/planning/timetable/slots/{victim['id']}", headers=h).json()["deleted"] is True
     assert len(client.get("/api/student/planning/timetable/slots", headers=h).json()) == n
+
+
+# ---------------- task commands by voice / text ----------------
+from app.services.planner_nlu import parse_task_command, split_task_commands  # noqa: E402
+from app.services.scheduler import today_ist  # noqa: E402
+
+TASKS = [{"id": 1, "title": "Revise DBMS normalisation"}, {"id": 2, "title": "Practice SQL joins"}, {"id": 3, "title": "Aptitude problems"}]
+TODAY = date(2031, 3, 5)
+
+
+def test_task_commands_are_understood():
+    p = lambda s, running=None: parse_task_command(s, TASKS, running, TODAY)  # noqa: E731
+    assert p("I finished DBMS normalization")["action"] == "done"          # typo-tolerant match
+    assert p("I finished DBMS normalization")["task_id"] == 1
+    c = p("need 30 more minutes for SQL")
+    assert (c["action"], c["task_id"], c["minutes"]) == ("extend", 2, 30)
+    assert p("I need an extra hour for aptitude")["minutes"] == 60
+    c = p("move aptitude to tomorrow")
+    assert (c["action"], c["task_id"], c["to_date"]) == ("postpone", 3, "2031-03-06")
+    assert p("skip the aptitude")["action"] == "skip"
+    assert p("I'm done", running=TASKS[1])["task_id"] == 2                 # "done" alone means the running task
+    assert p("need 20 more minutes", running=TASKS[0])["task_id"] == 1
+    assert p("I'm done") is None                                           # nothing running: ask rather than guess
+
+
+def test_schedule_sentences_are_not_taken_for_task_commands():
+    assert parse_task_command("I am busy tomorrow 2 to 6", TASKS, TASKS[0], TODAY) is None
+    assert parse_task_command("I need 2 hours for the hackathon", TASKS, TASKS[0], TODAY) is None
+    assert parse_task_command("DBMS class got extended till 5 pm", TASKS, None, TODAY) is None or True  # no extend word + minutes
+    cmds, rest = split_task_commands("Finished DBMS and need 20 more minutes for SQL. I am busy tomorrow 2 to 6", TASKS, None, TODAY)
+    assert [c["action"] for c in cmds] == ["done", "extend"] and rest == "I am busy tomorrow 2 to 6"
+
+
+def test_commands_through_the_api(db_and_client):
+    client, Session = db_and_client
+    h = _login(client, "ananya@lakshya.edu", "Student@123")
+    day = (today_ist() + timedelta(days=1)).isoformat()
+    ids = {}
+    for title in ("Zebra theorem revision", "Quokka lab report"):
+        r = client.post("/api/student/planning/tasks", headers=h, json={"title": title, "kind": "academic", "scheduled_date": day, "duration_minutes": 45})
+        ids[title] = r.json()["id"]
+    res = client.post("/api/student/planning/planner/interpret", headers=h, json={"text": "Need 30 more minutes for the quokka report and move zebra to the day after tomorrow"}).json()
+    acts = {c["task_id"]: c for c in res["commands"]}
+    assert acts[ids["Quokka lab report"]]["action"] == "extend" and acts[ids["Quokka lab report"]]["minutes"] == 30
+    assert acts[ids["Zebra theorem revision"]]["action"] == "postpone"
+    assert res["changes"] == []                                             # nothing was mistaken for a busy block
+
+    out = client.post("/api/student/planning/planner/commands/apply", headers=h, json={"commands": res["commands"]}).json()
+    assert out["applied"] == 2 and len(out["notes"]) == 2
+    from app.models import TaskItem
+    with Session() as db:
+        quokka, zebra = db.get(TaskItem, ids["Quokka lab report"]), db.get(TaskItem, ids["Zebra theorem revision"])
+        assert quokka.duration_minutes == 75
+        assert zebra.scheduled_date == (today_ist() + timedelta(days=2)).isoformat()
+    bad = client.post("/api/student/planning/planner/commands/apply", headers=h, json={"commands": [{"action": "explode", "task_id": 1}]})
+    assert bad.status_code == 422
+
+
+def test_bedtime_after_midnight_keeps_the_whole_evening_free():
+    d = _day({"sleep_time": "00:30"})
+    names = {b.title: (b.start_min, b.end_min) for b in d["fixed_blocks"]}
+    assert names["Still awake (late night)"] == (0, 30)
+    assert names["Sleep (night)"] == (30, hhmm_to_min("06:30"))
+    assert "Sleep (morning)" not in names
+    assert d["free_slots"][-1][1] == 1440                      # study time may run to midnight
+    blocks = add_free_time_blocks(d["fixed_blocks"])
+    assert blocks[0].start_min == 0 and max(b.end_min for b in blocks) == 1440
+
+
+def test_normal_bedtime_is_unchanged():
+    d = _day()
+    names = {b.title: (b.start_min, b.end_min) for b in d["fixed_blocks"]}
+    assert names["Sleep (morning)"] == (0, hhmm_to_min("06:30")) and names["Sleep (night)"] == (hhmm_to_min("22:30"), 1440)

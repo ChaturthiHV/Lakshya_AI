@@ -240,16 +240,27 @@ def build_day_layers(
     r = {**routine, **(per_day_override or {})}
     wake_m = hhmm_to_min(r.get("wake_time", "06:30"))
     sleep_m = hhmm_to_min(r.get("sleep_time", "22:30"))
-    if sleep_m <= wake_m:
-        sleep_m = 1350  # 22:30 fallback for day view; midnight crossing handled below
+    # Bedtime after midnight (00:00-03:59): the evening stays open until 24:00, and the small hours of this date are
+    # the tail of last night: still awake until bedtime, then asleep until wake-up.
+    late_bedtime = sleep_m < 240 and sleep_m < wake_m
+    if late_bedtime:
+        late_end, sleep_m = sleep_m, 1440
+    elif sleep_m <= wake_m:
+        sleep_m = 1350  # 22:30 fallback for day view
 
     blocks: list[TimeBlock] = []
     fixed_intervals: list[tuple[int, int]] = []
 
     # Layer 1: Sleep (crosses midnight: [0, wake_m) and [sleep_m, 1440))
-    blocks.append(TimeBlock(0, wake_m, "Sleep (morning)", "L1_sleep"))
-    blocks.append(TimeBlock(sleep_m, 1440, "Sleep (night)", "L1_sleep"))
-    fixed_intervals.extend([(0, wake_m), (sleep_m, 1440)])
+    if late_bedtime:
+        if late_end > 0:
+            blocks.append(TimeBlock(0, late_end, "Still awake (late night)", "L2_latenight"))
+        blocks.append(TimeBlock(late_end, wake_m, "Sleep (night)", "L1_sleep"))
+        fixed_intervals.append((0, wake_m))
+    else:
+        blocks.append(TimeBlock(0, wake_m, "Sleep (morning)", "L1_sleep"))
+        blocks.append(TimeBlock(sleep_m, 1440, "Sleep (night)", "L1_sleep"))
+        fixed_intervals.extend([(0, wake_m), (sleep_m, 1440)])
 
     # Layer 2: Routine (wake/bath/get ready + meals)
     bath_s = hhmm_to_min(r.get("bath_get_ready_start", "06:40"))

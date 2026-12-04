@@ -15,7 +15,7 @@ const QUESTIONS = [
   ['When is lunch?', 'lunch_time', 'lunch_mins'],
   ['When are evening snacks?', 'snacks_time', 'snacks_mins'],
   ['When is dinner?', 'dinner_time', 'dinner_mins'],
-  ['What time do you go to sleep?', 'sleep_time', null],
+  ['What time do you go to sleep? (after midnight is fine)', 'sleep_time', null],
 ]
 
 const NUMBER_FIELDS = ['bath_get_ready_mins', 'breakfast_mins', 'lunch_mins', 'snacks_mins', 'dinner_mins', 'travel_to_mins', 'travel_from_mins']

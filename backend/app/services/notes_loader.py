@@ -21,6 +21,7 @@ from rapidfuzz import fuzz
 from sqlalchemy.orm import Session
 
 from ..models import Module, NoteResource, Subject, SubjectResource
+from .subject_policy import default_priority, is_excluded
 
 log = logging.getLogger(__name__)
 CSV_PATH = Path(__file__).resolve().parents[3] / "data" / "notes_mapping" / "import_by_branch.csv"
@@ -76,6 +77,8 @@ def load_notes_catalog(db: Session, csv_path: Path | str | None = None) -> dict:
         code, name = r["subject_code"].strip(), r["subject_name"].strip()
         if not (code and sem):
             continue
+        if is_excluded(r["branch"].strip(), sem, code):
+            continue  # e.g. CSE sem 5 has no Unix System Programming / Distributed Systems
         key = (br.id, sem, code)
         if key not in cache:
             sub = db.query(Subject).filter(
@@ -89,7 +92,8 @@ def load_notes_catalog(db: Session, csv_path: Path | str | None = None) -> dict:
                 st = _subject_type(code, name)
                 sub = Subject(scheme_id=scheme_id, branch_id=br.id, semester=sem, code=code, name=name,
                               credits=0 if st == "Non-credit" else (1 if st == "Lab" else 3),
-                              description="", subject_type=st, is_elective=False)
+                              description="", subject_type=st, is_elective=False,
+                              priority=default_priority(code, name, st))
                 db.add(sub)
                 db.flush()
                 stats["subjects"] += 1

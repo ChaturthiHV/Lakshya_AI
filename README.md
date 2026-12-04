@@ -49,6 +49,24 @@ cd backend
 python -m app.services.campus_recruiters_loader            # uses data/Campus_Recruiters_2026.xlsx
 ```
 
+
+### Profile (student and admin)
+The **Profile** link in the sidebar (and the Profile button at the top) opens a full page at `/profile`.
+- Everyone: edit name and phone, change password. Email (sign-in ID) and USN are read-only.
+- Students also edit scheme, branch, semester, section, lab batch, CGPA, backlogs, study hours, language, placement mode, target package and career goals, and can delete their account.
+
+### Subject rules and priority
+`backend/app/services/subject_policy.py` holds both rules and runs on every backend start:
+- **Not offered:** CSE sem 5 has no Unix System Programming (BCS515C) or Distributed Systems (BCS515D). They are hidden for CSE and never re-imported (ISE still has them). Add more `(branch, sem, code)` entries to `EXCLUDED_SUBJECTS` for other cases.
+- **Priority 1-10 for every department** (CSE, ISE, AIML, CSD, CSBS, ECE): core subjects such as DSA, DBMS, OS, ADA and CN rank highest; research, environmental, UHV, IKS and NSS/Yoga rank lowest. Students see it on Home and Study; admins see it in Content (sorted by semester, then priority) and can change it. A priority an admin edited is never overwritten.
+
+### Daily planner (student)
+Daily plan shows the full 0-24h day: sleep, meals (incl. evening snacks), classes, study tasks and free time.
+- **Routine:** Settings → My daily routine (wake, bath, breakfast, lunch, snacks, dinner, sleep; separate for college days, weekends and holidays). Bedtime after midnight (00:00-03:59) is supported.
+- **Tasks:** Done (next task starts from now), More time (+15/+30/+60), Tomorrow, Undo.
+- **Voice or text:** "I finished DBMS", "need 30 more minutes for SQL", "move aptitude to tomorrow", "skip revision", plus "busy tomorrow 2 to 6", "Friday is a holiday", "lab got extended till 5".
+- **Alarms:** ring before and at the start of tasks, classes, meals and bedtime while Lakshya is open in a browser tab or installed app (they cannot ring when the browser is closed).
+
 ### 3. Tests
 ```bash
 pytest backend/tests -v

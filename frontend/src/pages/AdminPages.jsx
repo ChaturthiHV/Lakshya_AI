@@ -307,12 +307,13 @@ export function AdminContentPage() {
         </div>
 
         <Table
-          rows={subjects}
+          rows={[...subjects].sort((x, y) => x.semester - y.semester || (y.priority ?? 5) - (x.priority ?? 5) || x.code.localeCompare(y.code))}
           cols={[
             ['Name', (r) => r.name],
             ['Code', (r) => r.code],
             ['Sem', (r) => `Sem ${r.semester}`],
             ['Credits', (r) => r.credits],
+            ['Priority', (r) => <span className={`chip ${r.priority >= 8 ? 'bad' : r.priority >= 5 ? 'warn' : 'ok'}`}>{r.priority ?? 5}/10</span>],
             ['Branches', (r) => <span className="flex gap-1 flex-wrap">{r.branches.map((b) => <span key={b.subject_id} className="chip">{b.code}</span>)}</span>],
             ['Modules', (r) => r.modules],
             ['Notes', (r) => r.notes],

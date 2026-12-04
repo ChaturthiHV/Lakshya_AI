@@ -3,7 +3,7 @@ import { Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'reac
 import { api } from './api'
 import { useApp } from './context/AppContext'
 import { CleanText, Modal } from './ui'
-import { AuthModal } from './pages/AuthModal'
+import { ProfilePage } from './pages/ProfilePage'
 import { AuthPage } from './pages/AuthPage'
 import { HomePage } from './pages/HomePage'
 import { StudyPage } from './pages/StudyPage'
@@ -26,6 +26,7 @@ const NAV = {
     ['/history', 'AI & Quiz History'],
     ['/calendar', 'Calendar'],
     ['/day', 'Daily plan'],
+    ['/profile', 'Profile'],
   ],
   admin: [
     ['/admin', 'Overview'],
@@ -33,12 +34,14 @@ const NAV = {
     ['/admin/students', 'Students'],
     ['/admin/career', 'Career & calendar'],
     ['/admin/reports', 'Reports inbox'],
+    ['/profile', 'Profile'],
   ],
 }
 
 const TITLES = {
   '/': 'Your Academic & Career Balance',
   '/onboarding': 'Complete Your Profile',
+  '/profile': 'My Profile',
   '/study': 'Study',
   '/skills': 'Skills & gap',
   '/jobs': 'Opportunities',
@@ -56,10 +59,9 @@ export default function App() {
   const { user, loading, theme, setTheme, logout, toastMsg, toast } = useApp()
   const { pathname } = useLocation()
   const navigate = useNavigate()
+  const isProfileRoute = pathname === '/profile'
   const isAdminRoute = pathname.startsWith('/admin')
-  const roleTab = isAdminRoute ? 'admin' : 'student'
 
-  const [authOpen, setAuthOpen] = useState(false)
   const [alertsOpen, setAlertsOpen] = useState(false)
   const [notices, setNotices] = useState([])
   const [searchQ, setSearchQ] = useState('')
@@ -103,7 +105,6 @@ export default function App() {
     if (!q) return
     if (!user) {
       toast('Sign in first to ask Copilot about your saved plan.')
-      setAuthOpen(true)
       return
     }
     setCopMsgs((m) => [...m, { who: 'u', text: q }])
@@ -129,10 +130,12 @@ export default function App() {
 
   const isAdminUser = ['college_admin', 'super_admin'].includes(user.role)
   const needsOnboarding = !isAdminUser && Boolean(user.profile && !user.profile.profile_completed)
-  if (isAdminUser && !isAdminRoute) return <Navigate to="/admin" replace />
+  if (isAdminUser && !isAdminRoute && !isProfileRoute) return <Navigate to="/admin" replace />
   if (!isAdminUser && isAdminRoute) return <Navigate to={needsOnboarding ? '/onboarding' : '/'} replace />
-  if (needsOnboarding && pathname !== '/onboarding') return <Navigate to="/onboarding" replace />
-  const navItems = needsOnboarding ? [['/onboarding', 'Complete profile']] : NAV[roleTab]
+  if (needsOnboarding && pathname !== '/onboarding' && !isProfileRoute) return <Navigate to="/onboarding" replace />
+  const navItems = needsOnboarding
+    ? [['/onboarding', 'Complete profile'], ['/profile', 'Profile']]
+    : NAV[isAdminUser ? 'admin' : 'student']
 
   return (
     <div className="app">
@@ -155,9 +158,6 @@ export default function App() {
             </NavLink>
           ))}
           <div className="nav-sep" />
-          <button type="button" className="nav-btn" onClick={() => setAuthOpen(true)}>
-            Profile
-          </button>
           <button type="button" className="nav-btn logout" onClick={logout}>
             Logout
           </button>
@@ -207,8 +207,8 @@ export default function App() {
             Alerts <b>{notices.length}</b>
           </button>
 
-          <button type="button" className="pill" onClick={() => setAuthOpen(true)}>
-            Profile / Account
+          <button type="button" className="pill" onClick={() => navigate('/profile')}>
+            Profile
           </button>
         </div>
 
@@ -217,6 +217,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<HomePage />} />
           <Route path="/onboarding" element={<OnboardingPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
           <Route path="/study" element={<StudyPage />} />
           <Route path="/skills" element={<SkillsPage />} />
           <Route path="/jobs" element={<JobsPage />} />
@@ -237,9 +238,6 @@ export default function App() {
             {lbl}
           </NavLink>
         ))}
-        <button type="button" onClick={() => setAuthOpen(true)}>
-          Profile
-        </button>
         <button type="button" onClick={logout}>
           Logout
         </button>
@@ -281,10 +279,6 @@ export default function App() {
           ✦
         </button>
       </div>
-
-      <Modal open={authOpen} onClose={() => setAuthOpen(false)} title={user ? 'Account, Consent & Profile' : 'Sign in to Lakshya AI'}>
-        <AuthModal onClose={() => setAuthOpen(false)} />
-      </Modal>
 
       <Modal open={alertsOpen} onClose={() => setAlertsOpen(false)} title="In-app Reminders & Notices">
         {!notices.length && <p className="mut text-sm">No notifications yet.</p>}

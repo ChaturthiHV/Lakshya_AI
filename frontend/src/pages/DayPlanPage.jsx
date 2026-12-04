@@ -26,6 +26,7 @@ const shortDay = (s) => fromISO(s).toLocaleDateString(undefined, { weekday: 'sho
 const LAYER = {
   L0_free: { label: 'Free time', color: 'var(--ln)' },
   L1_sleep: { label: 'Sleep', color: '#c9d3f5', quiet: true },
+  L2_latenight: { label: 'Late night', color: '#e6defa', quiet: true },
   L2_routine: { label: 'Routine', color: '#c9d3f5', quiet: true },
   L3_travel: { label: 'Travel', color: '#8a8fb8' },
   L4_classes: { label: 'Class', color: '#8a8fb8' },
@@ -51,6 +52,8 @@ const EXAMPLES = [
   'Friday is a holiday',
   'Lab got extended till 5 pm today',
   'Not feeling well today',
+  'I am done',
+  'Need 30 more minutes',
 ]
 
 const LANGS = [
@@ -82,6 +85,7 @@ export function DayPlanPage() {
   const [lang, setLang] = useState('en-IN')
   const [listening, setListening] = useState(false)
   const [changes, setChanges] = useState(null) // list of structured changes the AI understood
+  const [commands, setCommands] = useState(null) // task commands: done / more time / move / skip
   const [source, setSource] = useState('')
   const [preview, setPreview] = useState(null)
   const [busy, setBusy] = useState('')
@@ -165,8 +169,36 @@ export function DayPlanPage() {
     setPreview(null)
     try {
       const res = await api('/api/student/planning/planner/interpret', { method: 'POST', body: { text } })
-      setChanges(res.changes)
+      setCommands(res.commands?.length ? res.commands : null)
+      setChanges(res.changes?.length ? res.changes : null)
       setSource(res.source)
+      if (!res.commands?.length && !res.changes?.length) {
+        toast('I could not find anything to change. Try "I am busy tomorrow 2 to 6" or "I finished DBMS".')
+      }
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const commandLabel = (c) =>
+    ({
+      done: `Mark done: ${c.task_title}`,
+      extend: `Give ${c.minutes} more min: ${c.task_title}`,
+      postpone: `Move to ${shortDay(c.to_date)}: ${c.task_title}`,
+      skip: `Skip: ${c.task_title}`,
+    })[c.action]
+
+  const applyCommands = async () => {
+    setBusy('cmd')
+    try {
+      const body = { commands: commands.map(({ action, task_id, minutes, to_date }) => ({ action, task_id, minutes, to_date })) }
+      const res = await api('/api/student/planning/planner/commands/apply', { method: 'POST', body })
+      toast(res.notes.join(' '))
+      setCommands(null)
+      if (!changes) setSay('')
+      load()
     } catch (ex) {
       toast(ex.message)
     } finally {
@@ -546,6 +578,23 @@ export function DayPlanPage() {
                 ))}
               </div>
             </div>
+
+            {commands && (
+              <div className="grid gap-2 pt-3 border-t border-dashed border-[var(--ln)]">
+                <b className="text-sm">Tasks I will update</b>
+                {commands.map((c, i) => (
+                  <div key={`${c.task_id}-${c.action}`} className="flex items-center justify-between gap-2 rounded-xl border-2 border-[var(--ln)] p-2.5 bg-[var(--bg)] text-sm">
+                    <span>{commandLabel(c)}</span>
+                    <button type="button" className="btn s g" aria-label="Remove" onClick={() => setCommands(commands.length > 1 ? commands.filter((_, k) => k !== i) : null)}>
+                      ✕
+                    </button>
+                  </div>
+                ))}
+                <button type="button" className="btn s" disabled={busy === 'cmd'} onClick={applyCommands}>
+                  {busy === 'cmd' ? 'Updating...' : 'Do this'}
+                </button>
+              </div>
+            )}
 
             {changes && (
               <div className="grid gap-3 pt-3 border-t border-dashed border-[var(--ln)]">

@@ -77,6 +77,18 @@ class ConsentReq(BaseModel):
     ai_enabled: bool
 
 
+class AccountUpdateReq(BaseModel):
+    """Basic details every user (student or admin) can edit. Email and USN are fixed: they identify the account."""
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    phone: Optional[str] = Field(default=None, max_length=20)
+
+
+class PasswordChangeReq(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
+
+
 class ProfileUpdateReq(BaseModel):
     scheme_id: Optional[int] = None
     college_id: Optional[int] = None
@@ -382,6 +394,44 @@ def update_consent(req: ConsentReq, user: User = Depends(get_current_user), db: 
         prof.consent_at = datetime.now(timezone.utc)
     db.commit()
     return {"consent_accepted": prof.consent_accepted, "ai_enabled": prof.ai_enabled, "consent_text": CONSENT_TEXT}
+
+
+@router.put("/account")
+def update_account(req: AccountUpdateReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Edit name and phone (students and admins). The college list entry is kept in step for students."""
+    data = req.model_dump(exclude_unset=True)
+    if "name" in data and data["name"] is not None:
+        name = " ".join(data["name"].split())
+        if len(name) < 2:
+            raise HTTPException(status_code=400, detail="Name is too short")
+        user.name = name
+    if "phone" in data and data["phone"] is not None:
+        digits = "".join(ch for ch in data["phone"] if ch.isdigit())
+        if digits and not (10 <= len(digits) <= 13):
+            raise HTTPException(status_code=400, detail="Enter a valid phone number (10 digits)")
+        user.phone = digits[-10:] if digits else None
+    if user.role == "student":
+        row = db.query(StudentRoster).filter(StudentRoster.registered_user_id == user.id).first()
+        if row:
+            row.name = user.name
+            if user.phone:
+                row.phone = user.phone
+    db.commit()
+    return _user_payload(user, db)
+
+
+@router.put("/password")
+@limiter.limit("10/minute")
+def change_password(request: Request, req: PasswordChangeReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if not verify_password(req.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    if req.new_password != req.confirm_password:
+        raise HTTPException(status_code=400, detail="New passwords do not match")
+    if req.new_password == req.current_password:
+        raise HTTPException(status_code=400, detail="New password must be different from the current one")
+    user.password_hash = hash_password(req.new_password)
+    db.commit()
+    return {"changed": True}
 
 
 @router.put("/profile")

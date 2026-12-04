@@ -105,6 +105,8 @@ async def lifespan(_app: FastAPI):
         load_modules_yt(db)
         from .services.credits_sync import sync_credits
         sync_credits(db)
+        from .services.subject_policy import apply_subject_policy
+        apply_subject_policy(db)  # hide subjects a branch does not offer, set study priority for all departments
     except Exception:
         logging.exception("Startup seed/roster sync failed")
     finally:

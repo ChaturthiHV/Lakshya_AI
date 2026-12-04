@@ -47,7 +47,7 @@ from ..services.parsers import (
     validate_calendar_row,
 )
 from ..services.calendar_window import class_period, finalize_calendar_rows
-from ..services.planner_nlu import interpret as planner_interpret_text
+from ..services.planner_nlu import interpret as planner_interpret_text, split_task_commands
 from ..services.student_dates import (
     CIE_TYPES, EXAM_TYPES, next_date_for_subject, student_academic_events, upcoming,
 )
@@ -509,8 +509,10 @@ class RoutineUpdateReq(BaseModel):
     @classmethod
     def _sleep_after_wake(cls, v: str, info) -> str:
         wake = info.data.get("wake_time")
+        if v < "04:00":  # 00:00-03:59 means after midnight (late bedtime)
+            return v
         if wake and v <= wake:
-            raise ValueError("Sleep time must be later than wake-up time on the same day (latest 23:59)")
+            raise ValueError("Sleep time must be later than your wake-up time (or between 12:00 am and 3:59 am for a late bedtime)")
         return v
 
 
@@ -1452,13 +1454,77 @@ def _changes_to_effects(
     return {"life": life, "calendar": cal, "exceptions": exc}
 
 
+class TaskCommandReq(BaseModel):
+    action: str
+    task_id: int
+    minutes: Optional[int] = Field(None, ge=5, le=240)
+    to_date: Optional[str] = None
+
+    @field_validator("action")
+    @classmethod
+    def _action_ok(cls, v: str) -> str:
+        if v not in ("done", "extend", "postpone", "skip"):
+            raise ValueError("action must be done, extend, postpone or skip")
+        return v
+
+
+class TaskCommandsApplyReq(BaseModel):
+    commands: list[TaskCommandReq] = Field(min_length=1, max_length=8)
+
+
 @router.post("/planner/interpret")
 async def planner_interpret(req: PlannerInterpretReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Read the student's message (typed or from speech) and list the changes it describes. Nothing is saved."""
+    """Read the student's message (typed or from speech). Task commands (done / more time / move / skip) and
+    schedule changes (busy, holiday, class changes) are listed separately. Nothing is saved."""
     prof = _get_profile(db, user)
+    today = today_ist()
     ends = _class_ends_by_weekday(_all_class_slots(db, user.id, prof))
-    res = await planner_interpret_text(req.text, today_ist(), ends)
-    return {**res, "label": AI_LABEL}
+
+    open_tasks = [
+        {"id": t.id, "title": t.title}
+        for t in db.query(TaskItem).filter(
+            TaskItem.user_id == user.id, TaskItem.status.in_(["pending", "partial"]),
+            TaskItem.scheduled_date >= today.isoformat(),
+        ).order_by(TaskItem.scheduled_date).limit(60).all()
+    ]
+    tl = get_day_timeline(today.isoformat(), user=user, db=db)
+    now_m = tl["now_minutes"]
+    running = None
+    if now_m is not None:
+        run = next((b for b in tl["blocks"] if b.get("task_id") and b.get("task_status") != "done" and b["start_min"] <= now_m < b["end_min"]), None)
+        if run:
+            running = {"id": run["task_id"], "title": run["title"].replace(" (cont.)", "")}
+
+    commands, rest = split_task_commands(req.text, open_tasks, running, today)
+    if len(rest.strip()) >= 3:
+        res = await planner_interpret_text(rest, today, ends)
+    else:
+        res = {"changes": [], "source": "rules"}
+    return {**res, "commands": commands, "label": AI_LABEL}
+
+
+@router.post("/planner/commands/apply")
+def planner_commands_apply(req: TaskCommandsApplyReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Carry out confirmed task commands. The day is rebuilt after each one, so later tasks move up or down."""
+    notes: list[str] = []
+    for c in req.commands:
+        t = db.query(TaskItem).filter(TaskItem.id == c.task_id, TaskItem.user_id == user.id).first()
+        if not t:
+            raise HTTPException(status_code=404, detail="Task not found")
+        if c.action == "done":
+            r = checkin_task(t.id, CheckinReq(status="done"), user=user, db=db)
+            notes.append(f"{t.title}: done." + (f" {r['note']}" if r.get("note") else ""))
+        elif c.action == "skip":
+            checkin_task(t.id, CheckinReq(status="skipped"), user=user, db=db)
+            notes.append(f"{t.title}: skipped.")
+        elif c.action == "extend":
+            r = extend_task_time(t.id, ExtendTaskReq(extra_minutes=c.minutes or 15), user=user, db=db)
+            notes.append(f"{t.title}: {r['note']}")
+        else:
+            to = c.to_date or (today_ist() + timedelta(days=1)).isoformat()
+            move_task_slot(t.id, MoveTaskReq(to_date=to), user=user, db=db)
+            notes.append(f"{t.title}: moved to {to}.")
+    return {"applied": len(req.commands), "notes": notes}
 
 
 @router.post("/planner/preview")
