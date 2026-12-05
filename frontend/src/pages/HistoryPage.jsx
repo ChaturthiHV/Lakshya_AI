@@ -167,7 +167,7 @@ export function HistoryPage() {
             {[
               ['ALL', 'All Quizzes'],
               ['chapter_quiz', 'Chapter Quizzes'],
-              ['skill_diagnostic', 'Skill Rank Assessments'],
+              ['skill_diagnostic', 'Skill Quizzes'],
             ].map(([k, lbl]) => (
               <button
                 key={k}
@@ -190,17 +190,8 @@ export function HistoryPage() {
                     <div className="flex items-center gap-2 flex-wrap">
                       <b>{q.title}</b>
                       <span className="clean-chip">
-                        {q.quiz_type === 'chapter_quiz' ? 'Chapter Quiz' : 'Skill Rank Quiz'}
+                        {q.quiz_type === 'chapter_quiz' ? 'Chapter Quiz' : 'Skill Quiz'}
                       </span>
-                      {q.assigned_tier && (
-                        <span
-                          className={`chip ${
-                            q.assigned_tier === 'Advanced' ? 'ok' : q.assigned_tier === 'Intermediate' ? 'warn' : ''
-                          }`}
-                        >
-                          {q.assigned_tier}
-                        </span>
-                      )}
                     </div>
                     <small className="mut block mt-0.5">
                       {new Date(q.completed_at).toLocaleString()}
@@ -235,7 +226,6 @@ export function HistoryPage() {
               <b>
                 Score: {reviewAttempt.score}/{reviewAttempt.total} ({reviewAttempt.accuracy_pct}%)
               </b>
-              {reviewAttempt.assigned_tier && <span className="chip ok">Rank: {reviewAttempt.assigned_tier}</span>}
             </div>
             {(reviewAttempt.details || []).map((d, i) => (
               <div key={i} className="p-2.5 rounded-lg border border-[var(--bd)] bg-[var(--pa)] text-xs grid gap-1">

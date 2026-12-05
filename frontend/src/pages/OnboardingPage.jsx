@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
-import { Bar, Modal } from '../ui'
+import { Bar, GapSkills, Modal } from '../ui'
 
 const DAYS = [
   [0, 'Monday'],
@@ -131,8 +131,8 @@ export function OnboardingPage() {
     const list = (skillsData?.skills || []).filter(
       (s) => skillCategory === 'ALL' || (s.category || 'Technical') === skillCategory
     )
-    if (!q) return list.slice(0, 60)
-    return list.filter((s) => s.name.toLowerCase().includes(q) || s.category.toLowerCase().includes(q)).slice(0, 80)
+    if (!q) return list
+    return list.filter((s) => s.name.toLowerCase().includes(q) || (s.category || '').toLowerCase().includes(q))
   }, [skillsData, skillQuery, skillCategory])
 
   const knownSkillObjects = useMemo(() => {
@@ -164,12 +164,19 @@ export function OnboardingPage() {
     await loadSkills()
   }
 
-  const startQuiz = async (skillId, refresh = false) => {
+  // Skills still in a selected goal's gap get the hard-heavy verification quiz; the rest get the balanced ranking quiz.
+  const gapSkillIds = new Set(
+    (skillsData?.goal_gaps || []).flatMap((g) => (g.skills_to_learn || []).map((x) => x.skill_id))
+  )
+
+  const startQuiz = async (skillId, refresh = false, mode) => {
     setQuizBusy(true)
     setQuizResult(null)
     setQuizAns({})
+    const skillRow = (skillsData?.skills || []).find((x) => x.id === skillId)
+    const useMode = mode || (gapSkillIds.has(skillId) && !skillRow?.is_verified ? 'verify' : 'level')
     try {
-      const q = await api(`/api/student/career/diagnostic/${skillId}?refresh=${refresh}`)
+      const q = await api(`/api/student/career/diagnostic/${skillId}?refresh=${refresh}&mode=${useMode}`)
       setQuiz(q)
     } catch (ex) {
       toast(ex.message)
@@ -181,7 +188,7 @@ export function OnboardingPage() {
   const submitQuiz = async () => {
     const res = await api('/api/student/career/diagnostic/submit', {
       method: 'POST',
-      body: { skill_id: quiz.skill_id, answers: quizAns },
+      body: { skill_id: quiz.skill_id, attempt_id: quiz.attempt_id, answers: quizAns },
     })
     setQuizResult(res)
     toast(`${quiz.skill_name}: allocated ${res.verified_tier}!`)
@@ -489,7 +496,10 @@ export function OnboardingPage() {
           </select>
         </div>
 
-        <div className="pill-box mb-4">
+        <small className="mut block mb-1">
+          Showing {filteredSkills.length} of {(skillsData?.skills || []).length} skills
+        </small>
+        <div className="pill-box mb-4" style={{ maxHeight: 340, overflowY: 'auto' }}>
           {filteredSkills.map((s) => {
             const active = selectedSkills.includes(s.id)
             return (
@@ -525,7 +535,7 @@ export function OnboardingPage() {
                     <div className="flex items-center gap-2 flex-wrap">
                       <b>{s.name}</b>
                       <span className={`clean-chip ${tierChip}`}>
-                        {s.verified_level ? s.verified_tier : 'Beginner (Untested)'}
+                        {s.verified_level ? s.verified_tier : 'Not verified yet'}
                       </span>
                     </div>
                     <Bar pct={(s.effective_level / 5) * 100} color={s.verified_level ? 'var(--ac)' : 'var(--ac2)'} />
@@ -643,13 +653,17 @@ export function OnboardingPage() {
                         All skills covered!
                       </div>
                     ) : (
-                      <div className="flex flex-wrap gap-1.5">
-                        {learnList.map((sk) => (
-                          <span key={sk.skill_id} className="clean-chip bad">
-                            {sk.skill_name}
-                          </span>
-                        ))}
-                      </div>
+                      <GapSkills
+                        missing={learnList.map((sk) => ({ id: sk.skill_id, name: sk.skill_name, status: sk.status }))}
+                        onVerify={async (id) => {
+                          try {
+                            await api(`/api/student/career/skills/${id}/claim`, { method: 'POST' })
+                            await startQuiz(id, false, 'verify')
+                          } catch (ex) {
+                            toast(ex.message)
+                          }
+                        }}
+                      />
                     )}
                   </div>
                 </div>
@@ -829,7 +843,7 @@ export function OnboardingPage() {
     </form>
 
       {/* Diagnostic Quiz Modal */}
-      <Modal open={!!quiz} onClose={() => setQuiz(null)} title={quiz ? `${quiz.skill_name} Level Quiz` : ''}>
+      <Modal open={!!quiz} onClose={() => setQuiz(null)} title={quiz ? `${quiz.skill_name} ${quiz.mode === 'verify' ? 'Verification Quiz' : 'Level Quiz'}` : ''}>
         {quiz && (
           <div className="grid gap-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -838,7 +852,7 @@ export function OnboardingPage() {
                 type="button"
                 className="btn s g"
                 disabled={quizBusy}
-                onClick={() => startQuiz(quiz.skill_id, true)}
+                onClick={() => startQuiz(quiz.skill_id, true, quiz.mode)}
               >
                 {quizBusy ? 'Generating...' : 'Generate New AI Questions'}
               </button>
@@ -878,7 +892,7 @@ export function OnboardingPage() {
             {quizResult && (
               <div className="ai text-sm">
                 <b>
-                  Allocated Level: {quizResult.verified_tier} ({quizResult.correct}/{quizResult.total} correct)
+                  {quizResult.next_step || `Allocated Level: ${quizResult.verified_tier}`} ({quizResult.correct}/{quizResult.total} correct)
                 </b>
                 {quizResult.feedback.map((f) => (
                   <div key={f.question_id} className="mt-1">
@@ -947,8 +961,8 @@ export function OnboardingPage() {
           </label>
           <div className="grid gap-1 text-sm font-semibold">
             <span>Skills for this career goal ({newGoal.skill_ids.length} selected)</span>
-            <div className="pill-box">
-              {(skillsData?.skills || []).slice(0, 60).map((s) => {
+            <div className="pill-box" style={{ maxHeight: 260, overflowY: 'auto' }}>
+              {(skillsData?.skills || []).map((s) => {
                 const picked = newGoal.skill_ids.includes(s.id)
                 return (
                   <button

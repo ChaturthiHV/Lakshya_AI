@@ -529,3 +529,55 @@ export function ExplainCard({ data, source, label = 'AI-generated, please verify
     </div>
   )
 }
+
+
+const GAP_STATUS = {
+  new: 'To learn',
+  pending_quiz: 'Quiz pending',
+  needs_practice: 'Beginner, practise more',
+}
+
+/**
+ * Skills a student is missing for a role, drive, opening or career goal.
+ * Each gap skill has "I know this" (opens the verification quiz) because a skill only leaves the gap
+ * after its quiz is passed. `missing` items: {id, name, status, any_of, alternatives:[{id,name,status}]}.
+ */
+export function GapSkills({ missing = [], unmapped = [], onVerify, onCourses }) {
+  if (!missing.length && !unmapped.length) return null
+  return (
+    <div className="grid gap-2">
+      {missing.length > 0 && (
+        <div className="grid gap-1.5">
+          <div className="text-xs font-bold uppercase tracking-wide mut">Skills to learn ({missing.length})</div>
+          {missing.map((m) => {
+            const alts = m.any_of && m.alternatives?.length > 1 ? m.alternatives : [{ id: m.id, name: m.name, status: m.status }]
+            return (
+              <div key={`${m.id}-${m.name}`} className="flex items-center gap-2 flex-wrap text-xs p-2 rounded-lg border border-[var(--ln)] bg-[var(--pa)]">
+                <b className="text-sm">{m.name}</b>
+                <span className="clean-chip bad">{GAP_STATUS[m.status] || GAP_STATUS.new}</span>
+                {onVerify &&
+                  alts.map((a) => (
+                    <button key={a.id} type="button" className="btn s g" onClick={() => onVerify(a.id)}>
+                      {alts.length > 1 ? `I know ${a.name}` : 'I know this'}
+                    </button>
+                  ))}
+              </div>
+            )
+          })}
+          {onCourses && (
+            <div>
+              <button type="button" className="btn s" onClick={() => onCourses(missing.map((m) => m.id))}>
+                Courses &amp; projects for these gaps
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {unmapped.length > 0 && (
+        <div className="text-xs mut">
+          Not tracked in the skill list: {unmapped.join(', ')}
+        </div>
+      )}
+    </div>
+  )
+}

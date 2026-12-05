@@ -1,79 +1,195 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import ReactFlow, { Background, Controls, MarkerType } from 'reactflow'
 import 'reactflow/dist/style.css'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
 import { QuizRunner } from '../components/QuizRunner'
-import { Bar, Empty, Modal } from '../ui'
+import { StarButton } from '../components/StarButton'
+import { StarredPanel } from '../components/StarredPanel'
+import { Bar, Empty, GapSkills, Modal } from '../ui'
+
+/**
+ * Skills & gap.
+ * Skills and career goals are chosen once (sign-up / Profile), so nothing is picked again here.
+ * This page is for: quizzes on your skills, where you went wrong, the gap to your career goals,
+ * the roadmap to close it, your quiz history and your starred questions.
+ */
+const TABS = ['My skills & quizzes', 'Skill gap', 'Roadmap', 'Quiz history', 'Starred questions']
+
+const STATUS = {
+  verified: { label: 'Passed · counts as known', tone: 'ok' },
+  needs_practice: { label: 'Needs practice', tone: 'warn' },
+  pending_quiz: { label: 'Quiz pending', tone: '' },
+  new: { label: 'Not tested yet', tone: '' },
+}
 
 export function SkillsPage() {
-  const { user, meta, refreshMe, toast } = useApp()
+  const { user, toast, quizRequest, setQuizRequest } = useApp()
+  const navigate = useNavigate()
   const [data, setData] = useState(null)
-  const [tab, setTab] = useState(0) // 0: My Skills & Quiz, 1: Career Goals & Gaps, 2: Roadmap & Graph, 3: Quiz History
-  const [skillQuery, setSkillQuery] = useState('')
-  const [skillCategory, setSkillCategory] = useState('ALL')
-  const [goalQuery, setGoalQuery] = useState('')
-  const [selectedSkills, setSelectedSkills] = useState([])
-  const [selectedGoals, setSelectedGoals] = useState([])
+  const [tab, setTab] = useState(0)
+  const [history, setHistory] = useState([])
+  const [historySkill, setHistorySkill] = useState('ALL')
 
-  // 30-Question Skill Diagnostic Quiz
+  // quiz state
   const [quizCount, setQuizCount] = useState(30)
   const [quiz, setQuiz] = useState(null)
   const [quizAns, setQuizAns] = useState({})
   const [quizResult, setQuizResult] = useState(null)
   const [quizBusy, setQuizBusy] = useState(false)
+  const [quizFocus, setQuizFocus] = useState([])
 
+  // roadmap graph + history review
+  const [showGraph, setShowGraph] = useState(false)
   const [selectedNode, setSelectedNode] = useState(null)
-  const [skillHistory, setSkillHistory] = useState([])
-
-  // Student suggest new skill / career goal (pending admin approval)
-  const [addSkillOpen, setAddSkillOpen] = useState(false)
-  const [newSkill, setNewSkill] = useState({ name: '', category: 'Technical' })
-  const [addGoalOpen, setAddGoalOpen] = useState(false)
-  const [newGoal, setNewGoal] = useState({ name: '', description: '', skill_ids: [] })
+  const [review, setReview] = useState(null)
+  const [mistakesOnly, setMistakesOnly] = useState(false)
 
   const load = async () => {
     if (!user) return
     const [res, hist] = await Promise.all([
       api('/api/student/career/skills'),
-      api('/api/student/history?quiz_type=skill_diagnostic&limit=30').catch(() => ({ quiz_history: [] })),
+      api('/api/student/history?quiz_type=skill_diagnostic&limit=100').catch(() => ({ quiz_history: [] })),
     ])
     setData(res)
-    setSelectedSkills((res.skills || []).filter((s) => s.is_known).map((s) => s.id))
-    setSelectedGoals(res.selected_goal_ids || [])
-    setSkillHistory(hist.quiz_history || [])
+    setHistory(hist.quiz_history || [])
   }
 
   useEffect(() => {
     load()
   }, [user])
 
-  const categories = useMemo(() => {
-    const cats = new Set((data?.skills || []).map((s) => s.category || 'Technical'))
-    return ['ALL', ...Array.from(cats).sort()]
+  const skillById = useMemo(() => Object.fromEntries((data?.skills || []).map((s) => [s.id, s])), [data])
+
+  // Only the student's own skills (chosen at sign-up / in Profile). Needs-practice first, then untested, then passed.
+  const mySkills = useMemo(() => {
+    const order = { needs_practice: 0, pending_quiz: 1, new: 2, verified: 3 }
+    return (data?.skills || [])
+      .filter((s) => s.is_known)
+      .sort((a, b) => (order[a.status] ?? 2) - (order[b.status] ?? 2) || a.name.localeCompare(b.name))
   }, [data])
 
-  const filteredSkills = useMemo(() => {
-    const q = skillQuery.trim().toLowerCase()
-    const list = (data?.skills || []).filter(
-      (s) => skillCategory === 'ALL' || (s.category || 'Technical') === skillCategory
-    )
-    if (!q) return list.slice(0, 60)
-    return list.filter((s) => s.name.toLowerCase().includes(q) || s.category.toLowerCase().includes(q)).slice(0, 80)
-  }, [data, skillQuery, skillCategory])
+  const knownNames = useMemo(
+    () => new Set((data?.skills || []).filter((s) => s.is_verified).map((s) => s.name)),
+    [data]
+  )
 
-  const knownSkillRows = useMemo(() => {
-    const setIds = new Set(selectedSkills)
-    return (data?.skills || []).filter((s) => setIds.has(s.id))
-  }, [data, selectedSkills])
+  const stats = useMemo(
+    () => ({
+      passed: mySkills.filter((s) => s.is_verified).length,
+      practice: mySkills.filter((s) => s.status === 'needs_practice').length,
+      quizzes: history.length,
+    }),
+    [mySkills, history]
+  )
 
-  const filteredGoals = useMemo(() => {
-    const q = goalQuery.trim().toLowerCase()
-    const list = meta.goals || []
-    if (!q) return list
-    return list.filter((g) => g.name.toLowerCase().includes(q) || (g.description || '').toLowerCase().includes(q))
-  }, [meta.goals, goalQuery])
+  const historySkills = useMemo(() => {
+    const m = new Map()
+    history.forEach((h) => h.skill_id && m.set(h.skill_id, h.skill_name || h.title))
+    return Array.from(m.entries())
+  }, [history])
 
+  const shownHistory = history.filter((h) => historySkill === 'ALL' || String(h.skill_id) === historySkill)
+
+  // ---------- quiz ----------
+  // Every quiz is a pass/fail check with fresh AI questions; passing moves the skill to "known".
+  const startQuiz = async (skillId, { refresh = false, count = quizCount, focus = [], mode = 'verify' } = {}) => {
+    setQuizBusy(true)
+    setQuizResult(null)
+    setQuizAns({})
+    setQuizFocus(focus)
+    try {
+      const qs = new URLSearchParams({ count: String(count), refresh: String(refresh), mode })
+      if (focus.length) qs.set('focus', focus.join(','))
+      const q = await api(`/api/student/career/diagnostic/${skillId}?${qs.toString()}`)
+      setQuiz(q)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setQuizBusy(false)
+    }
+  }
+
+  // "I know this" on a gap skill: recorded, becomes known only after the quiz is passed.
+  const verifyGapSkill = async (skillId) => {
+    try {
+      await api(`/api/student/career/skills/${skillId}/claim`, { method: 'POST' })
+      await startQuiz(skillId)
+    } catch (ex) {
+      toast(ex.message)
+    }
+  }
+
+  // Another page (Opportunities) asked for a quiz
+  useEffect(() => {
+    if (quizRequest && user) {
+      startQuiz(quizRequest.skillId, { count: 30, mode: quizRequest.mode || 'verify' })
+      setQuizRequest(null)
+    }
+  }, [quizRequest, user])
+
+  const submitQuiz = async () => {
+    if (!quiz) return
+    setQuizBusy(true)
+    try {
+      const res = await api('/api/student/career/diagnostic/submit', {
+        method: 'POST',
+        body: { skill_id: quiz.skill_id, attempt_id: quiz.attempt_id, answers: quizAns },
+      })
+      setQuizResult(res)
+      toast(res.passed ? `${quiz.skill_name}: passed` : `${quiz.skill_name}: ${res.correct}/${res.total} — check the topics to focus on`)
+      await load()
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setQuizBusy(false)
+    }
+  }
+
+  const closeQuiz = () => {
+    setQuiz(null)
+    setQuizResult(null)
+    setQuizFocus([])
+  }
+
+  const openReview = async (attemptId, skillName) => {
+    try {
+      const d = await api(`/api/student/history/quiz/${attemptId}`)
+      setMistakesOnly(false)
+      setReview({ ...d, skill_name: skillName })
+    } catch (ex) {
+      toast(ex.message)
+    }
+  }
+
+  const openCareerTools = (names, goalId) => {
+    const p = new URLSearchParams({ tab: '3' })
+    if (names.length) p.set('focus', names.join(','))
+    if (goalId) p.set('goal', String(goalId))
+    navigate(`/jobs?${p.toString()}`)
+  }
+
+  // One star button for a reviewed question (used after a quiz and in history review)
+  const starFor = (d, skillName) => (
+    <StarButton
+      type="quiz_question"
+      text={d.prompt}
+      title={d.prompt}
+      payload={{
+        prompt: d.prompt,
+        options: d.options || [],
+        topic: d.topic,
+        correct_answer: d.correct_answer,
+        your_answer: d.your_answer,
+        correct: d.correct,
+        feedback: d.feedback,
+        skill_name: skillName,
+      }}
+    />
+  )
+
+  // ---------- roadmap graph ----------
   const { nodes, edges } = useMemo(() => {
     if (!data?.prerequisite_graph) return { nodes: [], edges: [] }
     const g = data.prerequisite_graph
@@ -81,20 +197,16 @@ export function SkillsPage() {
       nodes: g.nodes.map((n) => {
         const isKnown = n.status === 'known'
         const isReady = n.status === 'ready'
-        const bg = isKnown ? '#d9f7ea' : isReady ? '#fff4cc' : '#fde8ee'
-        const borderColor = isKnown ? '#00a86b' : isReady ? '#0e1a4f' : '#f0436a'
-        const prefix = isKnown ? '✓ ' : isReady ? '→ ' : '🔒 '
-        const suffix = isKnown ? ` (${n.tier})` : isReady ? ' (Next)' : ''
         return {
           id: String(n.id),
           position: { x: n.x, y: n.y },
-          data: { label: `${prefix}${n.name}${suffix}` },
+          data: { label: `${isKnown ? '✓ ' : isReady ? '→ ' : '🔒 '}${n.name}${isReady ? ' (next)' : ''}` },
           style: {
-            border: `2px ${n.locked ? 'dashed' : 'solid'} ${borderColor}`,
+            border: `2px ${n.locked ? 'dashed' : 'solid'} ${isKnown ? '#00a86b' : isReady ? '#0e1a4f' : '#f0436a'}`,
             borderRadius: 8,
             fontWeight: 700,
             fontSize: 12,
-            background: bg,
+            background: isKnown ? '#d9f7ea' : isReady ? '#fff4cc' : '#fde8ee',
             color: '#0e1a4f',
             width: 205,
             padding: '8px 10px',
@@ -113,401 +225,231 @@ export function SkillsPage() {
     }
   }, [data])
 
-  const toggleSkill = async (skillId) => {
-    const next = selectedSkills.includes(skillId)
-      ? selectedSkills.filter((id) => id !== skillId)
-      : [...selectedSkills, skillId]
-    setSelectedSkills(next)
-    await api('/api/student/career/skills/known', { method: 'PUT', body: { skill_ids: next } })
-    toast('Known skills updated')
-    await load()
-  }
+  if (!user) return <Empty t="Skills & gap" d="Sign in to take skill quizzes, see your career-goal gaps and your roadmap." />
+  if (!data) return <div className="card">Loading your skills...</div>
 
-  const toggleGoal = async (goalId) => {
-    const next = selectedGoals.includes(goalId)
-      ? selectedGoals.filter((id) => id !== goalId)
-      : [...selectedGoals, goalId]
-    setSelectedGoals(next)
-    await api('/api/auth/profile', { method: 'PUT', body: { career_goal_ids: next } })
-    await refreshMe()
-    toast('Career goals updated')
-    await load()
-  }
-
-  const startDiagnostic = async (skillId, refresh = false, count = quizCount) => {
-    setQuizBusy(true)
-    setQuizResult(null)
-    setQuizAns({})
-    setTab(0)
-    try {
-      const q = await api(`/api/student/career/diagnostic/${skillId}?count=${count}&refresh=${refresh}`)
-      setQuiz(q)
-    } catch (ex) {
-      toast(ex.message)
-    } finally {
-      setQuizBusy(false)
-    }
-  }
-
-  const submitDiagnostic = async () => {
-    if (!quiz) return
-    setQuizBusy(true)
-    try {
-      const res = await api('/api/student/career/diagnostic/submit', {
-        method: 'POST',
-        body: { skill_id: quiz.skill_id, attempt_id: quiz.attempt_id, answers: quizAns },
-      })
-      setQuizResult(res)
-      toast(`${quiz.skill_name}: Ranked ${res.verified_tier}!`)
-      await load()
-    } catch (ex) {
-      toast(ex.message)
-    } finally {
-      setQuizBusy(false)
-    }
-  }
-
-  const submitSuggestSkill = async (e) => {
-    e.preventDefault()
-    if (!newSkill.name.trim()) return
-    try {
-      const res = await api('/api/student/career/skills/suggest', {
-        method: 'POST',
-        body: newSkill,
-      })
-      toast(res.message)
-      setNewSkill({ name: '', category: 'Technical' })
-      setAddSkillOpen(false)
-      await load()
-    } catch (ex) {
-      toast(ex.message)
-    }
-  }
-
-  const submitSuggestGoal = async (e) => {
-    e.preventDefault()
-    if (!newGoal.name.trim()) return
-    try {
-      const res = await api('/api/student/career/goals/suggest', {
-        method: 'POST',
-        body: newGoal,
-      })
-      toast(res.message)
-      setNewGoal({ name: '', description: '', skill_ids: [] })
-      setAddGoalOpen(false)
-      await load()
-    } catch (ex) {
-      toast(ex.message)
-    }
-  }
-
-  if (!user) return <Empty t="Skills & gap" d="Sign in to select skills you know, take 30-question level quizzes, and view career gaps." />
-  if (!data) return <div className="card">Loading skill profile...</div>
-
-  const pendingSkills = data.pending_requests?.skills || []
-  const pendingGoals = data.pending_requests?.goals || []
-
-  // Focused Quiz View (when taking a skill assessment, keep it spacious and distraction-free)
+  // ---------- focused quiz screen ----------
   if (quiz) {
     return (
-      <div className="grid gap-5">
-        <div className="card grid gap-4">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-3 flex-wrap">
-              <button
-                type="button"
-                className="btn s g"
-                onClick={() => {
-                  setQuiz(null)
-                  setQuizResult(null)
-                }}
-              >
-                ← Back to Skills
-              </button>
-              <div>
-                <h2 className="mb-0 text-2xl">{quiz.skill_name} Level Assessment</h2>
-                <small className="mut">
-                  AI-generated quiz up to 30 questions to verify whether you are Beginner, Intermediate, or Advanced.
-                </small>
-              </div>
-            </div>
+      <div className="card grid gap-4">
+        <div className="flex items-center gap-3 flex-wrap">
+          <button type="button" className="btn s g" onClick={closeQuiz}>
+            ← Back to Skills
+          </button>
+          <div>
+            <h2 className="mb-0 text-2xl">{quiz.skill_name} quiz</h2>
+            <small className="mut">
+              {quizFocus.length
+                ? `Fresh questions that lean on your weak topics: ${quizFocus.join(', ')}.`
+                : 'Fresh AI questions every time. Pass it and this skill counts as known; after you submit you will see which topics to focus on.'}
+            </small>
           </div>
-
-          <QuizRunner
-            quiz={quiz}
-            answers={quizAns}
-            setAnswers={setQuizAns}
-            result={quizResult}
-            busy={quizBusy}
-            questionCount={quizCount}
-            onChangeCount={(n) => {
-              setQuizCount(n)
-              startDiagnostic(quiz.skill_id, true, n)
-            }}
-            onRefresh={() => startDiagnostic(quiz.skill_id, true, quizCount)}
-            onSubmit={submitDiagnostic}
-            onClose={() => {
-              setQuiz(null)
-              setQuizResult(null)
-            }}
-            submitLabel="Rank My Level"
-          />
         </div>
+
+        <QuizRunner
+          quiz={quiz}
+          answers={quizAns}
+          setAnswers={setQuizAns}
+          result={quizResult}
+          busy={quizBusy}
+          questionCount={quizCount}
+          onChangeCount={(n) => {
+            setQuizCount(n)
+            startQuiz(quiz.skill_id, { refresh: true, count: n })
+          }}
+          onRefresh={() => startQuiz(quiz.skill_id, { refresh: true, count: quizCount })}
+          onPracticeWeak={(topics) => startQuiz(quiz.skill_id, { refresh: true, count: quizCount, focus: topics })}
+          onSubmit={submitQuiz}
+          onClose={closeQuiz}
+          submitLabel="Submit quiz"
+          renderStar={(d) => starFor(d, quiz.skill_name)}
+        />
       </div>
     )
   }
 
+  const goalGaps = data.goal_gaps || []
+  const roadmap = data.learning_roadmap
+
   return (
     <div className="grid gap-6">
-      {/* Clean 4-Tab Flow */}
       <div className="tabs mb-0">
-        {[
-          `1. My Skills & 30-Q Quiz (${knownSkillRows.length})`,
-          `2. Career Goals & Gaps (${selectedGoals.length})`,
-          '3. Learning Path & Graph',
-          `4. Skill Quiz History (${skillHistory.length})`,
-        ].map((lbl, idx) => (
+        {TABS.map((lbl, idx) => (
           <button key={lbl} type="button" className={tab === idx ? 'on' : ''} onClick={() => setTab(idx)}>
             {lbl}
+            {idx === 3 && history.length ? ` (${history.length})` : ''}
           </button>
         ))}
       </div>
 
-      {/* TAB 0: Skills You Know + Add Skill + AI 30-Question Ranking Quiz */}
+      {/* ---------- 1. My skills & quizzes ---------- */}
       {tab === 0 && (
-        <div className="grid gap-5">
-          <div className="card">
-            <div className="flex items-center justify-between gap-3 mb-2 flex-wrap">
-              <div>
-                <h3 className="mb-0">Skills you know ({knownSkillRows.length})</h3>
-                <small className="mut">
-                  Select skills you know, then take an AI quiz (up to 30 questions) to get ranked Beginner, Intermediate, or Advanced.
-                </small>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <select
-                  className="w-auto text-xs"
-                  value={quizCount}
-                  onChange={(e) => setQuizCount(Number(e.target.value))}
-                >
-                  <option value={10}>10 Questions</option>
-                  <option value={20}>20 Questions</option>
-                  <option value={30}>30 Questions (Recommended)</option>
-                </select>
-                <button type="button" className="btn s" onClick={() => setAddSkillOpen(true)}>
-                  + Add Skill
-                </button>
-              </div>
-            </div>
-
-            <div className="grid sm:grid-cols-[1fr_220px] gap-3 my-3">
-              <input
-                type="text"
-                placeholder="Search all skills (e.g. Python, SQL, React, Java)..."
-                value={skillQuery}
-                onChange={(e) => setSkillQuery(e.target.value)}
-              />
-              <select value={skillCategory} onChange={(e) => setSkillCategory(e.target.value)}>
-                {categories.map((c) => (
-                  <option key={c} value={c}>
-                    {c === 'ALL' ? 'All categories' : c}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="pill-box mb-4">
-              {filteredSkills.map((s) => {
-                const active = selectedSkills.includes(s.id)
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className={`branch-pill ${active ? 'on' : ''}`}
-                    onClick={() => toggleSkill(s.id)}
-                  >
-                    {active ? '✓ ' : '+ '}
-                    {s.name}
-                  </button>
-                )
-              })}
-              {!filteredSkills.length && <span className="mut text-xs">No skills match your search.</span>}
-            </div>
-
-            {pendingSkills.length > 0 && (
-              <div className="ai text-xs mb-4 mt-0">
-                <b>Pending admin approval (skills):</b>{' '}
-                {pendingSkills.map((s) => `${s.name} (${s.category})`).join(', ')} — once admin accepts, all students will see them.
-              </div>
-            )}
-
-            {!knownSkillRows.length ? (
-              <div className="p-3 rounded-lg border-2 border-dashed border-[var(--ln)] text-sm mut">
-                No known skills selected yet. Tap any skill above to add it and take its {quizCount}-question level quiz.
-              </div>
-            ) : (
-              <div className="grid md:grid-cols-2 gap-3">
-                {knownSkillRows.map((s) => {
-                  const tierChip =
-                    s.verified_tier === 'Advanced' ? 'ok' : s.verified_tier === 'Intermediate' ? 'warn' : ''
-                  return (
-                    <div key={s.id} className="clean-row">
-                      <div className="flex-1 min-w-[160px] grid gap-1.5">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <b>{s.name}</b>
-                          <span className={`clean-chip ${tierChip}`}>
-                            {s.verified_level ? s.verified_tier : 'Beginner (Untested)'}
-                          </span>
-                        </div>
-                        <Bar pct={(s.effective_level / 5) * 100} color={s.verified_level ? 'var(--ac)' : 'var(--ac2)'} />
-                      </div>
-                      <div className="flex gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          className="btn s"
-                          disabled={quizBusy}
-                          onClick={() => startDiagnostic(s.id, Boolean(s.verified_level), quizCount)}
-                        >
-                          {s.verified_level ? `Retake (${quizCount}Q)` : `Take ${quizCount}-Q Quiz`}
-                        </button>
-                        <button type="button" className="btn s g" onClick={() => toggleSkill(s.id)}>
-                          Remove
-                        </button>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 1: Career Goals & Skill Gaps */}
-      {tab === 1 && (
-        <div className="card">
-          <div className="flex items-center justify-between gap-3 mb-2 flex-wrap">
+        <div className="card grid gap-4">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
-              <h3 className="mb-0">Your career goals ({selectedGoals.length})</h3>
+              <h3 className="mb-0">Your skills ({mySkills.length})</h3>
               <small className="mut">
-                Select career goals to see which skills you already know (with your verified tier) and which new skills you need to learn.
+                These come from your profile. Take a quiz on any of them to check it and see exactly which topics to work on.
               </small>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="clean-chip car">Multi-goal</span>
-              <button type="button" className="btn s" onClick={() => setAddGoalOpen(true)}>
-                + Add Career Goal
+              <select className="w-auto text-xs" value={quizCount} onChange={(e) => setQuizCount(Number(e.target.value))}>
+                <option value={10}>10 questions</option>
+                <option value={20}>20 questions</option>
+                <option value={30}>30 questions</option>
+              </select>
+              <button type="button" className="btn s g" onClick={() => navigate('/onboarding')}>
+                Edit skills in profile
               </button>
             </div>
           </div>
 
-          <input
-            type="text"
-            className="my-3"
-            placeholder="Search career goals (e.g. Data Analyst, Full Stack, Machine Learning)..."
-            value={goalQuery}
-            onChange={(e) => setGoalQuery(e.target.value)}
-          />
-
-          <div className="pill-box mb-4">
-            {filteredGoals.map((g) => {
-              const active = selectedGoals.includes(g.id)
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  className={`branch-pill ${active ? 'on' : ''}`}
-                  onClick={() => toggleGoal(g.id)}
-                >
-                  {active ? '✓ ' : '+ '}
-                  {g.name}
-                </button>
-              )
-            })}
-          </div>
-
-          {pendingGoals.length > 0 && (
-            <div className="ai text-xs mb-4 mt-0">
-              <b>Pending admin approval (career goals):</b>{' '}
-              {pendingGoals.map((g) => g.name).join(', ')} — once admin accepts, all students can select them.
+          {mySkills.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              <span className="clean-chip ok">{stats.passed} passed</span>
+              <span className="clean-chip warn">{stats.practice} need practice</span>
+              <span className="clean-chip">{stats.quizzes} quizzes taken</span>
             </div>
           )}
 
-          {!data.goal_gaps?.length ? (
+          {!mySkills.length ? (
             <div className="p-3 rounded-lg border-2 border-dashed border-[var(--ln)] text-sm mut">
-              Pick one or more career goals above to see Skills I know and Skills I need to learn.
+              You have not added any skills yet. Add the skills you know in your profile and they will show up here with a quiz for each.
+            </div>
+          ) : (
+            <div className="grid md:grid-cols-2 gap-3 items-start">
+              {mySkills.map((s) => {
+                const st = STATUS[s.status] || STATUS.new
+                return (
+                  <div key={s.id} className="clean-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="grid">
+                        <b>{s.name}</b>
+                        <small className="mut">{s.category}</small>
+                      </div>
+                      <span className={`clean-chip ${st.tone}`}>{st.label}</span>
+                    </div>
+
+                    {s.last_score_pct !== null && s.last_score_pct !== undefined && (
+                      <div className="grid gap-1">
+                        <div className="flex justify-between text-xs mut">
+                          <span>
+                            Last quiz: {s.last_score}/{s.last_total}
+                          </span>
+                          <span>
+                            {s.last_score_pct}% · {s.attempts} attempt{s.attempts === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        <Bar pct={s.last_score_pct} color={s.last_score_pct >= 60 ? 'var(--ok)' : 'var(--ac2)'} />
+                      </div>
+                    )}
+
+                    {s.weak_topics?.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <b>Focus on:</b>
+                        {s.weak_topics.map((tp) => (
+                          <span key={tp} className="clean-chip bad">
+                            {tp}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex gap-2 flex-wrap">
+                      <button type="button" className="btn s" disabled={quizBusy} onClick={() => startQuiz(s.id, { refresh: s.attempts > 0 })}>
+                        {s.attempts > 0 ? 'Retake with new questions' : 'Take quiz'}
+                      </button>
+                      {s.weak_topics?.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn s g"
+                          disabled={quizBusy}
+                          onClick={() => startQuiz(s.id, { refresh: true, focus: s.weak_topics })}
+                        >
+                          Practice weak topics
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---------- 2. Skill gap ---------- */}
+      {tab === 1 && (
+        <div className="card grid gap-4">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div>
+              <h3 className="mb-0">Gap to your career goals ({goalGaps.length})</h3>
+              <small className="mut">
+                A skill counts as known only after you pass its quiz. Everything else for the goal is your gap.
+              </small>
+            </div>
+            <button type="button" className="btn s g" onClick={() => navigate('/profile')}>
+              Change career goals in profile
+            </button>
+          </div>
+
+          {!goalGaps.length ? (
+            <div className="p-3 rounded-lg border-2 border-dashed border-[var(--ln)] text-sm mut">
+              No career goal selected yet. Pick one or more in your profile to see what you already know and what is left to learn.
             </div>
           ) : (
             <div className="grid lg:grid-cols-2 gap-4 items-start">
-              {data.goal_gaps.map((gg) => {
-                const knowList = gg.skills_i_know || gg.known_skills || []
-                const learnList = gg.skills_to_learn || gg.missing_skills || []
+              {goalGaps.map((gg) => {
+                const knowList = gg.skills_i_know || []
+                const learnList = gg.skills_to_learn || []
                 return (
                   <div key={gg.goal_id} className="p-4 border-2 border-[var(--bd)] rounded-xl bg-[var(--bg)] grid gap-3">
                     <div className="flex items-start justify-between gap-2 flex-wrap">
                       <div>
                         <b className="text-base">{gg.goal_name}</b>
                         <div className="mut text-xs">
-                          {knowList.length} known · {learnList.length} new to learn
+                          {knowList.length} known · {learnList.length} to learn
                         </div>
                       </div>
-                      <span className={`clean-chip ${learnList.length === 0 ? 'ok' : 'warn'}`}>
-                        {learnList.length === 0 ? 'All skills known' : `${learnList.length} to learn`}
-                      </span>
+                      <span className={`clean-chip ${learnList.length === 0 ? 'ok' : 'warn'}`}>{gg.readiness_pct}% ready</span>
                     </div>
-
                     <Bar pct={gg.readiness_pct} color="var(--ok)" />
 
                     <div className="grid gap-2">
-                      <div className="text-xs font-bold uppercase tracking-wide mut">
-                        Skills I know ({knowList.length})
-                      </div>
+                      <div className="text-xs font-bold uppercase tracking-wide mut">You know ({knowList.length})</div>
                       {!knowList.length ? (
-                        <div className="text-xs mut">No skills from this goal marked as known yet.</div>
+                        <div className="text-xs mut">None of this goal's skills are passed yet.</div>
                       ) : (
                         <div className="grid gap-1.5">
-                          {knowList.map((sk) => {
-                            const tierTone =
-                              sk.current_tier === 'Advanced' ? 'ok' : sk.current_tier === 'Intermediate' ? 'warn' : ''
-                            return (
-                              <div
-                                key={sk.skill_id}
-                                className="flex items-center justify-between gap-2 flex-wrap text-xs p-2.5 rounded-lg border border-[var(--ln)] bg-[var(--pa)]"
-                              >
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <b className="text-sm">{sk.skill_name}</b>
-                                  <span className={`clean-chip ${tierTone}`}>{sk.current_tier}</span>
-                                </div>
-                                <button
-                                  type="button"
-                                  className="btn s g"
-                                  onClick={() => startDiagnostic(sk.skill_id, Boolean(sk.verified_level), quizCount)}
-                                >
-                                  {sk.verified_level ? 'Retake Quiz' : `Take ${quizCount}-Q Quiz`}
-                                </button>
+                          {knowList.map((sk) => (
+                            <div
+                              key={sk.skill_id}
+                              className="flex items-center justify-between gap-2 flex-wrap text-xs p-2.5 rounded-lg border border-[var(--ln)] bg-[var(--pa)]"
+                            >
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <b className="text-sm">{sk.skill_name}</b>
+                                <span className="clean-chip ok">Passed</span>
                               </div>
-                            )
-                          })}
+                              <button type="button" className="btn s g" onClick={() => startQuiz(sk.skill_id, { refresh: true })}>
+                                Retake
+                              </button>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
 
                     <div className="grid gap-2 pt-2 border-t border-dashed border-[var(--ln)]">
-                      <div className="text-xs font-bold uppercase tracking-wide mut">
-                        Skills I need to learn ({learnList.length})
-                      </div>
                       {!learnList.length ? (
                         <div className="text-xs font-semibold" style={{ color: 'var(--ok)' }}>
-                          You already know every skill listed for {gg.goal_name}!
+                          You have passed every skill listed for {gg.goal_name}.
                         </div>
                       ) : (
-                        <div className="flex flex-wrap gap-2">
-                          {learnList.map((sk) => (
-                            <span key={sk.skill_id} className="clean-chip bad">
-                              {sk.skill_name}
-                            </span>
-                          ))}
-                        </div>
+                        <GapSkills
+                          missing={learnList.map((sk) => ({ id: sk.skill_id, name: sk.skill_name, status: sk.status }))}
+                          onVerify={verifyGapSkill}
+                          onCourses={() => openCareerTools(learnList.map((sk) => sk.skill_name), gg.goal_id)}
+                        />
                       )}
                     </div>
                   </div>
@@ -518,188 +460,224 @@ export function SkillsPage() {
         </div>
       )}
 
-      {/* TAB 2: Prerequisite Graph & Learning Roadmap */}
+      {/* ---------- 3. Roadmap ---------- */}
       {tab === 2 && (
         <div className="grid gap-6">
-          <div className="card">
-            <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+          <div className="card grid gap-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
-                <h3 className="mb-0">Prerequisite graph</h3>
+                <h3 className="mb-0">Your roadmap</h3>
                 <small className="mut">
-                  {data.learning_roadmap?.is_starter_preview
-                    ? 'Starter preview — select your skills or career goals to map your personal learning path.'
-                    : 'Maps the skills you know, prerequisites, and skills to learn in order. Click any node to view topics.'}
+                  {goalGaps.length
+                    ? 'Follow the stages in order. Each one builds on skills you have already passed.'
+                    : 'Pick a career goal in your profile to get a roadmap built from the skills you already know.'}
                 </small>
               </div>
               <div className="flex flex-wrap gap-2">
-                <span className="clean-chip ok">✓ Known ({data.learning_roadmap?.summary?.known_count ?? 0})</span>
-                <span className="clean-chip warn">→ Ready Next ({data.learning_roadmap?.summary?.ready_next_count ?? 0})</span>
-                <span className="clean-chip bad">🔒 Needs Prereq ({data.learning_roadmap?.summary?.locked_count ?? 0})</span>
+                <span className="clean-chip ok">✓ Known ({roadmap?.summary?.known_count ?? 0})</span>
+                <span className="clean-chip warn">→ Ready next ({roadmap?.summary?.ready_next_count ?? 0})</span>
+                <span className="clean-chip bad">🔒 Needs a prerequisite ({roadmap?.summary?.locked_count ?? 0})</span>
               </div>
             </div>
-
-            <div className="h-[420px] border-2 border-[var(--bd)] rounded-lg bg-[var(--bg)]">
-              <ReactFlow
-                nodes={nodes}
-                edges={edges}
-                fitView
-                nodesDraggable={false}
-                onNodeClick={(_, node) => {
-                  const found = data.prerequisite_graph.nodes.find((x) => String(x.id) === node.id)
-                  if (found) {
-                    setSelectedNode(found)
-                    if (found.locked) {
-                      toast(`Learn ${found.missing_prerequisites.map((m) => m.name).join(', ')} before ${found.name}`)
-                    } else if (found.status === 'known') {
-                      toast(`${found.name}: Known (${found.tier})`)
-                    } else {
-                      toast(`${found.name}: Prerequisites met — ready to study next!`)
-                    }
-                  }
-                }}
-              >
-                <Background />
-                <Controls showInteractive={false} />
-              </ReactFlow>
-            </div>
-
-            {selectedNode && (
-              <div className="ai mt-3 text-sm grid gap-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <b>
-                    {selectedNode.name} ·{' '}
-                    {selectedNode.status === 'known'
-                      ? `Known (${selectedNode.tier})`
-                      : selectedNode.status === 'ready'
-                        ? 'Ready to learn next'
-                        : `Locked (learn ${selectedNode.missing_prerequisites.map((m) => m.name).join(', ')} first)`}
-                  </b>
-                  <button type="button" className="btn s g" onClick={() => setSelectedNode(null)}>
-                    Close
-                  </button>
-                </div>
-                <div className="text-xs">
-                  <b>Topics to study:</b> {(selectedNode.topics || []).join(' · ')}
-                </div>
-                {(selectedNode.unlocks || []).length > 0 && (
-                  <div className="text-xs mut">
-                    <b>Unlocks next:</b> {selectedNode.unlocks.join(', ')}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
-          {(data.learning_roadmap?.stages || []).length > 0 && (
-            <div className="card">
-              <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-                <div>
-                  <h3 className="mb-0">Learning roadmap &amp; topics to study</h3>
-                  <small className="mut">Follow the stages in order from your current skills to your target career goals.</small>
-                </div>
-                <span className="clean-chip">
-                  {data.learning_roadmap.stages.length} stage(s) · {data.learning_roadmap.summary?.total_in_path || 0} skills
-                </span>
+          {(roadmap?.stages || []).map((st, idx) => (
+            <div key={st.stage_number} className="card grid gap-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <b className="text-base">{st.title}</b>
+                <span className="clean-chip">{st.items.length} skill(s)</span>
               </div>
 
-              <div className="grid gap-4">
-                {data.learning_roadmap.stages.map((st, idx) => (
-                  <div key={st.stage_number} className="p-4 border-2 border-[var(--bd)] rounded-xl bg-[var(--bg)] grid gap-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <b className="text-base">{st.title}</b>
-                      <span className="clean-chip">{st.items.length} skill(s)</span>
-                    </div>
-
-                    <div className="grid md:grid-cols-2 gap-3 items-start">
-                      {st.items.map((it) => {
-                        const chipTone = it.status === 'known' ? 'ok' : it.status === 'ready' ? 'warn' : 'bad'
-                        const statusText =
-                          it.status === 'known'
-                            ? `Known · ${it.tier}`
-                            : it.status === 'ready'
-                              ? 'Ready Next'
-                              : `After: ${it.missing_prerequisites.join(', ')}`
-                        return (
-                          <div key={it.skill_id} className={`clean-row ${it.status === 'ready' ? 'car' : ''}`}>
-                            <div className="w-full grid gap-2">
-                              <div className="flex items-center justify-between gap-2 flex-wrap">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <b>{it.skill_name}</b>
-                                  {it.in_goal && <span className="clean-chip">Goal skill</span>}
-                                </div>
-                                <span className={`clean-chip ${chipTone}`}>{statusText}</span>
-                              </div>
-
-                              {it.prerequisites.length > 0 && (
-                                <div className="text-xs mut">
-                                  <b>From:</b> {it.prerequisites.join(', ')}
-                                </div>
-                              )}
-
-                              <div className="text-xs">
-                                <b>Topics to study:</b>
-                                <ul className="list-disc pl-5 mt-1 grid gap-0.5 mut">
-                                  {(it.topics_to_study || []).map((tp) => (
-                                    <li key={tp}>{tp}</li>
-                                  ))}
-                                </ul>
-                              </div>
-
-                              <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-dashed border-[var(--ln)] text-xs">
-                                <span className="mut">
-                                  {it.unlocks.length > 0 ? `→ Unlocks: ${it.unlocks.join(', ')}` : 'Goal milestone skill'}
-                                </span>
-                                {it.status === 'known' && (
-                                  <button type="button" className="btn s g" onClick={() => startDiagnostic(it.skill_id, true, quizCount)}>
-                                    Quiz
-                                  </button>
-                                )}
-                              </div>
-                            </div>
+              <div className="grid md:grid-cols-2 gap-3 items-start">
+                {st.items.map((it) => {
+                  const row = skillById[it.skill_id]
+                  const builtOn = (it.prerequisites || []).filter((n) => knownNames.has(n))
+                  const weak = row?.weak_topics || []
+                  const chip = it.status === 'known' ? 'ok' : it.status === 'ready' ? 'warn' : 'bad'
+                  const text =
+                    it.status === 'known'
+                      ? 'Known'
+                      : it.status === 'ready'
+                        ? 'Ready to learn'
+                        : `Learn first: ${(it.missing_prerequisites || []).join(', ')}`
+                  return (
+                    <div key={it.skill_id} className={`clean-row ${it.status === 'ready' ? 'car' : ''}`}>
+                      <div className="w-full grid gap-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <b>{it.skill_name}</b>
+                            {it.in_goal && <span className="clean-chip">Goal skill</span>}
                           </div>
-                        )
-                      })}
-                    </div>
+                          <span className={`clean-chip ${chip}`}>{text}</span>
+                        </div>
 
-                    {idx < data.learning_roadmap.stages.length - 1 && (
-                      <div className="text-center text-xs font-bold mut">↓ Next Stage in Flow ↓</div>
-                    )}
-                  </div>
-                ))}
+                        {builtOn.length > 0 && (
+                          <div className="text-xs">
+                            <b>Builds on what you know:</b> {builtOn.join(', ')}
+                          </div>
+                        )}
+
+                        {weak.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <b>Revise first:</b>
+                            {weak.map((tp) => (
+                              <span key={tp} className="clean-chip bad">
+                                {tp}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {it.status !== 'known' && (it.topics_to_study || []).length > 0 && (
+                          <div className="text-xs">
+                            <b>Topics to study:</b>
+                            <ul className="list-disc pl-5 mt-1 grid gap-0.5 mut">
+                              {it.topics_to_study.map((tp) => (
+                                <li key={tp}>{tp}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-dashed border-[var(--ln)] text-xs">
+                          <span className="mut">
+                            {(it.unlocks || []).length > 0 ? `Unlocks: ${it.unlocks.join(', ')}` : 'Goal milestone'}
+                          </span>
+                          {it.status === 'known' ? (
+                            <button type="button" className="btn s g" onClick={() => startQuiz(it.skill_id, { refresh: true })}>
+                              Retake quiz
+                            </button>
+                          ) : (
+                            <button type="button" className="btn s g" onClick={() => verifyGapSkill(it.skill_id)}>
+                              I know this — quiz me
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
               </div>
+
+              {idx < roadmap.stages.length - 1 && <div className="text-center text-xs font-bold mut">↓ Next stage ↓</div>}
+            </div>
+          ))}
+
+          {!(roadmap?.stages || []).length && goalGaps.length > 0 && (
+            <div className="card text-sm mut">Nothing left to learn for your goals right now. Nice work.</div>
+          )}
+
+          {nodes.length > 0 && (
+            <div className="card grid gap-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h3 className="mb-0">Prerequisite graph</h3>
+                  <small className="mut">How the skills connect. Tap a skill to see its topics.</small>
+                </div>
+                <button type="button" className="btn s g" onClick={() => setShowGraph((v) => !v)}>
+                  {showGraph ? 'Hide graph' : 'Show graph'}
+                </button>
+              </div>
+              {showGraph && (
+                <>
+                  <div className="h-[420px] border-2 border-[var(--bd)] rounded-lg bg-[var(--bg)]">
+                    <ReactFlow
+                      nodes={nodes}
+                      edges={edges}
+                      fitView
+                      nodesDraggable={false}
+                      onNodeClick={(_, node) => {
+                        const found = data.prerequisite_graph.nodes.find((x) => String(x.id) === node.id)
+                        if (found) setSelectedNode(found)
+                      }}
+                    >
+                      <Background />
+                      <Controls showInteractive={false} />
+                    </ReactFlow>
+                  </div>
+                  {selectedNode && (
+                    <div className="ai text-sm grid gap-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <b>
+                          {selectedNode.name} ·{' '}
+                          {selectedNode.status === 'known'
+                            ? 'Known'
+                            : selectedNode.status === 'ready'
+                              ? 'Ready to learn next'
+                              : `Learn ${selectedNode.missing_prerequisites.map((m) => m.name).join(', ')} first`}
+                        </b>
+                        <button type="button" className="btn s g" onClick={() => setSelectedNode(null)}>
+                          Close
+                        </button>
+                      </div>
+                      <div className="text-xs">
+                        <b>Topics:</b> {(selectedNode.topics || []).join(' · ')}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* TAB 3: Skill Quiz History */}
+      {/* ---------- 4. Quiz history ---------- */}
       {tab === 3 && (
         <div className="card grid gap-3">
-          <h3 className="mb-0">Skill Quiz & Rank History</h3>
-          {!skillHistory.length ? (
-            <p className="text-sm mut mb-0">No completed skill diagnostic quizzes yet. Take a quiz on any skill to get your rank!</p>
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div>
+              <h3 className="mb-0">Quiz history</h3>
+              <small className="mut">Every skill quiz you finished. Open one to review each question and star the ones to revise.</small>
+            </div>
+            {historySkills.length > 1 && (
+              <select className="w-auto text-xs" value={historySkill} onChange={(e) => setHistorySkill(e.target.value)}>
+                <option value="ALL">All skills</option>
+                {historySkills.map(([id, name]) => (
+                  <option key={id} value={String(id)}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {!shownHistory.length ? (
+            <p className="text-sm mut mb-0">No skill quizzes yet. Take one from My skills &amp; quizzes.</p>
           ) : (
             <div className="grid gap-2">
-              {skillHistory.map((h) => (
-                <div key={h.id} className="clean-row">
-                  <div>
-                    <b>{h.title}</b>
-                    <small className="mut block">
-                      {new Date(h.completed_at).toLocaleString()} · {h.source}
-                    </small>
+              {shownHistory.map((h) => (
+                <div key={h.id} className="clean-row" style={{ flexWrap: 'wrap' }}>
+                  <div className="flex-1 min-w-[200px] grid gap-1">
+                    <b>{h.skill_name || h.title}</b>
+                    <small className="mut">{new Date(h.completed_at).toLocaleString()}</small>
+                    {h.weak_topics?.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <b>Focus on:</b>
+                        {h.weak_topics.map((tp) => (
+                          <span key={tp} className="clean-chip bad">
+                            {tp}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="clean-chip">
-                      {h.score}/{h.total} ({h.accuracy_pct}%)
+                    <span className={`clean-chip ${h.accuracy_pct >= 60 ? 'ok' : 'warn'}`}>
+                      {h.score}/{h.total} ({Math.round(h.accuracy_pct)}%)
                     </span>
-                    {h.assigned_tier && (
-                      <span
-                        className={`chip ${
-                          h.assigned_tier === 'Advanced' ? 'ok' : h.assigned_tier === 'Intermediate' ? 'warn' : ''
-                        }`}
+                    <button type="button" className="btn s g" onClick={() => openReview(h.id, h.skill_name || h.title)}>
+                      Review
+                    </button>
+                    {h.skill_id && (
+                      <button
+                        type="button"
+                        className="btn s"
+                        disabled={quizBusy}
+                        onClick={() => startQuiz(h.skill_id, { refresh: true, focus: h.weak_topics || [] })}
                       >
-                        {h.assigned_tier}
-                      </span>
+                        Retake with new questions
+                      </button>
                     )}
                   </div>
                 </div>
@@ -709,86 +687,55 @@ export function SkillsPage() {
         </div>
       )}
 
-      {/* Add Skill Modal (Admin approval) */}
-      <Modal open={addSkillOpen} onClose={() => setAddSkillOpen(false)} title="Propose a New Skill">
-        <form className="grid gap-3" onSubmit={submitSuggestSkill}>
-          <p className="text-xs mut">
-            Submit a new skill if it is missing from the list. If valid, Admin will accept it and all students will see it.
-          </p>
-          <label className="grid gap-1 text-sm font-semibold">
-            Skill name
-            <input
-              type="text"
-              required
-              placeholder="e.g. FastAPI, Rust, LangChain"
-              value={newSkill.name}
-              onChange={(e) => setNewSkill({ ...newSkill, name: e.target.value })}
-            />
-          </label>
-          <label className="grid gap-1 text-sm font-semibold">
-            Category
-            <input
-              type="text"
-              placeholder="e.g. Backend, AI/ML, Cloud"
-              value={newSkill.category}
-              onChange={(e) => setNewSkill({ ...newSkill, category: e.target.value })}
-            />
-          </label>
-          <button className="btn">Submit for Admin Approval</button>
-        </form>
-      </Modal>
+      {/* ---------- 5. Starred questions ---------- */}
+      {tab === 4 && <StarredPanel only="quiz_question" heading="quiz questions" />}
 
-      {/* Add Career Goal Modal (Admin approval) */}
-      <Modal open={addGoalOpen} onClose={() => setAddGoalOpen(false)} title="Propose a New Career Goal">
-        <form className="grid gap-3" onSubmit={submitSuggestGoal}>
-          <p className="text-xs mut">
-            Submit a new career goal and pick skills for it. If valid, Admin will accept it and all students will see it.
-          </p>
-          <label className="grid gap-1 text-sm font-semibold">
-            Career goal title
-            <input
-              type="text"
-              required
-              placeholder="e.g. Robotics Engineer"
-              value={newGoal.name}
-              onChange={(e) => setNewGoal({ ...newGoal, name: e.target.value })}
-            />
-          </label>
-          <label className="grid gap-1 text-sm font-semibold">
-            Description (optional)
-            <textarea
-              rows={2}
-              placeholder="Short description of this career path"
-              value={newGoal.description}
-              onChange={(e) => setNewGoal({ ...newGoal, description: e.target.value })}
-            />
-          </label>
-          <div className="grid gap-1 text-sm font-semibold">
-            <span>Skills for this career goal ({newGoal.skill_ids.length} selected)</span>
-            <div className="pill-box">
-              {(data.skills || []).slice(0, 60).map((s) => {
-                const picked = newGoal.skill_ids.includes(s.id)
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className={`branch-pill ${picked ? 'on' : ''}`}
-                    onClick={() =>
-                      setNewGoal((g) => ({
-                        ...g,
-                        skill_ids: picked ? g.skill_ids.filter((id) => id !== s.id) : [...g.skill_ids, s.id],
-                      }))
-                    }
-                  >
-                    {picked ? '✓ ' : '+ '}
-                    {s.name}
-                  </button>
-                )
-              })}
+      {/* Review of one finished quiz */}
+      <Modal open={!!review} onClose={() => setReview(null)} title={review ? `${review.skill_name || review.title} · review` : ''}>
+        {review && (
+          <div className="grid gap-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <b>
+                Score: {review.score}/{review.total} ({Math.round(review.accuracy_pct)}%)
+              </b>
+              <label className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+                <input type="checkbox" className="w-4 h-4" checked={mistakesOnly} onChange={(e) => setMistakesOnly(e.target.checked)} />
+                Mistakes only
+              </label>
             </div>
+            {review.weak_topics?.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <b>Focus on:</b>
+                {review.weak_topics.map((tp) => (
+                  <span key={tp} className="clean-chip bad">
+                    {tp}
+                  </span>
+                ))}
+              </div>
+            )}
+            {(review.details || [])
+              .filter((d) => !mistakesOnly || !d.correct)
+              .map((d, i) => (
+                <div key={d.question_id || i} className="p-3 rounded-lg border-2 border-[var(--bd)] bg-[var(--pa)] text-xs grid gap-1">
+                  <b>
+                    {d.correct ? '✓ Correct' : '✗ Incorrect'}
+                    {d.topic ? ` · ${d.topic}` : ''}
+                  </b>
+                  <div className="font-semibold text-sm">{d.prompt}</div>
+                  <div className="mut">
+                    <b>Your answer:</b> {d.your_answer || 'Skipped'}
+                  </div>
+                  {!d.correct && (
+                    <div>
+                      <b>Correct answer:</b> {d.correct_answer}
+                    </div>
+                  )}
+                  {d.feedback && <div className="mut">{d.feedback}</div>}
+                  <div>{starFor(d, review.skill_name)}</div>
+                </div>
+              ))}
           </div>
-          <button className="btn">Submit for Admin Approval</button>
-        </form>
+        )}
       </Modal>
     </div>
   )

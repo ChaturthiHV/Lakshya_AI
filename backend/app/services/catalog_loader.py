@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 CSV_DIR = Path(__file__).resolve().parents[3] / "data" / "csv"
+LEGACY_SKILL_NAMES = {"git": "Git & GitHub"}  # old seed name -> name used in 01_skills.csv
 VALID_STATUS = {"draft": "Draft", "published": "Published", "hidden": "Hidden"}
 
 
@@ -161,8 +162,12 @@ def _apply(obj: Any, values: dict[str, Any]) -> bool:
     return changed
 
 
-def load_catalog(db, csv_dir: Path | str | None = None) -> dict[str, dict[str, int]]:
-    """Upsert the catalog into the database. Returns created/updated/unchanged counts per table."""
+def load_catalog(db, csv_dir: Path | str | None = None, update_existing: bool = True) -> dict[str, dict[str, int]]:
+    """Upsert the catalog into the database. Returns created/updated/unchanged counts per table.
+
+    update_existing=False only ADDS rows that are missing and never touches rows already in the database
+    (used at app start-up so admin edits, hidden and deleted rows are never overwritten).
+    """
     from app.models import CareerGoal, GoalSkillReq, Skill, SkillPrerequisite
 
     data = parse_catalog(csv_dir)
@@ -174,11 +179,21 @@ def load_catalog(db, csv_dir: Path | str | None = None) -> dict[str, dict[str, i
             db.add(obj)
             stats[kind]["created"] += 1
             return obj
+        if not update_existing:
+            stats[kind]["unchanged"] += 1
+            return existing
         stats[kind]["updated" if _apply(existing, values) else "unchanged"] += 1
         return existing
 
     try:
         skills = {s.name.lower(): s for s in db.query(Skill).all()}
+        # Skills the starter seed created under an older name: rename in place (same id, so student progress,
+        # prerequisites and drives that point at them are kept) instead of adding a duplicate.
+        csv_names = {r["name"].lower() for r in data["skills"]}
+        for old, new in LEGACY_SKILL_NAMES.items():
+            if old in skills and new.lower() in csv_names and new.lower() not in skills:
+                skills[old].name = new
+                skills[new.lower()] = skills.pop(old)
         for r in data["skills"]:
             skills[r["name"].lower()] = upsert("skills", skills.get(r["name"].lower()), lambda r=r: Skill(**r), r)
 

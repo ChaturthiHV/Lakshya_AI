@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
-import { AIBox, AIStatus, Bar, Empty, Modal, Stat } from '../ui'
+import { useVerifySkill } from '../useVerifySkill'
+import { AIBox, AIStatus, Bar, Empty, GapSkills, Modal, Stat } from '../ui'
 
 export function JobsPage() {
   const { user, toast } = useApp()
+  const verifySkill = useVerifySkill()
+  const location = useLocation()
   const [tab, setTab] = useState(0)
   const [drivesData, setDrivesData] = useState(null)
   const [openings, setOpenings] = useState([])
@@ -53,9 +57,25 @@ export function JobsPage() {
     setProjects(pr)
   }
 
+  // Load everything, then apply a career filter that another page asked for
+  // (/jobs?tab=3&focus=SQL,Python&goal=2 from "Courses & projects for these gaps").
   useEffect(() => {
-    load()
-  }, [user])
+    if (!user) return
+    ;(async () => {
+      await load()
+      const p = new URLSearchParams(location.search)
+      const focus = (p.get('focus') || '').split(',').filter(Boolean)
+      if (p.get('tab')) setTab(Number(p.get('tab')))
+      if (focus.length || p.get('goal')) await applyCareerFilter(p.get('goal') ? Number(p.get('goal')) : null, focus)
+    })()
+  }, [user, location.search])
+
+  // Courses and projects for exactly the skills a role is missing
+  const gapNames = (missing) => [...new Set(missing.flatMap((m) => (m.any_of && m.alternatives?.length > 1 ? m.alternatives.map((a) => a.name) : [m.name])))]
+  const showCoursesForGaps = async (missing, nextGoalId = null) => {
+    setTab(3)
+    await applyCareerFilter(nextGoalId, gapNames(missing))
+  }
 
   // First time the Off-campus tab is opened with a short list, search automatically (once).
   useEffect(() => {
@@ -347,6 +367,14 @@ export function JobsPage() {
                   </p>
                   <Bar pct={pct} />
                   {!d.eligible && <small className="mut block mt-1">{d.eligibility_note}</small>}
+                  <div className="mt-2">
+                    <GapSkills
+                      missing={d.gap.missing_skills}
+                      unmapped={d.gap.unmapped_terms}
+                      onVerify={verifySkill}
+                      onCourses={() => showCoursesForGaps(d.gap.missing_skills, d.goal_id)}
+                    />
+                  </div>
 
                   <div className="flex flex-wrap gap-2 mt-3">
                     <button type="button" className={`btn s ${d.registered ? 'g' : ''}`} onClick={() => toggleReg(d.id)}>
@@ -470,6 +498,12 @@ export function JobsPage() {
                   </small>
                   <Bar pct={o.gap.total_count ? (o.gap.matched_count / o.gap.total_count) * 100 : 0} color="var(--ac2)" />
                 </div>
+                <GapSkills
+                  missing={o.gap.missing_skills}
+                  unmapped={o.gap.unmapped_terms}
+                  onVerify={verifySkill}
+                  onCourses={() => showCoursesForGaps(o.gap.missing_skills, o.goal_id || null)}
+                />
 
                 {o.url && (
                   <div className="flex items-center gap-2 flex-wrap">
@@ -512,6 +546,14 @@ export function JobsPage() {
                 text={`Matched skills: ${jdResult.matched_skills.join(', ') || 'None'}\n${jdResult.gap.match_label}${jdResult.gap.learn_first ? `\nLearn first: ${jdResult.gap.learn_first}` : ''}`}
                 label={jdResult.label}
               />
+              <div className="mt-3">
+                <GapSkills
+                  missing={jdResult.gap.missing_skills}
+                  unmapped={jdResult.gap.unmapped_terms}
+                  onVerify={verifySkill}
+                  onCourses={() => showCoursesForGaps(jdResult.gap.missing_skills)}
+                />
+              </div>
             </div>
           )}
         </div>

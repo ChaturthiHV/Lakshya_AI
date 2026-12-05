@@ -17,6 +17,7 @@ export function QuizRunner({
   onClose,
   submitLabel = 'Submit Quiz',
   renderStar,
+  onPracticeWeak,
 }) {
   const [step, setStep] = useState(0)
   const [showReview, setShowReview] = useState(false)
@@ -58,51 +59,50 @@ export function QuizRunner({
               </h3>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              {result.verified_tier && (
-                <span
-                  className={`chip ${
-                    result.verified_tier === 'Advanced' ? 'ok' : result.verified_tier === 'Intermediate' ? 'warn' : ''
-                  }`}
-                >
-                  Rank: {result.verified_tier}
+              {result.passed !== undefined && result.mode && (
+                <span className={`chip ${result.passed ? 'ok' : 'warn'}`}>
+                  {result.passed ? 'Passed' : 'Needs practice'}
                 </span>
               )}
               <span className="clean-chip">Saved to History</span>
             </div>
           </div>
 
+          {result.next_step && (
+            <p
+              className="text-sm font-semibold mb-0 p-2 rounded-lg border-2"
+              style={{ borderColor: result.mode === 'verify' && !result.passed ? 'var(--bad, #f0436a)' : 'var(--ok)' }}
+            >
+              {result.mode === 'verify' && !result.passed ? '✗ ' : '✓ '}
+              {result.next_step}
+            </p>
+          )}
           {result.boost_note && <p className="text-sm mut mb-0">{result.boost_note}</p>}
 
-          {result.tier_breakdown && (
-            <div className="grid sm:grid-cols-3 gap-2 pt-2 border-t border-dashed border-[var(--ln)]">
-              {['beginner', 'intermediate', 'advanced'].map((tKey) => {
-                const info = result.tier_breakdown[tKey] || { correct: 0, total: 0 }
-                const tPct = info.total ? Math.round((info.correct / info.total) * 100) : 0
-                return (
-                  <div key={tKey} className="p-2.5 rounded-lg border border-[var(--bd)] bg-[var(--pa)] text-xs">
-                    <div className="flex justify-between font-bold capitalize mb-1">
-                      <span>{tKey}</span>
+          {result.topic_breakdown?.length > 1 && (
+            <div className="grid gap-2 pt-2 border-t border-dashed border-[var(--ln)]">
+              <div className="text-xs font-bold uppercase tracking-wide mut">Score by topic</div>
+              <div className="grid sm:grid-cols-2 gap-2">
+                {result.topic_breakdown.map((t) => (
+                  <div key={t.topic} className="p-2.5 rounded-lg border border-[var(--bd)] bg-[var(--pa)] text-xs">
+                    <div className="flex justify-between gap-2 font-bold mb-1">
+                      <span>{t.topic}</span>
                       <span>
-                        {info.correct}/{info.total} ({tPct}%)
+                        {t.correct}/{t.total}
                       </span>
                     </div>
                     <div className="bar" style={{ height: 8 }}>
-                      <i
-                        style={{
-                          width: `${tPct}%`,
-                          '--c': tKey === 'advanced' ? 'var(--ok)' : tKey === 'intermediate' ? 'var(--ac2)' : 'var(--ac)',
-                        }}
-                      />
+                      <i style={{ width: `${t.pct}%`, '--c': t.pct >= 70 ? 'var(--ok)' : t.pct >= 40 ? 'var(--ac2)' : 'var(--bad, #f0436a)' }} />
                     </div>
                   </div>
-                )
-              })}
+                ))}
+              </div>
             </div>
           )}
 
           {result.weak_topics?.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <b>Topics to revise:</b>
+              <b>Focus on these topics:</b>
               {result.weak_topics.map((tp) => (
                 <span key={tp} className="clean-chip bad">
                   {tp}
@@ -114,7 +114,21 @@ export function QuizRunner({
           <div className="flex flex-wrap gap-2 pt-1">
             {onRefresh && (
               <button type="button" className="btn s" disabled={busy} onClick={handleRefresh}>
-                {busy ? 'Generating...' : 'Retake with New Questions'}
+                {busy ? 'Generating...' : 'Retake with new AI questions'}
+              </button>
+            )}
+            {onPracticeWeak && result.weak_topics?.length > 0 && (
+              <button
+                type="button"
+                className="btn s"
+                disabled={busy}
+                onClick={() => {
+                  setStep(0)
+                  setShowReview(false)
+                  onPracticeWeak(result.weak_topics)
+                }}
+              >
+                Practice weak topics
               </button>
             )}
             <button type="button" className="btn s g" onClick={() => setShowReview((v) => !v)}>
@@ -150,7 +164,7 @@ export function QuizRunner({
               >
                 <div className="flex items-center justify-between gap-2">
                   <b>
-                    {d.correct ? '✓ Correct' : '✗ Incorrect'} {d.tier ? `· ${d.tier}` : ''}
+                    {d.correct ? '✓ Correct' : '✗ Incorrect'}
                     {d.topic ? ` · ${d.topic}` : ''}
                   </b>
                 </div>
@@ -160,7 +174,12 @@ export function QuizRunner({
                     <b>Your answer:</b> {d.your_answer || 'Skipped'}
                   </div>
                 )}
-                <div>{d.feedback}</div>
+                {!d.correct && d.correct_answer && (
+                  <div>
+                    <b>Correct answer:</b> {d.correct_answer}
+                  </div>
+                )}
+                {d.feedback && <div className="mut">{d.feedback}</div>}
                 {renderStar && d.prompt ? <div>{renderStar(d)}</div> : null}
               </div>
             ))}
@@ -238,9 +257,6 @@ export function QuizRunner({
             <span className="clean-chip warn">
               Q{safeIdx + 1}/{total}
             </span>
-            {(currentQ.tier || currentQ.difficulty) && (
-              <span className="clean-chip">{currentQ.tier || currentQ.difficulty}</span>
-            )}
             {currentQ.topic && <span className="clean-chip">{currentQ.topic}</span>}
           </div>
 

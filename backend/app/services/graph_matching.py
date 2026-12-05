@@ -1,6 +1,7 @@
 """NetworkX prerequisite graph, RapidFuzz skill/goal matching, Campus Fit, and Question Bank grouper."""
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Any, Optional
 
@@ -172,7 +173,7 @@ def build_learning_roadmap(
     skills_map = {s["id"]: s for s in skills}
     goal_set = {int(sid) for sid in goal_skill_ids if int(sid) in g}
     known_set = {int(sid) for sid in known_skill_ids if int(sid) in g} | {
-        sid for sid, lvl in levels.items() if lvl > 0 and sid in g
+        sid for sid, lvl in levels.items() if lvl >= KNOWN_LEVEL_THRESHOLD and sid in g
     }
 
     focus_ids: set[int] = set(goal_set) | set(known_set)
@@ -329,10 +330,11 @@ def extract_skills_with_rapidfuzz(
     unknown_terms: list[str] = []
 
     skill_map = {s["id"]: s["name"] for s in skills}
-    # Direct substring & fuzzy phrase check
+    # Whole-word phrase match. (A plain substring / partial_ratio check made 'C' match every text
+    # containing the letter c and 'Excel' match 'excellent'.) Fuzzy matching is only for long names.
     for s in skills:
         sname = s["name"].lower()
-        if sname in lowered or fuzz.partial_ratio(sname, lowered) >= 88:
+        if _phrase_in(sname, lowered) or (len(sname) >= 10 and fuzz.partial_ratio(sname, lowered) >= 93):
             matched_ids.add(s["id"])
             matched_names.append(s["name"])
 
@@ -355,6 +357,178 @@ def extract_skills_with_rapidfuzz(
         "matched_skill_ids": sorted(matched_ids),
         "matched_skill_names": matched_names,
         "unknown_keywords": unknown_terms,
+    }
+
+
+def _phrase_in(phrase: str, text: str) -> bool:
+    """True if `phrase` appears in `text` as a whole word/phrase ('c' does not match 'c++' or 'basic')."""
+    if not phrase:
+        return False
+    pat = r"(?<![a-z0-9+#])" + re.escape(phrase) + r"(?![a-z0-9+#])"
+    return re.search(pat, text) is not None
+
+
+# Short forms used in placement sheets and JDs -> catalog skill names (names must match 01_skills.csv).
+SKILL_ALIASES: dict[str, list[str]] = {
+    "oop": ["Object-Oriented Programming"], "oops": ["Object-Oriented Programming"],
+    "object oriented programming": ["Object-Oriented Programming"],
+    "dsa": ["Data Structures", "Algorithms"], "data structures & algorithms": ["Data Structures", "Algorithms"],
+    "data structures and algorithms": ["Data Structures", "Algorithms"],
+    "dbms": ["Database Management Systems"], "os": ["Operating Systems"], "cn": ["Computer Networks"],
+    "git": ["Git & GitHub"], "github": ["Git & GitHub"],
+    "html": ["HTML & CSS"], "css": ["HTML & CSS"], "html/css": ["HTML & CSS"], "html & css": ["HTML & CSS"],
+    "web basics": ["HTML & CSS", "JavaScript"], "web development": ["HTML & CSS", "JavaScript"],
+    "networking": ["Computer Networks"], "computer networking": ["Computer Networks"],
+    "linux": ["Linux & Shell"], "shell": ["Linux & Shell"], "bash": ["Linux & Shell"],
+    "shell scripting": ["Linux & Shell"], "unix": ["Linux & Shell"],
+    "cloud": ["Cloud Fundamentals"], "azure": ["Cloud Fundamentals"], "gcp": ["Cloud Fundamentals"],
+    "cloud basics": ["Cloud Fundamentals"],
+    "aws": ["AWS"], ".net": ["C#"], "sql server": ["SQL"], "mysql": ["SQL"], "postgresql": ["SQL"],
+    "c": ["C Programming"], "c programming": ["C Programming"],
+    "sdlc/stlc": ["Software Engineering", "Software Testing"], "sdlc": ["Software Engineering"],
+    "stlc": ["Software Testing"], "testing": ["Software Testing"],
+    "ml": ["Machine Learning"], "nlp": ["Natural Language Processing"], "ci/cd": ["CI/CD"],
+    "pandas": ["Pandas & NumPy"], "numpy": ["Pandas & NumPy"],
+    "flask": ["Flask & FastAPI"], "fastapi": ["Flask & FastAPI"],
+    "tensorflow": ["TensorFlow & PyTorch"], "pytorch": ["TensorFlow & PyTorch"],
+    "agile": ["Agile & Scrum"], "scrum": ["Agile & Scrum"], "itil": ["IT Service Management (ITIL)"],
+    "ui/ux": ["UI/UX Design"], "rest": ["REST APIs"], "rest api": ["REST APIs"],
+}
+
+# Skills that are interchangeable in a requirement such as "Java / Python" or "Power BI / Tableau".
+_PEER_FAMILIES: list[set[str]] = [
+    {"Python", "Java", "C++", "C#", "C Programming", "JavaScript", "TypeScript"},
+    {"Power BI", "Tableau"},
+    {"AWS", "Cloud Fundamentals"},
+    {"React", "Next.js"},
+]
+
+_NOISE_WORDS = re.compile(r"\b(basics?|basic|fundamentals?|knowledge of|understanding of|working|experience)\b")
+
+
+def _peer_family(names: set[str]) -> bool:
+    return any(names <= fam for fam in _PEER_FAMILIES)
+
+
+def resolve_requirement_terms(terms: list[str], skills: list[dict[str, Any]]) -> dict[str, Any]:
+    """Turn free-text requirements ('Java or Python', 'DSA', 'React / Next.js') into catalog skills.
+
+    Returns {"groups": [{"label", "skill_ids", "any_of"}], "unmapped": [terms that match nothing]}.
+    A group with any_of=True is met when the student has ANY of its skills ("Java or Python");
+    otherwise every skill in it is its own requirement ("DSA" -> Data Structures + Algorithms).
+    """
+    by_name = {s["name"].lower(): s for s in skills}
+    names_sorted = sorted(by_name, key=len, reverse=True)
+    alias_sorted = sorted(SKILL_ALIASES, key=len, reverse=True)
+    groups: list[dict[str, Any]] = []
+    unmapped: list[str] = []
+    seen: set[tuple[frozenset, bool]] = set()
+
+    def add(label: str, ids: list[int], any_of: bool) -> None:
+        key = (frozenset(ids), any_of and len(ids) > 1)
+        if not ids or key in seen:
+            return
+        seen.add(key)
+        groups.append({"label": label, "skill_ids": ids, "any_of": any_of and len(ids) > 1})
+
+    for raw in terms or []:
+        term = re.sub(r"\s+", " ", str(raw)).strip()
+        if not term:
+            continue
+        low = term.lower()
+        hits: list[str] = []  # catalog skill names found, in order of appearance
+
+        def take(name: str) -> None:
+            if name.lower() in by_name and name not in hits:
+                hits.append(by_name[name.lower()]["name"])
+
+        if low in SKILL_ALIASES and low not in by_name:
+            for n in SKILL_ALIASES[low]:
+                take(n)
+            work = ""
+        elif low in by_name:
+            take(by_name[low]["name"])
+            work = ""
+        else:
+            work = low
+            for n in names_sorted:  # longest names first, and consume what was matched
+                if _phrase_in(n, work):
+                    take(by_name[n]["name"])
+                    work = re.sub(r"(?<![a-z0-9+#])" + re.escape(n) + r"(?![a-z0-9+#])", " ", work)
+            for a in alias_sorted:
+                if _phrase_in(a, work):
+                    for n in SKILL_ALIASES[a]:
+                        take(n)
+                    work = re.sub(r"(?<![a-z0-9+#])" + re.escape(a) + r"(?![a-z0-9+#])", " ", work)
+
+        if not hits:
+            cleaned = _NOISE_WORDS.sub(" ", low).strip(" -/,()")
+            cleaned = re.sub(r"\s+", " ", cleaned)
+            if len(cleaned) >= 5:
+                hit = process.extractOne(cleaned, {s["name"]: s["name"] for s in skills}, scorer=fuzz.WRatio, score_cutoff=90)
+                if hit:
+                    take(hit[0])
+        if not hits:
+            if term not in unmapped:
+                unmapped.append(term)
+            continue
+
+        ids = [by_name[h.lower()]["id"] for h in hits]
+        has_or = re.search(r"\bor\b", low) is not None
+        has_slash = "/" in low and low not in SKILL_ALIASES
+        any_of = len(hits) > 1 and (has_or or (has_slash and _peer_family(set(hits))))
+        if any_of:
+            add(" or ".join(hits), ids, True)
+        else:
+            for h, i in zip(hits, ids):
+                add(h, [i], False)
+    return {"groups": groups, "unmapped": unmapped}
+
+
+def compute_requirement_gap(
+    groups: list[dict[str, Any]],
+    skills_by_id: dict[int, dict[str, Any]],
+    student_levels: dict[int, int],
+    prereq_edges: list[tuple[int, int]],
+    required_level: int = KNOWN_LEVEL_THRESHOLD,
+    status_by_skill: Optional[dict[int, str]] = None,
+    unmapped: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    """Like compute_role_gap, but understands 'any of' groups and tells which gaps still need a quiz.
+
+    `student_levels` must hold VERIFIED levels only: ticking a skill does not close a gap, passing its quiz does.
+    """
+    status_by_skill = status_by_skill or {}
+    matched, missing = [], []
+    for g in groups:
+        members = [sid for sid in g["skill_ids"] if sid in skills_by_id]
+        if not members:
+            continue
+        best = max(members, key=lambda sid: student_levels.get(sid, 0))
+        lvl = student_levels.get(best, 0)
+        alts = [{"id": sid, "name": skills_by_id[sid]["name"], "status": status_by_skill.get(sid, "new")} for sid in members]
+        if lvl >= required_level:
+            matched.append({"id": best, "name": g["label"], "level": lvl, "alternatives": alts})
+        else:
+            missing.append({
+                "id": best, "name": g["label"], "level": lvl, "needed": required_level,
+                "status": status_by_skill.get(best, "new"), "any_of": bool(g.get("any_of")), "alternatives": alts,
+            })
+
+    prereq_of: dict[int, list[int]] = defaultdict(list)
+    for pre, target in prereq_edges:
+        prereq_of[target].append(pre)
+    missing.sort(key=lambda m: (len([p for p in prereq_of.get(m["id"], []) if student_levels.get(p, 0) < KNOWN_LEVEL_THRESHOLD]), m["name"]))
+
+    total = len(matched) + len(missing)
+    return {
+        "matched_count": len(matched),
+        "total_count": total,
+        "match_label": f"You match {len(matched)} of {total} skills" if total else "No skills listed",
+        "matched_skills": matched,
+        "missing_skills": missing,
+        "learn_first": missing[0]["name"] if missing else None,
+        "unmapped_terms": list(unmapped or []),
     }
 
 

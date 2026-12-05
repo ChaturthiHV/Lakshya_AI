@@ -37,6 +37,11 @@ function Card({ item, onUnstar, showWhere }) {
               {where}
             </span>
           ) : null}
+          {item.payload?.skill_name ? (
+            <span className="text-xs" style={{ color: '#4d5a8f' }}>
+              Skill: {item.payload.skill_name}
+            </span>
+          ) : null}
         </div>
         <button type="button" className="btn s no-pdf" style={{ background: '#ffd43b', color: '#0e1a4f' }} onClick={() => onUnstar(item)}>
           ★ Unstar
@@ -118,7 +123,7 @@ function Card({ item, onUnstar, showWhere }) {
 }
 
 /** Starred doubts, quiz questions and flashcards. Pass `module` to see one chapter only, otherwise the whole subject. */
-export function StarredPanel({ subject, module }) {
+export function StarredPanel({ subject, module, only, heading }) {
   const { toast } = useApp()
   const keys = useStarKeys()
   const [items, setItems] = useState(null)
@@ -130,7 +135,8 @@ export function StarredPanel({ subject, module }) {
       if (subject?.id) qs.set('subject_id', subject.id)
       if (module?.id) qs.set('module_id', module.id)
       const res = await api(`/api/student/history/starred?${qs.toString()}`)
-      setItems(res.items || [])
+      // `only` narrows the panel to one kind of item (e.g. quiz questions on the Skills page)
+      setItems((res.items || []).filter((i) => !only || i.item_type === only))
     } catch (ex) {
       toast(ex.message)
       setItems([])
@@ -141,7 +147,7 @@ export function StarredPanel({ subject, module }) {
   const keyCount = Object.keys(keys).length
   useEffect(() => {
     load()
-  }, [subject?.id, module?.id, keyCount])
+  }, [subject?.id, module?.id, only, keyCount])
 
   const counts = useMemo(() => {
     const c = { ALL: (items || []).length }
@@ -168,14 +174,14 @@ export function StarredPanel({ subject, module }) {
   return (
     <div className="card grid gap-4">
       <div>
-        <h3 className="mb-0">★ Starred {module ? `· Chapter ${module.module_number}` : `· ${subject?.code || 'Subject'}`}</h3>
+        <h3 className="mb-0">★ Starred {heading || (module ? `· Chapter ${module.module_number}` : `· ${subject?.code || 'Subject'}`)}</h3>
         <small className="mut">
           Doubts, quiz questions and flashcards you starred to revise later. Clearing your history never removes starred items.
         </small>
       </div>
 
       <div className="flex flex-wrap gap-2">
-        {FILTERS.map(([k, lbl]) => (
+        {FILTERS.filter(([k]) => !only || k === 'ALL' || k === only).map(([k, lbl]) => (
           <button key={k} type="button" className={`branch-pill ${filter === k ? 'on' : ''}`} onClick={() => setFilter(k)}>
             {lbl} ({counts[k] || 0})
           </button>

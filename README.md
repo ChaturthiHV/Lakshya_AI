@@ -41,6 +41,33 @@ python -m app.services.catalog_loader       # (re)load only the CSVs into an exi
 Rows refer to each other by name, the load is all-or-nothing, prerequisite cycles are rejected, and re-running
 updates matching rows instead of duplicating them. Edit the CSVs and run the loader again to change the catalog.
 
+**The catalog now loads itself.** On every backend start the CSVs are loaded add-only: missing skills, goals, goal-skill rows and
+prerequisites are created, and rows that already exist (admin edits, hidden or deleted rows) are never touched. Use
+`python -m app.services.catalog_loader` when you want the CSV values to overwrite the database.
+
+### Skill gaps, role gaps and the verification quiz
+- **One rule for "known":** a skill counts as known only after its quiz is passed at Intermediate or above. Ticking a skill records it as
+  *quiz pending* and it stays in the gap. The same rule feeds career-goal gaps, on-campus drives, off-campus openings, pasted JDs,
+  courses, projects and the roadmap.
+- **On-campus and off-campus roles:** the free-text "technical skills" (e.g. `Java or Python, SQL, DSA, OOP`) are matched to the catalog
+  (`resolve_requirement_terms` in `graph_matching.py`). "A or B" means either one is enough, `DSA` expands to Data Structures + Algorithms,
+  and terms that are not in the catalog (Jira, MS Office) are listed as "not tracked" instead of guessed.
+- **"I know this"** on any gap skill opens a 30-question verification quiz (`GET /diagnostic/{id}?mode=verify`: 6 easy, 9 medium, 15 hard).
+  Pass = 60% overall and 40% on the hard questions; passing moves the skill to known, failing leaves it in the gap.
+  Skills already known get the balanced ranking quiz (`mode=level`: 10 easy, 10 medium, 10 hard).
+- A finished quiz attempt cannot be submitted again (the feedback shows the right answers).
+
+### Skills & gap page (student)
+Skills and career goals are chosen once, at sign-up or in Profile (Profile → *Edit skills, timetable & calendar*). The Skills & gap page never asks for them again; it has five tabs:
+1. **My skills & quizzes**: only your own skills. Take a quiz, see last score, attempts and the **topics to focus on**. *Retake with new questions* always generates fresh AI questions (no repeats from your last attempts); *Practice weak topics* leans the new quiz on the topics you missed.
+2. **Skill gap**: for each career goal, the skills you passed and the ones still to learn (quiz-verified, same "known" rule as before).
+3. **Roadmap**: staged learning path for the gap. Each skill shows which of your known skills it builds on, topics to study, and weak topics to revise first. The prerequisite graph is optional (Show graph).
+4. **Quiz history**: every finished skill quiz with score, weak topics, full question review and a retake button.
+5. **Starred questions**: quiz questions you starred from a quiz result or a history review.
+
+There is no Beginner / Intermediate / Advanced ranking in the UI: a quiz is a score plus pass / needs practice (60% overall and 40% on the hard questions to pass). A weaker retake never removes a skill you already passed.
+API additions: `GET /career/diagnostic/{id}?focus=Topic1,Topic2`; quiz submit and `/career/skills` now return `weak_topics`, `topic_breakdown`, `last_score_pct`, `attempts`.
+
 ### On-campus companies (admin)
 Admin → Career → Drives: add, edit, hide or delete a company with **company name, domain, job role(s), job description, technical skills and other skills**. The same details show on the Admin Overview (companies table) and on the student's *On-campus drives* tab.
 To bulk-load the 2026 recruiter list from the spreadsheet (safe to re-run, it updates instead of duplicating):

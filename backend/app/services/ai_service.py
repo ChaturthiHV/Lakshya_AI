@@ -1392,6 +1392,7 @@ def _build_offline_skill_questions(
             ],
             "correct_answer": f"Apply standard {skill_name} {beg_focus} rules and verify output on a small example",
             "explanation": f"Beginner mastery of {skill_name} relies on {beg_focus} and verifying simple outputs.",
+            "topic": beg_focus.capitalize(),
         })
         _add({
             "level": 3,
@@ -1404,6 +1405,7 @@ def _build_offline_skill_questions(
             ],
             "correct_answer": f"Structure {int_focus} modularly, validate edge cases, and test expected behavior",
             "explanation": f"Intermediate {skill_name} emphasizes reliable {int_focus} and edge-case testing.",
+            "topic": int_focus.capitalize(),
         })
         _add({
             "level": 4,
@@ -1416,6 +1418,7 @@ def _build_offline_skill_questions(
             ],
             "correct_answer": f"Measure bottlenecks first, weigh trade-offs for {adv_focus}, and validate under realistic load",
             "explanation": f"Advanced {skill_name} engineers base {adv_focus} decisions on measurement and trade-offs.",
+            "topic": adv_focus.capitalize(),
         })
 
     rng = random.Random(f"{skill_name}:{attempt_seed}:{len(exclude)}")
@@ -1448,6 +1451,29 @@ def _build_offline_skill_questions(
     return out
 
 
+def _quiz_bucket(level: int) -> str:
+    return "easy" if int(level or 1) <= 2 else ("medium" if int(level) == 3 else "hard")
+
+
+def skill_quiz_plan(count: int = 30, mode: str = "level") -> dict[str, int]:
+    """How many easy / medium / hard questions a skill quiz has.
+
+    level  (skills already known): even split, 30 -> 10 easy / 10 medium / 10 hard
+    verify (skill moved out of the gap): mostly hard, 30 -> 6 easy / 9 medium / 15 hard
+    """
+    count = max(5, min(30, int(count or 30)))
+    if mode == "verify":
+        hard = int(count * 0.5 + 0.5)
+        medium = int(count * 0.3 + 0.5)
+        easy = count - hard - medium
+        if easy < 1:  # tiny quizzes still keep one beginner question
+            easy, hard = 1, hard - (1 - easy)
+        return {"easy": easy, "medium": medium, "hard": hard}
+    easy = count // 3
+    medium = count // 3
+    return {"easy": easy, "medium": medium, "hard": count - easy - medium}
+
+
 async def generate_skill_diagnostic_questions(
     ai_enabled: bool,
     skill_name: str,
@@ -1456,9 +1482,18 @@ async def generate_skill_diagnostic_questions(
     exclude_prompts: Optional[set[str]] = None,
     attempt_seed: int = 1,
     refresh: bool = False,
+    mode: str = "level",
+    focus_topics: Optional[list[str]] = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """Generate up to 30 calibrated Beginner/Intermediate/Advanced MCQs using Gemini/Groq API or Skill Bank."""
+    """Generate up to 30 MCQs with an exact easy / medium / hard mix (see skill_quiz_plan).
+
+    focus_topics: sub-topics the student got wrong last time; the AI puts at least half of the questions on them.
+
+    mode="level"  -> balanced mix, ranks a skill the student already knows (30 = 10 easy, 10 medium, 10 hard)
+    mode="verify" -> hard-heavy mix, proves a skill the student claims to know (30 = 6 easy, 9 medium, 15 hard)
+    """
     target_count = max(5, min(30, int(count or 30)))
+    plan = skill_quiz_plan(target_count, mode)
     exclude_set = {p.strip().lower() for p in (exclude_prompts or set()) if p}
 
     def _parse_qs(raw_text: str) -> list[dict[str, Any]]:
@@ -1517,69 +1552,104 @@ async def generate_skill_diagnostic_questions(
         ],
     }
 
+    rng = random.Random(f"{skill_name}:{mode}:{attempt_seed}:{len(exclude_set)}")
+    source_label = "Skill Assessment Bank"
+    candidates: list[dict[str, Any]] = []
+
     if ai_enabled and not os.getenv("PYTEST_CURRENT_TEST"):
         avoid_sample = list(exclude_set)[:12]
         avoid_clause = f" Do NOT repeat any of these prompts: {json.dumps(avoid_sample)}." if avoid_sample else ""
-        b1 = min(15, target_count)
-        b2 = max(0, target_count - b1)
+        focus_list = [str(t).strip() for t in (focus_topics or []) if str(t).strip()][:6]
+        if focus_list:
+            avoid_clause += (
+                f" At least half of the questions must test these sub-topics the student struggled with: {json.dumps(focus_list)}"
+                f" (use new questions, not rephrasings of earlier ones)."
+            )
         temp = 0.6 if refresh or exclude_set else 0.3
-        prompts = [
-            (
-                f"Create {b1} unique technical multiple-choice questions to assess real '{skill_name}' ({category}) proficiency. "
-                f"Mix Beginner (level 1) and Intermediate (level 3) conceptual and practical questions.{avoid_clause} "
-                f"Each item needs 4 options, exact 'correct_answer', and 1-line 'explanation'. "
-                f"Return JSON only: {{\"questions\": [{{\"level\": 1, \"prompt\": \"...\", \"options\": [\"...\", \"...\", \"...\", \"...\"], \"correct_answer\": \"...\", \"explanation\": \"...\"}}]}}."
+        specs = {
+            "easy": (1, "Beginner (level 1): definitions, syntax, core terms and simple what-does-this-do questions"),
+            "medium": (3, "Intermediate (level 3): applying concepts, reading code or queries, choosing between approaches, common errors"),
+            "hard": (4, "Advanced (level 4): tricky edge cases, debugging, performance, internals, design trade-offs and 'why does this fail' scenarios"),
+        }
+        jobs = []
+        for bucket, n in plan.items():
+            if n <= 0:
+                continue
+            lvl, desc = specs[bucket]
+            prompt = (
+                f"Create {n + 2} unique multiple-choice questions to assess real '{skill_name}' ({category}) proficiency. "
+                f"Every question must be {desc}.{avoid_clause} "
+                f"Each item needs exactly 4 plausible options (wrong options must be believable, not silly), an exact 'correct_answer' "
+                f"that is word-for-word one of the options, a 1-2 line 'explanation', and a 'topic': the specific sub-topic of {skill_name} the question tests "
+                f"(1 to 4 words, e.g. 'Joins', 'Closures', 'Indexing'; never just '{skill_name}'). Put the correct option in a random position. "
+                f"Return JSON only: {{\"questions\": [{{\"level\": {lvl}, \"topic\": \"...\", \"prompt\": \"...\", \"options\": [\"...\", \"...\", \"...\", \"...\"], "
+                f"\"correct_answer\": \"...\", \"explanation\": \"...\"}}]}}."
             )
-        ]
-        if b2 > 0:
-            prompts.append(
-                (
-                    f"Create {b2} unique technical multiple-choice questions to assess Intermediate (level 3) and Advanced (level 4) mastery of '{skill_name}' ({category}). "
-                    f"Focus on debugging, performance, architecture, and real edge cases.{avoid_clause} "
-                    f"Return JSON only: {{\"questions\": [{{\"level\": 4, \"prompt\": \"...\", \"options\": [\"...\", \"...\", \"...\", \"...\"], \"correct_answer\": \"...\", \"explanation\": \"...\"}}]}}."
-                )
-            )
+            jobs.append((bucket, lvl, prompt))
         results = await asyncio.gather(
-            *[_call_llm_rest(p, json_mode=True, temperature=temp, max_output_tokens=6144) for p in prompts]
+            *[_call_llm_rest(p, json_mode=True, temperature=temp, max_output_tokens=6144) for _, _, p in jobs]
         )
-        ai_qs: list[dict[str, Any]] = []
         seen_p = set(exclude_set)
-        source_label = "Skill Assessment Bank"
-        for raw, model in results:
-            if raw:
-                source_label = f"AI Quiz ({model})"
-                try:
-                    for q in _parse_qs(raw):
-                        low = q["prompt"].lower()
-                        if low not in seen_p:
-                            seen_p.add(low)
-                            ai_qs.append(q)
-                except Exception:
-                    continue
-        if ai_qs:
-            if len(ai_qs) < target_count:
-                needed = target_count - len(ai_qs)
-                top_up = _build_offline_skill_questions(
-                    skill_name, category, count=needed, exclude_prompts=seen_p,
-                    attempt_seed=attempt_seed + 5, curated_items=curated_bank.get(skill_name.strip().lower()),
-                )
-                ai_qs.extend(top_up)
-            return ai_qs[:target_count], source_label
+        for (bucket, lvl, _), (raw, model) in zip(jobs, results):
+            if not raw:
+                continue
+            source_label = f"AI Quiz ({model})"
+            try:
+                parsed = json.loads(_strip_json_fences(raw))
+                items = parsed.get("questions") if isinstance(parsed, dict) else parsed
+                for item in items or []:
+                    norm = _normalize_mcq_item(item, default_topic=skill_name, default_level=lvl)
+                    if not norm or norm["prompt"].lower() in seen_p:
+                        continue
+                    seen_p.add(norm["prompt"].lower())
+                    # The difficulty we ASKED for decides the bucket, whatever level the model wrote.
+                    norm["level"] = lvl if bucket != "hard" else (5 if norm["level"] >= 5 else 4)
+                    opts = list(norm["options"])
+                    rng.shuffle(opts)
+                    norm["options"] = opts
+                    candidates.append(norm)
+            except Exception:
+                continue
 
-    key_lower = skill_name.strip().lower()
-    curated = curated_bank.get(key_lower)
-    opentdb_qs = await _fetch_opentdb_cs_questions(skill_name, amount=min(10, target_count))
-    combined_seed = [*(curated or []), *opentdb_qs]
-    offline_qs = _build_offline_skill_questions(
-        skill_name=skill_name,
-        category=category,
-        count=target_count,
-        exclude_prompts=exclude_set,
-        attempt_seed=attempt_seed,
-        curated_items=combined_seed,
-    )
-    src = "OpenTDB + Skill Bank" if opentdb_qs else "Skill Assessment Bank"
-    return offline_qs, src
+    # Anything the AI did not supply (or all of it, offline) comes from the curated / generated bank.
+    have = {b: sum(1 for q in candidates if _quiz_bucket(q["level"]) == b) for b in plan}
+    if any(have[b] < plan[b] for b in plan):
+        key_lower = skill_name.strip().lower()
+        curated = curated_bank.get(key_lower)
+        opentdb_qs = []
+        if not candidates:
+            opentdb_qs = await _fetch_opentdb_cs_questions(skill_name, amount=min(10, target_count))
+            if opentdb_qs:
+                source_label = "OpenTDB + Skill Bank"
+        used = {q["prompt"].lower() for q in candidates} | exclude_set
+        bank = _build_offline_skill_questions(
+            skill_name=skill_name, category=category, count=90, exclude_prompts=exclude_set,
+            attempt_seed=attempt_seed, curated_items=[*(curated or []), *opentdb_qs],
+        )
+        bank_by = {"easy": [], "medium": [], "hard": []}
+        for q in bank:
+            if q["prompt"].lower() not in used:
+                bank_by[_quiz_bucket(q["level"])].append(q)
+        for b in plan:
+            while have[b] < plan[b] and bank_by[b]:
+                candidates.append(bank_by[b].pop(0))
+                have[b] += 1
+        # Still short (e.g. the hard bank ran out): borrow from the nearest difficulty, never return fewer questions.
+        order = {"hard": ["medium", "easy"], "medium": ["hard", "easy"], "easy": ["medium", "hard"]}
+        for b in plan:
+            for donor in order[b]:
+                while have[b] < plan[b] and bank_by[donor]:
+                    q = bank_by[donor].pop(0)
+                    candidates.append({**q, "level": {"easy": 1, "medium": 3, "hard": 4}[b]})
+                    have[b] += 1
+
+    out: list[dict[str, Any]] = []
+    for b in ("easy", "medium", "hard"):
+        out.extend([q for q in candidates if _quiz_bucket(q["level"]) == b][: plan[b]])
+    out.sort(key=lambda q: q["level"])  # easy -> hard, so the quiz gets progressively harder
+    for q in out:
+        q["topic"] = (str(q.get("topic") or "").strip() or skill_name)
+    return out, source_label
 
 
 async def recommend_courses_with_ai(

@@ -66,7 +66,11 @@ def test_student_register_flow(db_and_client):
     # Career goal breakdown splits into skills_i_know and skills_to_learn (completely new)
     sk_dash2 = client.get("/api/student/career/skills", headers=h).json()
     wd_gap = next(g for g in sk_dash2["goal_gaps"] if g["goal_id"] == 2)
-    assert any(s["skill_name"] == "Git" and s["current_tier"] in {"Beginner", "Intermediate", "Advanced"} for s in wd_gap["skills_i_know"])
+    # A skill only leaves the gap when its quiz is passed at Intermediate or above. This quiz was answered with
+    # "always option A", so Git must be classified either way, never silently dropped.
+    git_item = next(s for s in wd_gap["required_skills"] if s["skill_name"] == "Git")
+    assert git_item["status"] in {"needs_practice", "verified"}
+    assert git_item["is_known"] == (git_item["status"] == "verified")
     assert any(s["skill_name"] == "React" for s in wd_gap["skills_to_learn"])
 
     # Focused learning roadmap maps known skills -> ready/locked skills with topics to study

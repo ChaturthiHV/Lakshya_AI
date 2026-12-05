@@ -47,8 +47,10 @@ from ..services.graph_matching import (
     KNOWN_LEVEL_THRESHOLD,
     build_learning_roadmap,
     compute_prerequisite_state,
+    compute_requirement_gap,
     compute_role_gap,
     extract_skills_with_rapidfuzz,
+    resolve_requirement_terms,
 )
 from ..services.jobs_feed import sync_ai_openings
 from ..services.scheduler import days_until, today_ist
@@ -76,6 +78,27 @@ def _student_effective_levels(db: Session, user_id: int) -> tuple[dict[int, int]
         for sid, st in states.items()
     }
     return effective, states
+
+
+def _verified_levels(db: Session, user_id: int) -> tuple[dict[int, int], dict[int, str]]:
+    """Levels that count towards skill gaps: ONLY quiz-verified ones.
+
+    Ticking a skill ("I know this") does not close a gap. Passing its quiz does. Returns
+    (verified_levels, status_by_skill) where status is new | pending_quiz | needs_practice | verified.
+    """
+    states = db.query(StudentSkillState).filter(StudentSkillState.user_id == user_id).all()
+    levels = {s.skill_id: s.verified_level for s in states if s.verified_level is not None}
+    return levels, {s.skill_id: skill_status(s) for s in states}
+
+
+def skill_status(st: Optional[StudentSkillState]) -> str:
+    if st is None or (st.claimed_level <= 0 and st.verified_level is None):
+        return "new"  # never selected
+    if st.verified_level is None:
+        return "pending_quiz"  # selected as known, quiz not passed yet -> still a gap
+    if st.verified_level >= KNOWN_LEVEL_THRESHOLD:
+        return "verified"
+    return "needs_practice"  # took the quiz, scored Beginner -> still a gap
 
 
 def _prereq_edges(db: Session) -> list[tuple[int, int]]:
@@ -125,6 +148,11 @@ class DiagnosticSubmitReq(BaseModel):
     attempt_id: Optional[int] = None
 
 
+# A skill the student moves out of their gap must pass this: overall score AND the hard questions.
+VERIFY_MIN_ACCURACY = 0.60
+VERIFY_MIN_HARD_ACCURACY = 0.40
+
+
 class CustomProjectMilestonesReq(BaseModel):
     title: str = Field(min_length=2, max_length=200)
     milestones: list[str] = Field(default_factory=list)
@@ -166,6 +194,7 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
     skills = db.query(Skill).filter(Skill.is_deleted == False, Skill.status == "Published").all()
     skills_by_id = {s.id: {"id": s.id, "name": s.name, "category": s.category} for s in skills}
     effective, states = _student_effective_levels(db, user.id)
+    verified_levels, status_by_skill = _verified_levels(db, user.id)
     edges = _prereq_edges(db)
 
     # Subject-to-skill suggestions from studied subjects (X4)
@@ -179,9 +208,23 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
         for m in maps:
             bridge_suggestions[m.skill_id] = max(bridge_suggestions.get(m.skill_id, 0), m.suggested_level)
 
+    # Latest finished quiz per skill (score + the topics to focus on) and how many times it was attempted.
+    last_attempt: dict[int, QuizAttempt] = {}
+    attempt_count: dict[int, int] = {}
+    for a in (
+        db.query(QuizAttempt)
+        .filter(QuizAttempt.user_id == user.id, QuizAttempt.quiz_type == "skill_diagnostic",
+                QuizAttempt.status == "completed", QuizAttempt.skill_id.isnot(None))
+        .order_by(QuizAttempt.completed_at.desc())
+        .all()
+    ):
+        last_attempt.setdefault(a.skill_id, a)
+        attempt_count[a.skill_id] = attempt_count.get(a.skill_id, 0) + 1
+
     skill_rows = []
     for s in skills:
         st = states.get(s.id)
+        la = last_attempt.get(s.id)
         claimed = st.claimed_level if st else 0
         verified = st.verified_level if st else None
         eff = verified if verified is not None else claimed
@@ -189,7 +232,9 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
             "id": s.id,
             "name": s.name,
             "category": s.category,
-            "is_known": eff > 0 or claimed > 0,
+            "is_known": eff > 0 or claimed > 0,  # selected by the student (the picker's tick)
+            "status": status_by_skill.get(s.id, "new"),  # new | pending_quiz | needs_practice | verified
+            "is_verified": status_by_skill.get(s.id) == "verified",
             "claimed_level": claimed,
             "claimed_label": SKILL_LEVELS[claimed - 1] if claimed > 0 else "Not started",
             "verified_level": verified,
@@ -198,6 +243,12 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
             "effective_level": eff,
             "effective_tier": tier_for_level(eff),
             "suggested_from_subjects": bridge_suggestions.get(s.id),
+            "attempts": attempt_count.get(s.id, 0),
+            "last_score_pct": round(la.accuracy_pct) if la else None,
+            "last_score": la.score if la else None,
+            "last_total": la.total if la else None,
+            "last_attempt_at": (la.completed_at or la.created_at).isoformat() if la else None,
+            "weak_topics": (la.weak_topics or []) if la else [],
             "comparison_note": (
                 f"You said {SKILL_LEVELS[claimed - 1]}, quiz says {tier_for_level(verified)} ({SKILL_LEVELS[verified - 1]})"
                 if verified and claimed > 0 and verified != claimed
@@ -220,20 +271,24 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
             sk = skills_by_id.get(r.skill_id)
             if not sk:
                 continue
-            cur = effective.get(r.skill_id, 0)
+            cur = verified_levels.get(r.skill_id, 0)  # only a passed quiz counts
             st_obj = states.get(r.skill_id)
-            is_known = cur > 0 or (st_obj is not None and st_obj.claimed_level > 0)
+            status = status_by_skill.get(r.skill_id, "new")
+            is_known = cur >= KNOWN_LEVEL_THRESHOLD
             is_missing = not is_known
-            cur_tier = tier_for_level(cur) if cur > 0 else ("Beginner" if is_known else "New")
             item = {
                 "skill_id": r.skill_id,
                 "skill_name": sk["name"],
                 "category": sk["category"],
+                "required_level": r.required_level,
+                "required_tier": tier_for_level(r.required_level),
                 "current_level": cur,
-                "current_tier": cur_tier,
+                "current_tier": tier_for_level(cur) if cur > 0 else "Not verified",
                 "verified_level": st_obj.verified_level if st_obj else None,
+                "status": status,
                 "is_known": is_known,
                 "is_missing": is_missing,
+                "below_required": is_known and cur < r.required_level,
             }
             required_skills.append(item)
             if is_missing:
@@ -265,7 +320,7 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
         for gg in goal_gaps
         for rk in gg["required_skills"]
     ]
-    known_skill_ids = [s["id"] for s in skill_rows if s["is_known"]]
+    known_skill_ids = [s["id"] for s in skill_rows if s["is_verified"]]
     hours_by_skill = {s.id: s.estimated_hours_per_level for s in skills}
 
     extra_topics_by_skill: dict[int, list[str]] = {}
@@ -282,7 +337,7 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
     roadmap = build_learning_roadmap(
         skills=list(skills_by_id.values()),
         edges=edges,
-        levels=effective,
+        levels=verified_levels,
         goal_skill_ids=goal_skill_ids,
         known_skill_ids=known_skill_ids,
         hours_by_skill=hours_by_skill,
@@ -426,15 +481,53 @@ def save_skill_claims(req: ClaimSkillsReq, user: User = Depends(get_current_user
     return {"saved": True}
 
 
+@router.post("/skills/{skill_id}/claim")
+def claim_skill_known(skill_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Student says 'I already know this' for a skill in their gap. It is recorded as selected, but the skill stays
+    a gap until the verification quiz (GET /diagnostic/{id}?mode=verify) is passed."""
+    sk = db.get(Skill, skill_id)
+    if not sk or sk.is_deleted or sk.status != "Published":
+        raise HTTPException(status_code=404, detail="Skill not found")
+    st = db.query(StudentSkillState).filter(
+        StudentSkillState.user_id == user.id, StudentSkillState.skill_id == skill_id
+    ).first()
+    if not st:
+        st = StudentSkillState(user_id=user.id, skill_id=skill_id, claimed_level=1)
+        db.add(st)
+    elif st.claimed_level <= 0:
+        st.claimed_level = 1
+    db.commit()
+    already = st.verified_level is not None and st.verified_level >= KNOWN_LEVEL_THRESHOLD
+    return {
+        "skill_id": skill_id,
+        "skill_name": sk.name,
+        "status": skill_status(st),
+        "requires_quiz": not already,
+        "quiz_mode": "level" if already else "verify",
+        "message": f"{sk.name} is already verified." if already else f"Take the {sk.name} quiz to move it to your known skills.",
+    }
+
+
 @router.get("/diagnostic/{skill_id}")
 async def get_diagnostic_quiz(
     skill_id: int,
     count: int = 30,
     refresh: bool = False,
+    mode: str = "level",
+    focus: str = "",
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """K3: Up to 30 AI-generated diagnostic questions for a skill; questions change on each attempt."""
+    """K3: Up to 30 AI-generated questions for a skill; questions change on each attempt.
+
+    mode=level  : skill the student already knows -> 10 easy / 10 medium / 10 hard, ranks Beginner/Intermediate/Advanced.
+    mode=verify : student says they know a skill that is in their gap -> 6 easy / 9 medium / 15 hard.
+                  Passing moves the skill to "known"; failing leaves it in the gap.
+
+    focus       : optional comma-separated weak topics from an earlier attempt; the new quiz leans on them.
+    """
+    if mode not in ("level", "verify"):
+        raise HTTPException(status_code=400, detail="mode must be 'level' or 'verify'")
     sk = db.get(Skill, skill_id)
     if not sk:
         raise HTTPException(status_code=404, detail="Skill not found")
@@ -466,6 +559,8 @@ async def get_diagnostic_quiz(
         exclude_prompts=exclude_prompts,
         attempt_seed=attempt_seed,
         refresh=refresh,
+        mode=mode,
+        focus_topics=[t.strip() for t in focus.split(",") if t.strip()][:6],
     )
 
     stored_qs = []
@@ -479,13 +574,15 @@ async def get_diagnostic_quiz(
             "options": item.get("options", []),
             "correct_answer": item["correct_answer"],
             "explanation": item.get("explanation", ""),
+            "topic": item.get("topic") or sk.name,
+            "mode": mode,
         })
 
     attempt = QuizAttempt(
         user_id=user.id,
         quiz_type="skill_diagnostic",
         skill_id=skill_id,
-        title=f"{sk.name} Skill Assessment",
+        title=f"{sk.name} Skill Verification" if mode == "verify" else f"{sk.name} Skill Assessment",
         source=source,
         questions_json=stored_qs,
         total=len(stored_qs),
@@ -512,8 +609,14 @@ async def get_diagnostic_quiz(
         "attempt_id": attempt.id,
         "skill_id": skill_id,
         "skill_name": sk.name,
+        "mode": mode,
         "source": source,
         "total_questions": len(stored_qs),
+        "difficulty_mix": {
+            "easy": sum(1 for q in stored_qs if q["level"] <= 2),
+            "medium": sum(1 for q in stored_qs if q["level"] == 3),
+            "hard": sum(1 for q in stored_qs if q["level"] >= 4),
+        },
         "questions": [
             {
                 "id": q["id"],
@@ -567,6 +670,10 @@ async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(
             .first()
         )
 
+    if attempt and attempt.status == "completed":
+        # Feedback shows the right answers, so a finished attempt must never be graded again.
+        raise HTTPException(status_code=409, detail="This quiz was already submitted. Start a new attempt.")
+
     if attempt and attempt.questions_json:
         qs = attempt.questions_json
     else:
@@ -608,12 +715,14 @@ async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(
         "advanced": {"correct": 0, "total": 0},
     }
     feedback_list = []
+    topic_stats: dict[str, dict[str, int]] = {}
     for q in qs:
         qid = q["id"]
         ans = req.answers.get(qid, "") or req.answers.get(str(qid), "")
         if q.get("q_type", "mcq") == "mcq":
             ok = ans.strip().lower() == str(q["correct_answer"]).strip().lower()
-            fb = "Correct" if ok else (q.get("explanation") or f"Correct answer: {q['correct_answer']}")
+            fb = "Correct. " + (q.get("explanation") or "") if ok else (q.get("explanation") or "")
+            fb = fb.strip()
         else:
             res = await grade_short_answer(prof.ai_enabled, q["prompt"], q["correct_answer"], ans, max_marks=5)
             ok = res["passed"]
@@ -626,10 +735,18 @@ async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(
             correct += 1
             tier_counts[bucket]["correct"] += 1
 
+        topic = str(q.get("topic") or sk.name).strip() or sk.name
+        ts = topic_stats.setdefault(topic, {"correct": 0, "total": 0})
+        ts["total"] += 1
+        if ok:
+            ts["correct"] += 1
+
         feedback_list.append({
             "question_id": qid,
             "tier": tier_for_level(lvl),
+            "topic": topic,
             "prompt": q["prompt"],
+            "options": q.get("options", []),
             "your_answer": ans,
             "correct_answer": q["correct_answer"],
             "correct": ok,
@@ -651,8 +768,29 @@ async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(
     else:
         verified_lvl = 1
 
+    mode = (qs[0].get("mode") if qs else None) or "level"
+    passed = True
+    if mode == "verify":
+        hard_total = tier_counts["advanced"]["total"]
+        hard_ratio = (tier_counts["advanced"]["correct"] / hard_total) if hard_total else ratio
+        passed = ratio >= VERIFY_MIN_ACCURACY and hard_ratio >= VERIFY_MIN_HARD_ACCURACY
+        if not passed:
+            verified_lvl = 1  # tested, but not good enough to leave the gap
+
     assigned_tier = tier_for_level(verified_lvl)
 
+    # Where the student went wrong: topics with at least one miss, worst first.
+    topic_breakdown = sorted(
+        (
+            {"topic": t, "correct": v["correct"], "total": v["total"],
+             "pct": round(v["correct"] / v["total"] * 100) if v["total"] else 0}
+            for t, v in topic_stats.items()
+        ),
+        key=lambda r: (r["pct"], -r["total"], r["topic"]),
+    )
+    weak_topics = [r["topic"] for r in topic_breakdown if r["correct"] < r["total"]][:6]
+
+    attempt.weak_topics = weak_topics
     attempt.answers_json = {str(k): v for k, v in req.answers.items()}
     attempt.details_json = feedback_list
     attempt.score = correct
@@ -669,15 +807,36 @@ async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(
     if not st:
         st = StudentSkillState(user_id=user.id, skill_id=req.skill_id, claimed_level=1)
         db.add(st)
-    st.verified_level = verified_lvl
+    # A weaker retake never takes away a skill the student already passed; it only adds to the history.
+    prev_known = (st.verified_level or 0) >= KNOWN_LEVEL_THRESHOLD
+    st.verified_level = max(st.verified_level or 0, verified_lvl)
     st.last_tested_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(attempt)
+
+    moved_to_known = st.verified_level >= KNOWN_LEVEL_THRESHOLD
+    if mode == "verify":
+        next_step = (
+            f"Passed. {sk.name} is now in your known skills ({assigned_tier})."
+            if passed
+            else (
+                f"Not passed this time, but {sk.name} stays in your known skills from your earlier pass. Revise the topics below and retake."
+                if prev_known
+                else f"Not yet. You need {int(VERIFY_MIN_ACCURACY * 100)}% overall and {int(VERIFY_MIN_HARD_ACCURACY * 100)}% on the hard questions. "
+                     f"{sk.name} stays in your skill gap. Learn it, then try again."
+            )
+        )
+    else:
+        next_step = f"{sk.name} ranked {assigned_tier}." + ("" if moved_to_known else " It is still counted as a gap until you reach Intermediate.")
 
     return {
         "attempt_id": attempt.id,
         "skill_id": req.skill_id,
         "skill_name": sk.name,
+        "mode": mode,
+        "passed": passed,
+        "moved_to_known": moved_to_known,
+        "next_step": next_step,
         "correct": correct,
         "total": total,
         "accuracy_pct": accuracy,
@@ -685,8 +844,38 @@ async def submit_diagnostic_quiz(req: DiagnosticSubmitReq, user: User = Depends(
         "verified_label": SKILL_LEVELS[verified_lvl - 1],
         "verified_tier": assigned_tier,
         "tier_breakdown": tier_counts,
+        "topic_breakdown": topic_breakdown,
+        "weak_topics": weak_topics,
         "feedback": feedback_list,
     }
+
+
+def _singleton_groups(ids: list[int], skills_by_id: dict[int, dict]) -> list[dict]:
+    return [{"label": skills_by_id[i]["name"], "skill_ids": [i], "any_of": False} for i in ids if i in skills_by_id]
+
+
+def _merge_groups(*lists: list[dict]) -> list[dict]:
+    seen: set[tuple[frozenset, bool]] = set()
+    out: list[dict] = []
+    for lst in lists:
+        for g in lst:
+            key = (frozenset(g["skill_ids"]), bool(g.get("any_of")))
+            if key not in seen:
+                seen.add(key)
+                out.append(g)
+    return out
+
+
+def _drive_requirements(d: Drive, skill_list: list[dict]) -> tuple[list[dict], list[str]]:
+    """Skills an on-campus drive needs: admin-picked skill ids + the free-text 'technical skills' column
+    (e.g. 'Java or Python, SQL, DSA, OOP') matched to the catalog. Soft skills ('Aptitude, communication')
+    stay in other_skills_text and are not scored."""
+    by_id = {s["id"]: s for s in skill_list}
+    resolved = resolve_requirement_terms(list(d.skills_text or []), skill_list)
+    groups = _merge_groups(_singleton_groups(list(d.skill_ids or []), by_id), resolved["groups"])
+    if not groups and d.jd_text:  # nothing listed: fall back to skills named in the job description
+        groups = _singleton_groups(extract_skills_with_rapidfuzz(d.jd_text, skill_list)["matched_skill_ids"], by_id)
+    return groups, resolved["unmapped"]
 
 
 @router.get("/drives")
@@ -695,7 +884,8 @@ def list_on_campus_drives(user: User = Depends(get_current_user), db: Session = 
     prof = _get_profile(db, user)
     skills = db.query(Skill).filter(Skill.is_deleted == False).all()
     skills_by_id = {s.id: {"id": s.id, "name": s.name} for s in skills}
-    effective, _ = _student_effective_levels(db, user.id)
+    skill_list = list(skills_by_id.values())
+    effective, status_by_skill = _verified_levels(db, user.id)
     edges = _prereq_edges(db)
 
     q = db.query(Drive).filter(Drive.is_deleted == False, Drive.status == "Published")
@@ -710,7 +900,8 @@ def list_on_campus_drives(user: User = Depends(get_current_user), db: Session = 
     eligible_count = 0
 
     for d in drives:
-        gap = compute_role_gap(d.skill_ids or [], skills_by_id, effective, edges)
+        groups, unmapped = _drive_requirements(d, skill_list)
+        gap = compute_requirement_gap(groups, skills_by_id, effective, edges, status_by_skill=status_by_skill, unmapped=unmapped)
         d_left = days_until(d.drive_date)
 
         eligible = True
@@ -805,7 +996,8 @@ def list_off_campus_openings(goal_id: Optional[int] = None, user: User = Depends
     goal_ids = _student_goal_ids(prof, goal_id)
     skills = db.query(Skill).filter(Skill.is_deleted == False).all()
     skills_by_id = {s.id: {"id": s.id, "name": s.name} for s in skills}
-    effective, _ = _student_effective_levels(db, user.id)
+    skill_list = list(skills_by_id.values())
+    effective, status_by_skill = _verified_levels(db, user.id)
     edges = _prereq_edges(db)
 
     today_iso = today_ist().isoformat()
@@ -821,8 +1013,12 @@ def list_off_campus_openings(goal_id: Optional[int] = None, user: User = Depends
             continue  # AI-found openings are shown only after their link has been opened and checked
         if (o.closing_date and o.closing_date < today_iso) or (o.interview_date and o.interview_date < today_iso):
             continue  # already over
-        req_ids = o.extracted_skill_ids or extract_skills_with_rapidfuzz(o.description + " " + o.title + " " + " ".join(o.skills_text or []), list(skills_by_id.values()))["matched_skill_ids"]
-        gap = compute_role_gap(req_ids, skills_by_id, effective, edges)
+        resolved = resolve_requirement_terms(list(o.skills_text or []), skill_list)
+        groups = resolved["groups"]
+        if not groups:  # posting lists no skills: use ids extracted from it, else match its text
+            ids = o.extracted_skill_ids or extract_skills_with_rapidfuzz(o.description + " " + o.title, skill_list)["matched_skill_ids"]
+            groups = _singleton_groups(list(ids), skills_by_id)
+        gap = compute_requirement_gap(groups, skills_by_id, effective, edges, status_by_skill=status_by_skill, unmapped=resolved["unmapped"])
         created = o.created_at if o.created_at.tzinfo else o.created_at.replace(tzinfo=timezone.utc)
         out.append({
             "id": o.id,
@@ -838,6 +1034,7 @@ def list_off_campus_openings(goal_id: Optional[int] = None, user: User = Depends
             "interview_date": o.interview_date,
             "is_new": (now - created).days <= 3,
             "matches_goal": bool(o.goal_id and o.goal_id in goal_ids),
+            "goal_id": o.goal_id,
             "skill_match_pct": round(gap["matched_count"] / gap["total_count"] * 100) if gap["total_count"] else 0,
             "gap": gap,
         })
@@ -854,7 +1051,7 @@ async def refresh_off_campus_openings(request: Request, goal_id: Optional[int] =
     goals = db.query(CareerGoal).filter(CareerGoal.id.in_(_student_goal_ids(prof, goal_id)), CareerGoal.is_deleted == False).all()  # noqa: E712
     if not goals:
         raise HTTPException(status_code=400, detail="Pick a career goal first so we know which roles to search.")
-    effective, _ = _student_effective_levels(db, user.id)
+    effective, _ = _verified_levels(db, user.id)
     names = {s.id: s.name for s in db.query(Skill).filter(Skill.is_deleted == False).all()}  # noqa: E712
     known = [names[sid] for sid, lvl in sorted(effective.items(), key=lambda kv: -kv[1]) if lvl >= 2 and sid in names][:10]
     res = await sync_ai_openings(db, goals, skills=known or None, skills_key=str(user.id))
@@ -873,9 +1070,12 @@ async def analyze_pasted_jd(request: Request, req: PasteJDReq = Body(...), user:
     ai_terms = await extract_jd_skills_with_ai(db, prof.ai_enabled, req.jd_text)
     matched = extract_skills_with_rapidfuzz(req.jd_text, skill_list, ai_terms)
 
-    effective, _ = _student_effective_levels(db, user.id)
+    effective, status_by_skill = _verified_levels(db, user.id)
     edges = _prereq_edges(db)
-    gap = compute_role_gap(matched["matched_skill_ids"], skills_by_id, effective, edges)
+    gap = compute_requirement_gap(
+        _singleton_groups(matched["matched_skill_ids"], skills_by_id), skills_by_id, effective, edges,
+        status_by_skill=status_by_skill, unmapped=matched["unknown_keywords"],
+    )
 
     saved = StudentSavedJD(
         user_id=user.id,
@@ -1003,7 +1203,7 @@ async def suggest_top_courses(
     import hashlib
 
     prof = _get_profile(db, user)
-    effective, _ = _student_effective_levels(db, user.id)
+    effective, _ = _verified_levels(db, user.id)
     skills = {s.id: s for s in db.query(Skill).filter(Skill.is_deleted == False).all()}
     scope = _goal_scope_and_skills(db, prof, effective, skills, goal_id=goal_id, focus_skills=focus_skills)
 
@@ -1205,7 +1405,7 @@ async def recommend_projects(
     import hashlib
 
     prof = _get_profile(db, user)
-    effective, _ = _student_effective_levels(db, user.id)
+    effective, _ = _verified_levels(db, user.id)
     skills = {s.id: s for s in db.query(Skill).filter(Skill.is_deleted == False).all()}
     scope = _goal_scope_and_skills(db, prof, effective, skills, goal_id=goal_id, focus_skills=focus_skills)
     projects = (

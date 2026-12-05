@@ -73,6 +73,14 @@ async def lifespan(_app: FastAPI):
         from seed import ensure_roster_branches, seed_all
         seed_all(db)  # catalog content only; no demo accounts
         ensure_roster_branches(db)
+        # Load the CSV catalog (skills, career goals, goal skills, prerequisites) so students can pick from all of it.
+        # Add-only: rows that already exist (including admin edits, hidden or deleted rows) are never overwritten.
+        try:
+            from .services.catalog_loader import load_catalog
+            load_catalog(db, update_existing=False)
+        except Exception:
+            db.rollback()
+            logging.exception("Catalog CSV load failed (skills / career goals)")
         # Remove the three old sample companies (they were demo data, not real recruiters).
         from .models import Company as _Company, Drive as _Drive, StudentDriveRegistration as _Reg
         _sample = ["Northwind Analytics", "Kiran Soft", "Bluegrid"]

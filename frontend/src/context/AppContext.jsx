@@ -9,6 +9,7 @@ export function AppProvider({ children }) {
   const [meta, setMeta] = useState({ colleges: [], schemes: [], branches: [], goals: [], languages: [], consent_text: '' })
   const [loading, setLoading] = useState(true)
   const [toastMsg, setToastMsg] = useState('')
+  const [quizRequest, setQuizRequest] = useState(null) // {skillId, mode}: a quiz another page asked the Skills page to open
   const [theme, setTheme] = useState(() => localStorage.getItem('lakshya-theme') || 'light')
 
   useEffect(() => {
@@ -105,6 +106,8 @@ export function AppProvider({ children }) {
         refreshMe,
         refreshMeta,
         reportIssue,
+        quizRequest,
+        setQuizRequest,
       }}
     >
       {children}
