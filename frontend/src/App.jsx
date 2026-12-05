@@ -13,7 +13,6 @@ import { CalendarPage } from './pages/CalendarPage'
 import { DayPlanPage } from './pages/DayPlanPage'
 import { AlarmManager } from './components/AlarmManager'
 import { OnboardingPage } from './pages/OnboardingPage'
-import { HistoryPage } from './pages/HistoryPage'
 import { AdminStudentsPage } from './pages/AdminManage'
 import { AdminCareerPage, AdminContentPage, AdminOverviewPage, AdminReportsPage } from './pages/AdminPages'
 
@@ -23,7 +22,6 @@ const NAV = {
     ['/study', 'Study'],
     ['/skills', 'Skills & gap'],
     ['/jobs', 'Opportunities'],
-    ['/history', 'AI & Quiz History'],
     ['/calendar', 'Calendar'],
     ['/day', 'Daily plan'],
     ['/profile', 'Profile'],
@@ -45,7 +43,6 @@ const TITLES = {
   '/study': 'Study',
   '/skills': 'Skills & gap',
   '/jobs': 'Opportunities',
-  '/history': 'AI & Quiz History',
   '/calendar': 'Academic & Career Calendar',
   '/day': 'Daily Plan (IST)',
   '/admin': 'Admin overview',
@@ -221,7 +218,6 @@ export default function App() {
           <Route path="/study" element={<StudyPage />} />
           <Route path="/skills" element={<SkillsPage />} />
           <Route path="/jobs" element={<JobsPage />} />
-          <Route path="/history" element={<HistoryPage />} />
           <Route path="/calendar" element={<CalendarPage />} />
           <Route path="/day" element={<DayPlanPage />} />
           <Route path="/admin" element={<AdminOverviewPage />} />

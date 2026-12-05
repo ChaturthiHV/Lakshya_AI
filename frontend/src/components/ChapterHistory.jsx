@@ -209,10 +209,13 @@ function Entry({ item, open, onToggle, detail, onNeedDetail, onDelete, forPdf, s
   )
 }
 
-export function ChapterHistory({ subject, module }) {
+// `module` set -> one chapter's history. `module` omitted -> whole subject.
+// `only` ('quiz' | 'flashcards') narrows it to just quiz history or flashcard history.
+export function ChapterHistory({ subject, module, only }) {
   const { toast } = useApp()
   const [data, setData] = useState(null)
   const [filter, setFilter] = useState('ALL')
+  const scopeLabel = only === 'quiz' ? 'Quiz' : only === 'flashcards' ? 'Flashcard' : ''
   const [openId, setOpenId] = useState(null)
   const [details, setDetails] = useState({})
   const [pdfMode, setPdfMode] = useState(false)
@@ -221,7 +224,12 @@ export function ChapterHistory({ subject, module }) {
 
   const load = async () => {
     try {
-      const res = await api(`/api/student/history?subject_id=${subject.id}&module_id=${module.id}&limit=200`)
+      const qs = new URLSearchParams({ subject_id: subject.id, limit: '200' })
+      if (module) qs.set('module_id', module.id)
+      if (only === 'flashcards') qs.set('feature', 'flashcards')
+      const res = await api(`/api/student/history?${qs.toString()}`)
+      if (only === 'flashcards') res.quiz_history = []
+      if (only === 'quiz') res.ai_history = []
       setData(res)
     } catch (ex) {
       toast(ex.message)
@@ -233,7 +241,7 @@ export function ChapterHistory({ subject, module }) {
     setData(null)
     setOpenId(null)
     load()
-  }, [subject.id, module.id])
+  }, [subject.id, module?.id, only])
 
   const items = useMemo(() => {
     if (!data) return []
@@ -282,8 +290,10 @@ export function ChapterHistory({ subject, module }) {
     const what = filter === 'ALL' ? 'everything' : (FILTERS.find(([k]) => k === filter) || [])[1]?.toLowerCase()
     if (!window.confirm(`Delete all ${shown.length} ${what} entries in this chapter's history? Starred items are kept. This cannot be undone.`)) return
     try {
-      const qs = new URLSearchParams({ subject_id: subject.id, module_id: module.id })
-      if (filter !== 'ALL') qs.set('feature', filter)
+      const qs = new URLSearchParams({ subject_id: subject.id })
+      if (module) qs.set('module_id', module.id)
+      const feat = only === 'flashcards' ? 'flashcards' : only === 'quiz' ? 'quiz' : filter !== 'ALL' ? filter : ''
+      if (feat) qs.set('feature', feat)
       const res = await api(`/api/student/history?${qs.toString()}`, { method: 'DELETE' })
       toast(`Cleared ${res.deleted} ${res.deleted === 1 ? 'entry' : 'entries'}`)
       setOpenId(null)
@@ -319,9 +329,9 @@ export function ChapterHistory({ subject, module }) {
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
         await waitForDiagrams(pdfRef.current)
         await exportElementToPdf(pdfRef.current, {
-          title: `Chapter ${module.module_number}: ${module.title} · History`,
+          title: module ? `Chapter ${module.module_number}: ${module.title} · ${scopeLabel || ''} History` : `${subject.name} · ${scopeLabel || 'All'} History`,
           subtitle: `${subject.code} · ${subject.name}`,
-          filename: `${subject.code} Chapter ${module.module_number} history`,
+          filename: module ? `${subject.code} Chapter ${module.module_number} ${scopeLabel} history` : `${subject.code} ${scopeLabel || 'All'} history`,
         })
       } catch (ex) {
         toast(`Could not create the PDF: ${ex.message || ex}`)
@@ -337,17 +347,21 @@ export function ChapterHistory({ subject, module }) {
     }
   }, [pdfMode])
 
-  if (!data) return <div className="card">Loading chapter history...</div>
+  if (!data) return <div className="card">Loading history...</div>
 
   return (
     <div className="card grid gap-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
           <h3 className="mb-0">
-            Chapter {module.module_number} History · {module.title}
+            {module ? `Chapter ${module.module_number} ${scopeLabel} History · ${module.title}` : `${scopeLabel} History · ${subject.name}`}
           </h3>
           <small className="mut">
-            Everything you asked the AI, flashcard decks, translations and quiz scores for this chapter only.
+            {only === 'quiz'
+              ? 'Every quiz you finished for this subject, with scores and full answer review.'
+              : only === 'flashcards'
+                ? 'Every flashcard deck you generated for this subject.'
+                : 'Everything you asked the AI, flashcard decks, translations and quiz scores for this chapter only.'}
           </small>
         </div>
         <div className="flex gap-2 flex-wrap">
@@ -360,7 +374,7 @@ export function ChapterHistory({ subject, module }) {
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2" style={only ? { display: 'none' } : undefined}>
         {FILTERS.map(([k, lbl]) => (
           <button key={k} type="button" className={`branch-pill ${filter === k ? 'on' : ''}`} onClick={() => setFilter(k)}>
             {lbl} ({counts[k] || 0})
@@ -370,7 +384,11 @@ export function ChapterHistory({ subject, module }) {
 
       {!shown.length ? (
         <p className="text-sm mut mb-0">
-          Nothing saved for this chapter yet. Ask the AI, make flashcards or take the quiz and it will appear here.
+          {only === 'quiz'
+            ? 'No quizzes finished yet. Take a chapter quiz and your scores will appear here.'
+            : only === 'flashcards'
+              ? 'No flashcard decks yet. Generate flashcards in any chapter and they will appear here.'
+              : 'Nothing saved for this chapter yet. Ask the AI, make flashcards or take the quiz and it will appear here.'}
         </p>
       ) : (
         <div className="grid gap-3">
@@ -384,7 +402,7 @@ export function ChapterHistory({ subject, module }) {
               onNeedDetail={needDetail}
               onDelete={remove}
               subjectId={subject.id}
-              moduleId={module.id}
+              moduleId={module?.id}
             />
           ))}
         </div>
@@ -394,7 +412,7 @@ export function ChapterHistory({ subject, module }) {
         <div aria-hidden style={{ position: 'fixed', left: -12000, top: 0, width: 724, pointerEvents: 'none' }}>
           <div ref={pdfRef} className="grid gap-3">
             {shown.map((it) => (
-              <Entry key={it.key} item={it} open forPdf detail={details[it.id]} subjectId={subject.id} moduleId={module.id} />
+              <Entry key={it.key} item={it} open forPdf detail={details[it.id]} subjectId={subject.id} moduleId={module?.id} />
             ))}
           </div>
         </div>

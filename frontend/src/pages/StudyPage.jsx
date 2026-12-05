@@ -52,7 +52,7 @@ export function StudyPage() {
   const [detail, setDetail] = useState(null)
   const [activeModIdx, setActiveModIdx] = useState(0)
   const [inChapter, setInChapter] = useState(false) // false: chapter list of the subject, true: inside one chapter
-  const [subTab, setSubTab] = useState('chapters') // chapters | bank | starred (subject level)
+  const [subTab, setSubTab] = useState('chapters') // chapters | bank | starred | quizhist | cardhist (subject level)
   const [tab, setTab] = useState(0) // inside a chapter: 0 Notes, 1 Ask AI / Flashcards, 2 Quiz, 4 Chapter History, 5 Starred
   const [aiMode, setAiMode] = useState('explain') // explain | flashcards | translate
 
@@ -342,6 +342,12 @@ export function StudyPage() {
             </button>
             <button type="button" className={subTab === 'starred' ? 'on' : ''} onClick={() => setSubTab('starred')}>
               ★ Starred
+            </button>
+            <button type="button" className={subTab === 'quizhist' ? 'on' : ''} onClick={() => setSubTab('quizhist')}>
+              Quiz History
+            </button>
+            <button type="button" className={subTab === 'cardhist' ? 'on' : ''} onClick={() => setSubTab('cardhist')}>
+              Flashcard History
             </button>
           </div>
         )}
@@ -1094,6 +1100,8 @@ export function StudyPage() {
 
         {/* Starred doubts, quiz questions and flashcards */}
         {!inChapter && subTab === 'starred' && <StarredPanel subject={detail} />}
+        {!inChapter && subTab === 'quizhist' && <ChapterHistory subject={detail} only="quiz" />}
+        {!inChapter && subTab === 'cardhist' && <ChapterHistory subject={detail} only="flashcards" />}
         {inChapter && tab === 5 && activeMod && <StarredPanel subject={detail} module={activeMod} />}
 
         {/* Chapter history (this chapter only) + PDF export */}
