@@ -369,6 +369,30 @@ class OffCampusOpening(AdminEntityMixin, Base):
     link_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class FreeOpportunity(Base):
+    """AI-discovered free course / project / internship. Refreshed hourly; shown only while its link verifies."""
+    __tablename__ = "free_opportunities"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), index=True, nullable=False)  # course | project | internship
+    key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(220), nullable=False)
+    provider: Mapped[str] = mapped_column(String(160), default="", nullable=False)  # platform / company / repo owner
+    url: Mapped[str] = mapped_column(String(600), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    skills: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    level: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    duration: Mapped[str] = mapped_column(String(80), default="", nullable=False)  # course length / project time / internship length
+    location: Mapped[str] = mapped_column(String(160), default="", nullable=False)  # internships
+    stipend: Mapped[str] = mapped_column(String(120), default="", nullable=False)  # internships
+    deadline: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    hours: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)  # estimated effort, used to plan timings
+    link_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
 class Course(AdminEntityMixin, Base):
     __tablename__ = "courses"
 
@@ -565,6 +589,7 @@ class TaskItem(Base):
     actual_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)  # pending | done | partial | missed | skipped
     pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    fixed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)  # student placed it at start_time-end_time on the wheel; the rest flows around it
     priority_score: Mapped[float] = mapped_column(Float, default=5.0, nullable=False)
     hard_deadline: Mapped[str | None] = mapped_column(String(20), nullable=True)
     subject_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id"), nullable=True)

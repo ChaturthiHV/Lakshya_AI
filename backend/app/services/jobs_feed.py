@@ -240,17 +240,20 @@ async def sync_ai_openings(
     force: bool = False,
     skills: list[str] | None = None,
     skills_key: str = "",
+    period: str = "day",
 ) -> dict[str, Any]:
     """AI + web search for real off-campus openings per career goal (10-15 companies each). New ones are added, known
     ones are updated (package, interview date, closing date, JD). Each goal is searched at most once a day unless forced.
     When `skills` (what the student already knows) is given, an extra skills-based search runs once a day per student."""
     today_iso = today_ist().isoformat()
+    # period="hour": each goal is searched again every hour (the hourly cron); "day": once a day (student button)
+    period_key = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H") if period == "hour" else today_iso
     added = updated = searched = failed = 0
     for goal in goals:
         for kind in ("goal", "skills"):
             if kind == "skills" and not skills:
                 continue
-            marker = _hash_input("openings_day", today_iso, f"{goal.id}:{kind}:{skills_key if kind == 'skills' else ''}")
+            marker = _hash_input("openings_day", period_key, f"{goal.id}:{kind}:{skills_key if kind == 'skills' else ''}")
             if not force and _get_cached(db, marker):
                 continue
             found = await discover_openings_online(goal.name, today_iso, skills=skills if kind == "skills" else None)

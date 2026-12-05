@@ -47,6 +47,9 @@ from ..services.parsers import (
     validate_calendar_row,
 )
 from ..services.calendar_window import class_period, finalize_calendar_rows
+from ..services.doc_reader import UnsupportedDocument
+from ..services.timetable_parse import normalize_slots
+from ..services.upload_pipeline import calendar_rows_from_upload, timetable_from_upload
 from ..services.planner_nlu import interpret as planner_interpret_text, split_task_commands
 from ..services.student_dates import (
     CIE_TYPES, EXAM_TYPES, next_date_for_subject, student_academic_events, upcoming,
@@ -60,6 +63,9 @@ from ..services.scheduler import (
     compute_estimate_correction,
     compute_time_budget_feasibility,
     days_until,
+    PEAK_WINDOWS,
+    AFTER_MEAL_REST,
+    WIND_DOWN,
     fill_free_slots_with_tasks,
     min_to_hhmm,
     preview_reschedule,
@@ -379,6 +385,25 @@ def add_student_calendar_event(req: CalendarEventReq, user: User = Depends(get_c
     return {"id": ev.id, **validated}
 
 
+@router.put("/calendar/events/{event_id}")
+def update_student_calendar_event(event_id: int, req: CalendarEventReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Edit a saved calendar event (title, type, start date, optional end date, subject code). Only the student's own events."""
+    ev = db.query(CalendarEvent).filter(CalendarEvent.id == event_id, CalendarEvent.user_id == user.id, CalendarEvent.scope == "student", CalendarEvent.is_deleted == False).first()  # noqa: E712
+    if not ev:
+        raise HTTPException(status_code=404, detail="Only events you saved yourself can be edited")
+    v = validate_calendar_row(req.model_dump())
+    if not v["valid"]:
+        raise HTTPException(status_code=400, detail="; ".join(v["errors"]))
+    ev.title = v["title"]
+    ev.event_type = v["event_type"]
+    ev.start_date = v["start_date"]
+    ev.end_date = v["end_date"]
+    ev.subject_code = v["subject_code"]
+    ev.confidence = "high"  # the student has checked it
+    db.commit()
+    return {"updated": True, "why_changed": "Event updated and planner blockers refreshed."}
+
+
 @router.delete("/calendar/events/{event_id}")
 def delete_student_calendar_event(event_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     ev = db.query(CalendarEvent).filter(CalendarEvent.id == event_id, CalendarEvent.user_id == user.id, CalendarEvent.scope == "student").first()
@@ -395,28 +420,19 @@ async def upload_calendar_preview(file: UploadFile = File(...), user: User = Dep
     prof = _get_profile(db, user)
     data = await file.read()
     fname = (file.filename or "").lower()
-    if len(data) > 8 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File exceeds 8 MB limit")
+    if len(data) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File exceeds 12 MB limit")
 
-    rows: list[dict[str, Any]] = []
-    raw_text = ""
-    if fname.endswith(".ics"):
-        rows = parse_ics_bytes(data)
-    elif fname.endswith(".csv"):
-        rows = parse_calendar_csv_bytes(data)
-    elif fname.endswith(".pdf"):
-        raw_text = extract_text_from_pdf_bytes(data)
-        rows = await extract_calendar_events_with_ai(prof.ai_enabled, raw_text=raw_text)
-    elif fname.endswith((".png", ".jpg", ".jpeg", ".webp")):
-        mime = "image/png" if fname.endswith(".png") else "image/jpeg"
-        rows = await extract_calendar_events_with_ai(prof.ai_enabled, image_bytes=data, image_mime=mime)
-    else:
-        raise HTTPException(status_code=400, detail="Supported formats: PDF, PNG/JPG, ICS, CSV")
+    try:
+        rows, raw_text, notes = await calendar_rows_from_upload(data, fname, prof.ai_enabled)
+    except UnsupportedDocument as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
 
     # Keep only the class period: commencement of classes (*) to the last working day
     result = finalize_calendar_rows(rows, raw_text)
     return {
         **result,
+        "notes": notes,
         "privacy_note": "Uploaded file processed in memory and discarded. Review dates carefully before saving.",
     }
 
@@ -559,11 +575,22 @@ class LearningTargetReq(BaseModel):
 
 
 class CreateTaskReq(BaseModel):
-    title: str
+    title: str = Field(min_length=1, max_length=220)
     kind: str = "academic"
     scheduled_date: Optional[str] = None
-    duration_minutes: int = 60
+    duration_minutes: int = Field(60, ge=5, le=720)
     hard_deadline: Optional[str] = None
+    start_time: Optional[str] = None  # with end_time: place it at exactly this time on the day wheel
+    end_time: Optional[str] = None
+
+
+class TaskWindowReq(BaseModel):
+    start_time: str
+    end_time: str
+
+
+class UnfixReq(BaseModel):
+    duration_minutes: Optional[int] = Field(default=None, ge=5, le=720)
 
 
 class CheckinReq(BaseModel):
@@ -645,6 +672,72 @@ def save_per_day_override(req: PerDayOverrideReq, user: User = Depends(get_curre
     return {"saved": True}
 
 
+_ROUTINE_ITEMS = {  # block title -> (start key, minutes key, default minutes)
+    "Bath & get ready": ("bath_get_ready_start", "bath_get_ready_mins", 35),
+    "Breakfast": ("breakfast_time", "breakfast_mins", 20),
+    "Lunch": ("lunch_time", "lunch_mins", 45),
+    "Evening snacks": ("snacks_time", "snacks_mins", 20),
+    "Dinner": ("dinner_time", "dinner_mins", 45),
+}
+
+
+class RoutineExtendReq(BaseModel):
+    date_str: str
+    title: str
+    extra_minutes: int = Field(..., ge=-120, le=240)
+
+
+@router.post("/routine-item/extend")
+def extend_routine_item(req: RoutineExtendReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Make bath, a meal or sleep longer (or shorter) for ONE day only. Study tasks flow around the new length."""
+    if req.extra_minutes == 0:
+        raise HTTPException(status_code=400, detail="Pick how many minutes to add or remove.")
+    try:
+        target = date.fromisoformat(req.date_str)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Bad date")
+    events = _all_calendar_events(db, user.id, _get_profile(db, user))
+    cur = _routine_dict(db, user.id, routine_kind_for(target, events))
+    row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == req.date_str).first()
+    ov = dict(row.overrides) if row else {}
+    cur = {**cur, **ov}
+
+    def hm(s: str) -> int:
+        h, m = str(s).split(":")
+        return int(h) * 60 + int(m)
+
+    if req.title in _ROUTINE_ITEMS:
+        _, mins_key, default = _ROUTINE_ITEMS[req.title]
+        new = int(cur.get(mins_key, default)) + req.extra_minutes
+        if new < 5:
+            raise HTTPException(status_code=400, detail="That would make it shorter than 5 minutes.")
+        ov[mins_key] = min(300, new)
+        note = f"{req.title} is now {ov[mins_key]} min today."
+    elif req.title.startswith("Sleep (morning)"):  # sleeping in: wake up later
+        wake = hm(cur.get("wake_time", "06:30")) + req.extra_minutes
+        if wake < 120 or wake > 12 * 60:
+            raise HTTPException(status_code=400, detail="Wake-up time has to stay between 02:00 and 12:00.")
+        ov["wake_time"] = f"{wake // 60:02d}:{wake % 60:02d}"
+        note = f"You wake up at {ov['wake_time']} today."
+    elif req.title.startswith("Sleep (night)"):  # going to bed earlier
+        bed = hm(cur.get("sleep_time", "22:30"))
+        if bed < 240:
+            raise HTTPException(status_code=400, detail="Your bedtime is after midnight. Change it in Settings.")
+        bed -= req.extra_minutes
+        if bed < 16 * 60 or bed >= 1440:
+            raise HTTPException(status_code=400, detail="Bedtime has to stay between 16:00 and 24:00.")
+        ov["sleep_time"] = f"{bed // 60:02d}:{bed % 60:02d}"
+        note = f"Bedtime is {ov['sleep_time']} today."
+    else:
+        raise HTTPException(status_code=400, detail="This block cannot be extended here. Tell Lakshya what changed instead.")
+    if row:
+        row.overrides = ov
+    else:
+        db.add(PerDayOverride(user_id=user.id, date_str=req.date_str, overrides=ov))
+    db.commit()
+    return {"saved": True, "note": note + " Other tasks moved around it."}
+
+
 @router.put("/study-preferences")
 def save_study_preferences(req: StudyPrefReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     sp = _study_pref(db, user.id)
@@ -713,6 +806,57 @@ def delete_timetable_slot(slot_id: int, user: User = Depends(get_current_user), 
     return {"deleted": True}
 
 
+class TimetableConfirmSlot(BaseModel):
+    day_of_week: int = Field(ge=0, le=6)
+    start_time: str
+    end_time: str
+    label: str = Field(min_length=1, max_length=150)
+    lab_batch: Optional[str] = None
+
+
+class TimetableConfirmReq(BaseModel):
+    slots: list[TimetableConfirmSlot]
+    replace: bool = False
+
+
+@router.post("/timetable/upload-preview")
+async def upload_timetable_preview(file: UploadFile = File(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Read a timetable from PDF, Word, Excel, CSV or a photo (printed or handwritten). Nothing is saved until /timetable/confirm."""
+    prof = _get_profile(db, user)
+    data = await file.read()
+    try:
+        res = await timetable_from_upload(data, file.filename or "", prof.ai_enabled)
+    except UnsupportedDocument as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    return {**res, "privacy_note": "Uploaded file processed in memory and discarded. Check every row before saving."}
+
+
+@router.post("/timetable/confirm")
+def confirm_timetable_slots(req: TimetableConfirmReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    clean = normalize_slots([s.model_dump() for s in req.slots])
+    good = [s for s in clean if s["valid"]]
+    if not good:
+        raise HTTPException(status_code=400, detail="No valid class slots to save")
+    if req.replace:
+        db.query(TimetableSlot).filter(TimetableSlot.scope == "student", TimetableSlot.user_id == user.id).delete(synchronize_session=False)
+    else:
+        _ensure_personal_timetable(db, user, _get_profile(db, user))  # keep the college timetable's other classes
+    have = {
+        (t.day_of_week, t.start_time, t.end_time, (t.label or "").strip().lower(), t.lab_batch or None)
+        for t in db.query(TimetableSlot).filter(TimetableSlot.scope == "student", TimetableSlot.user_id == user.id, TimetableSlot.is_deleted == False).all()  # noqa: E712
+    }
+    saved = 0
+    for s in good:
+        key = (s["day_of_week"], s["start_time"], s["end_time"], s["label"].lower(), s["lab_batch"])
+        if key in have:
+            continue
+        have.add(key)
+        db.add(TimetableSlot(scope="student", user_id=user.id, day_of_week=s["day_of_week"], start_time=s["start_time"], end_time=s["end_time"], label=s["label"], lab_batch=s["lab_batch"], status="Published"))
+        saved += 1
+    db.commit()
+    return {"saved": saved, "skipped_duplicates": len(good) - saved}
+
+
 @router.post("/timetable/upload-csv")
 async def upload_timetable_csv(file: UploadFile = File(...), user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     data = await file.read()
@@ -740,6 +884,54 @@ def add_timetable_exception(req: TimetableExceptionReq, user: User = Depends(get
     db.add(ex)
     db.commit()
     return {"saved": True}
+
+
+def _day_load(day_info: dict[str, Any], events: list[dict[str, Any]], target: date, cap_hours: float) -> tuple[float, list[str]]:
+    """Scale the day's study cap by how busy the day is and how close the next exam is."""
+    notes: list[str] = []
+    class_mins = sum(b.end_min - b.start_min for b in day_info["fixed_blocks"] if b.layer == "L4_classes")
+    if class_mins >= 480:
+        cap_hours *= 0.65
+        notes.append(f"Long college day ({class_mins // 60} h of classes), so study is kept light.")
+    elif class_mins >= 360:
+        cap_hours *= 0.8
+        notes.append(f"Busy college day ({class_mins // 60} h of classes), so the study load is reduced.")
+    exam_types = ("theory exam", "practical exam", "lab exam", "internal test")
+    d_str = target.isoformat()
+    nearest: Optional[tuple[int, str]] = None
+    for ev in events:
+        if ev.get("event_type") not in exam_types:
+            continue
+        gap = (date.fromisoformat(ev["start_date"]) - target).days
+        if gap == 0:
+            cap_hours *= 0.6
+            notes.append(f"{ev['title']} is today, so study is kept short.")
+            nearest = None
+            break
+        if 0 < gap <= 3 and (nearest is None or gap < nearest[0]):
+            nearest = (gap, ev["title"])
+    if nearest:
+        cap_hours = min(cap_hours * 1.25, 8.0)
+        notes.append(f"{nearest[1]} is in {nearest[0]} day{'s' if nearest[0] > 1 else ''}, so more revision time is made available.")
+    return round(cap_hours, 2), notes
+
+
+def _plan_notes(day_info: dict[str, Any], filled: dict[str, Any], best_time: str, load_notes: list[str]) -> list[str]:
+    notes: list[str] = []
+    if not day_info["routine_saved"]:
+        notes.append("Your daily routine is not set yet. Add wake-up, meal and sleep times so study is planned around them.")
+    pk_s, pk_e = PEAK_WINDOWS.get(best_time, PEAK_WINDOWS["evening"])
+    study = [b for b in filled["blocks"] if b.layer.startswith("L7_study")]
+    in_peak = [b for b in study if min(b.end_min, pk_e) - max(b.start_min, pk_s) > 0]
+    if in_peak:
+        top = max(in_peak, key=lambda b: float((b.meta.get("task") or {}).get("priority_score", 0)))
+        notes.append(f"{top.title} is placed at {min_to_hhmm(top.start_min)} to {min_to_hhmm(top.end_min)}, inside your {best_time} focus window.")
+    elif study:
+        notes.append(f"Your {best_time} focus window is taken today, so study uses the longest free gaps instead.")
+    if study:
+        notes.append(f"No study in the {AFTER_MEAL_REST} minutes after a meal or the last {WIND_DOWN} minutes before bed.")
+    notes.extend(load_notes)
+    return notes
 
 
 @router.get("/day/{date_str}")
@@ -793,6 +985,7 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
             "duration_minutes": t.duration_minutes,
             "status": t.status,
             "pinned": t.pinned,
+            "fixed": bool(t.fixed),
             "priority_score": t.priority_score,
             "hard_deadline": t.hard_deadline,
         }
@@ -802,10 +995,12 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
     now_ist = datetime.now(IST)
     now_minutes = now_ist.hour * 60 + now_ist.minute if now_ist.date().isoformat() == date_str else None
 
+    cap_hours, load_notes = _day_load(day_info, events, target, sp.max_study_hours_per_day)
     filled = fill_free_slots_with_tasks(
         day_info,
         day_tasks,
-        max_study_hours=sp.max_study_hours_per_day,
+        best_time=sp.best_study_time,
+        max_study_hours=cap_hours,
         buffer_minutes=sp.buffer_minutes,
         session_minutes=sp.session_minutes,
         break_minutes=sp.break_minutes,
@@ -813,8 +1008,11 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
         now_min=now_minutes,
     )
     all_blocks = add_free_time_blocks(filled["blocks"])
+    plan_notes = _plan_notes(day_info, filled, sp.best_study_time, load_notes)
 
     return {
+        "plan_notes": plan_notes,
+        "routine_saved": day_info["routine_saved"],
         "date": date_str,
         "now_minutes": now_minutes,
         "now_hhmm": now_ist.strftime("%H:%M") if now_minutes is not None else None,
@@ -834,6 +1032,7 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
                 "task_id": b.meta.get("task", {}).get("id") if b.meta else None,
                 "task_status": b.meta.get("task", {}).get("status") if b.meta else None,
                 "pinned": b.meta.get("task", {}).get("pinned") if b.meta else False,
+                "fixed": bool(b.meta.get("task", {}).get("fixed")) if b.meta else False,
             }
             for b in all_blocks
         ],
@@ -966,21 +1165,126 @@ def generate_weekly_roadmap(user: User = Depends(get_current_user), db: Session 
     return {"generated_tasks": created, "balance": ctx["balance"]}
 
 
+HARD_LAYERS = {"L3_travel": "travel", "L4_classes": "class", "L5_calendar": "a calendar event", "L6_life": "something you marked busy"}
+
+
+def _hm(s: str) -> int:
+    try:
+        h, m = s.split(":")
+        v = int(h) * 60 + int(m)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Times must look like 09:30")
+    if not 0 <= v <= 1440:
+        raise HTTPException(status_code=400, detail="Time must be between 00:00 and 24:00")
+    return v
+
+
+def _check_window(db: Session, user: User, date_str: str, s_m: int, e_m: int, task_id: Optional[int]) -> None:
+    if e_m - s_m < 5:
+        raise HTTPException(status_code=400, detail="A task needs at least 5 minutes")
+    tl = get_day_timeline(date_str, user=user, db=db)
+    for b in tl["blocks"]:
+        if b.get("task_id") == task_id and task_id is not None:
+            continue
+        what = HARD_LAYERS.get(b["layer"])
+        if what and b["start_min"] < e_m and s_m < b["end_min"]:
+            raise HTTPException(status_code=400, detail=f"That overlaps {what} ({b['title']}, {b['start_hhmm']}-{b['end_hhmm']}). Pick a free time.")
+
+
+def _plan_snapshot(user: User, db: Session, date_str: str) -> tuple[dict[int, int], set[int]]:
+    tl = get_day_timeline(date_str, user=user, db=db)
+    first: dict[int, int] = {}
+    for b in tl["blocks"]:
+        if b.get("task_id") and b.get("task_status") != "done":
+            first.setdefault(b["task_id"], b["start_min"])
+    return first, {u["id"] for u in tl["unplaced_tasks"] if u.get("id")}
+
+
+def _ripple_note(task_id: int, before: tuple[dict[int, int], set[int]], after: tuple[dict[int, int], set[int]], lead: str) -> tuple[str, dict[str, Any]]:
+    later = [k for k, v in after[0].items() if k != task_id and k in before[0] and v > before[0][k]]
+    earlier = [k for k, v in after[0].items() if k != task_id and k in before[0] and v < before[0][k]]
+    out = [k for k in after[1] - before[1] if k != task_id]
+    back = [k for k in before[1] - after[1] if k != task_id]
+    parts = [lead]
+    if later:
+        parts.append(f"{len(later)} task(s) pushed later.")
+    if earlier:
+        parts.append(f"{len(earlier)} task(s) pulled earlier.")
+    if back:
+        parts.append(f"{len(back)} task(s) that did not fit now fit.")
+    if out:
+        parts.append(f"{len(out)} task(s) no longer fit today. Move them to tomorrow if needed.")
+    return " ".join(parts), {"later": later, "earlier": earlier, "no_longer_fit": out, "now_fit": back}
+
+
 @router.post("/tasks")
 def create_task(req: CreateTaskReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    date_str = req.scheduled_date or today_ist().isoformat()
+    fixed = bool(req.start_time and req.end_time)
+    dur = req.duration_minutes
+    before = _plan_snapshot(user, db, date_str) if fixed else None
+    if fixed:
+        s_m, e_m = _hm(req.start_time), _hm(req.end_time)
+        _check_window(db, user, date_str, s_m, e_m, None)
+        dur = e_m - s_m
     t = TaskItem(
         user_id=user.id,
-        title=req.title,
+        title=req.title.strip(),
         kind=req.kind,
-        scheduled_date=req.scheduled_date or today_ist().isoformat(),
-        duration_minutes=req.duration_minutes,
+        scheduled_date=date_str,
+        duration_minutes=dur,
         hard_deadline=req.hard_deadline,
         priority_score=7.0,
+        fixed=fixed,
+        start_time=_hhmm(s_m) if fixed else None,
+        end_time=_hhmm(e_m) if fixed else None,
     )
     db.add(t)
+    db.flush()
+    note = "Task added."
+    shifts: dict[str, Any] = {}
+    if fixed:
+        note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, date_str), f"Added at {t.start_time}-{t.end_time}.")
     db.commit()
     db.refresh(t)
-    return {"id": t.id, "title": t.title}
+    return {"id": t.id, "title": t.title, "note": note, **shifts}
+
+
+@router.put("/tasks/{task_id}/window")
+def set_task_window(task_id: int, req: TaskWindowReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Move or resize a task on the day wheel. It stays exactly there; later tasks are pushed later (or pulled earlier) around it."""
+    t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if t.status == "done":
+        raise HTTPException(status_code=400, detail="This task is already done. Undo it first to move it.")
+    s_m, e_m = _hm(req.start_time), _hm(req.end_time)
+    _check_window(db, user, t.scheduled_date, s_m, e_m, t.id)
+    before = _plan_snapshot(user, db, t.scheduled_date)
+    prev = {"start_time": t.start_time if t.fixed else None, "end_time": t.end_time if t.fixed else None, "fixed": bool(t.fixed), "duration_minutes": t.duration_minutes}
+    t.fixed, t.start_time, t.end_time, t.duration_minutes = True, _hhmm(s_m), _hhmm(e_m), e_m - s_m
+    db.flush()
+    note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, t.scheduled_date), f"{t.title} now {t.start_time}-{t.end_time}.")
+    db.commit()
+    return {"id": t.id, "note": note, "previous": prev, **shifts}
+
+
+@router.put("/tasks/{task_id}/unfix")
+def unfix_task_window(task_id: int, req: UnfixReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Let Lakshya place the task automatically again (optionally restoring its earlier length)."""
+    t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Task not found")
+    before = _plan_snapshot(user, db, t.scheduled_date)
+    t.fixed = False
+    if t.status != "done":
+        t.start_time = t.end_time = None
+    if req.duration_minutes:
+        t.duration_minutes = req.duration_minutes
+    db.flush()
+    note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, t.scheduled_date), f"{t.title} is placed automatically again.")
+    db.commit()
+    return {"id": t.id, "note": note, **shifts}
 
 
 def _hhmm(m: int) -> str:
@@ -1021,7 +1325,7 @@ def checkin_task(task_id: int, req: CheckinReq, user: User = Depends(get_current
                 moved_note = f"Finished {saved} min early. The next task now starts earlier."
         t.status = "done"
     elif req.status == "pending":  # undo a mistaken Done
-        t.status, t.start_time, t.end_time, t.actual_minutes = "pending", None, None, None
+        t.status, t.start_time, t.end_time, t.actual_minutes, t.fixed = "pending", None, None, None, False
     else:
         t.status = req.status
         if req.actual_minutes is not None:
@@ -1032,6 +1336,7 @@ def checkin_task(task_id: int, req: CheckinReq, user: User = Depends(get_current
                 moved_note = f"Warning: cannot push past hard deadline {t.hard_deadline}."
             else:
                 t.scheduled_date = next_day
+                t.fixed, t.start_time, t.end_time = False, None, None
                 t.status = "pending"
                 moved_note = f"Moved to {next_day} by priority."
     db.commit()
@@ -1067,6 +1372,8 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
 
     before, before_unplaced = starts()
     t.duration_minutes = min(480, t.duration_minutes + req.extra_minutes)
+    if t.fixed and t.start_time:
+        t.end_time = _hhmm(min(1439, _hm(t.start_time) + t.duration_minutes))
     db.flush()
     after, after_unplaced = starts()
     db.commit()
@@ -1085,6 +1392,8 @@ def move_task_slot(task_id: int, req: MoveTaskReq, user: User = Depends(get_curr
     t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Task not found")
+    if req.to_date != t.scheduled_date:
+        t.fixed, t.start_time, t.end_time = False, None, None  # a new day: let the planner place it
     t.scheduled_date = req.to_date
     if req.to_start_time:
         t.start_time = req.to_start_time

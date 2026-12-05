@@ -1087,3 +1087,127 @@ tr.hid td:not(:last-child) {
     transition: none !important;
   }
 }
+
+
+/* ---- Colourful calendar & daily plan accents (layout unchanged) ---- */
+.rbc-calendar .rbc-month-header { background: linear-gradient(90deg, #ff3d8b, #ffb02e, #7ed321, #14b8c9, #2f7ff0, #9b59f0, #ff3d8b); border-radius: 10px 10px 0 0; overflow: hidden; }
+.rbc-calendar .rbc-header { color: #fff; font-weight: 800; border-bottom: 0; border-left: 1px solid rgba(255,255,255,.35); padding: 8px 4px; text-shadow: 0 1px 0 rgba(14,26,79,.35); }
+.rbc-calendar .rbc-off-range-bg { background: rgba(128,140,200,.12); }
+.rbc-calendar .rbc-today { background: rgba(255,210,63,.35) !important; box-shadow: inset 0 0 0 2px #ffb02e; }
+.rbc-calendar .rbc-day-bg:nth-child(7n+1), .rbc-calendar .rbc-day-bg:nth-child(7n) { background-image: linear-gradient(rgba(255,61,139,.07), rgba(255,61,139,.07)); }
+.rbc-calendar .rbc-date-cell { font-weight: 800; padding: 4px 6px; }
+.rbc-calendar .rbc-date-cell.rbc-now a { background: #ff3d8b; color: #fff; border-radius: 999px; padding: 1px 7px; }
+.rbc-calendar .rbc-toolbar button { font-weight: 700; }
+.rbc-calendar .rbc-toolbar button.rbc-active { background: var(--ac); color: #fff; }
+.pop-in { animation: popIn .35s ease both; }
+@keyframes popIn { from { transform: scale(.94); opacity: 0 } to { transform: none; opacity: 1 } }
+.rainbow-bar { height: 8px; border-radius: 999px; background: linear-gradient(90deg, #ff3d8b, #ffb02e, #7ed321, #14b8c9, #2f7ff0, #9b59f0); }
+
+/* ---- Calendar: stop events and rows overlapping ---- */
+.rbc-calendar { min-height: 0; }
+.rbc-month-view { border-radius: 0 0 10px 10px; overflow: hidden; }
+.rbc-month-row { min-height: 104px; overflow: hidden; flex-basis: 0; }
+.rbc-row-content { z-index: 1; }
+.rbc-row-segment { padding: 0 2px 2px; }
+.rbc-event, .rbc-day-slot .rbc-background-event {
+  box-sizing: border-box;
+  min-height: 22px;
+  padding: 2px 6px;
+  line-height: 1.35;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.rbc-event-content { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rbc-date-cell { padding: 4px 6px 2px; line-height: 1.2; }
+.rbc-show-more { display: block; margin: 0 2px; padding: 0 4px; font-size: 11px; font-weight: 700; line-height: 1.4; background: transparent; }
+.rbc-overlay { z-index: 60; border: 2px solid var(--bd); border-radius: 10px; padding: 8px; max-height: 60vh; overflow: auto; }
+.rbc-overlay > * + * { margin-top: 4px; }
+.rbc-time-view .rbc-allday-cell { height: auto; min-height: 30px; }
+.rbc-time-view .rbc-row { min-height: 24px; }
+
+/* ---- Calendar and Daily plan: calm, professional look ---- */
+.pro .card {
+  border: 1px solid var(--ln);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 4px 14px rgba(15, 23, 42, 0.04);
+  transition: none;
+}
+.pro .card:hover { box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 4px 14px rgba(15, 23, 42, 0.04); }
+.pro h3, .pro .big { font-family: 'Instrument Sans', system-ui, sans-serif; font-weight: 700; letter-spacing: -0.01em; }
+.pro h3 { font-size: 17px; }
+.pro .btn {
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  box-shadow: none;
+  font-weight: 600;
+  transition: background 0.15s, opacity 0.15s;
+}
+.pro .btn:hover { transform: none; box-shadow: none; opacity: 0.9; }
+.pro .btn:active { transform: none; }
+.pro .btn.g { border-color: var(--ln); }
+.pro .tabs button {
+  border: 1px solid var(--ln);
+  border-radius: 8px;
+  box-shadow: none;
+  font-weight: 600;
+}
+.pro .tabs button:hover { transform: none; box-shadow: none; background: var(--bg); }
+.pro .tabs button.on { background: var(--ink); color: var(--pa); border-color: var(--ink); }
+.pro .clean-row { border-radius: 10px; }
+.pro input, .pro select { border-radius: 8px; }
+
+.stat {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--pa);
+  border: 1px solid var(--ln);
+  border-radius: 12px;
+}
+.stat-v { display: block; font-size: 22px; line-height: 1.1; font-weight: 700; color: var(--ink); }
+.stat-l { font-size: 12px; font-weight: 600; color: var(--mut); margin-top: 2px; }
+
+.legend-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mut);
+  border: 1px solid var(--ln);
+  border-radius: 999px;
+  background: var(--pa);
+}
+
+.notice { border-left: 4px solid var(--ac) !important; }
+.plan-notes { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13.5px; color: var(--mut); list-style: disc; }
+
+/* Calendar grid: plain header, no rainbow */
+.pro .rbc-calendar .rbc-month-header { background: var(--ink); border-radius: 8px 8px 0 0; }
+.pro .rbc-calendar .rbc-header {
+  color: var(--pa);
+  text-shadow: none;
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-left: 1px solid rgba(255, 255, 255, 0.15);
+}
+.pro .rbc-calendar .rbc-header + .rbc-header { border-left: 1px solid rgba(255, 255, 255, 0.15); }
+.pro .rbc-calendar .rbc-off-range-bg { background: rgba(100, 116, 139, 0.07); }
+.pro .rbc-calendar .rbc-day-bg:nth-child(7n+1), .pro .rbc-calendar .rbc-day-bg:nth-child(7n) { background-image: none; }
+.pro .rbc-calendar .rbc-today { background: rgba(37, 99, 235, 0.07) !important; box-shadow: none; }
+.pro .rbc-calendar .rbc-date-cell { font-weight: 600; }
+.pro .rbc-calendar .rbc-date-cell.rbc-now a { background: var(--ac); color: var(--on); }
+.pro .rbc-month-view, .pro .rbc-month-row, .pro .rbc-day-bg, .pro .rbc-header { border-color: var(--ln); }
+.pro .rbc-calendar .rbc-toolbar button { font-weight: 600; border-radius: 6px; border: 1px solid var(--ln); }
+.pro .rbc-calendar .rbc-toolbar button.rbc-active { background: var(--ink); color: var(--pa); box-shadow: none; }
+.pro .rbc-event { border-radius: 4px; }
+
+/* Calendar must never run under the side column: it scrolls inside its own box if space is tight */
+.cal-scroll { overflow-x: auto; max-width: 100%; }
+.cal-scroll .rbc-calendar { min-width: 680px; }
+.pro .rbc-toolbar { flex-wrap: wrap; gap: 8px; }
+.pro .tabs, .pro .card { max-width: 100%; }

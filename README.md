@@ -98,3 +98,10 @@ Daily plan shows the full 0-24h day: sleep, meals (incl. evening snacks), classe
 ```bash
 pytest backend/tests -v
 ```
+
+
+## Calendar & timetable uploads
+Academic calendars and class timetables can be uploaded as PDF, Word (.docx), Excel (.xlsx/.xls), CSV, ICS (calendar only) or a photo/scan, printed or handwritten (JPG, PNG, WEBP, HEIC). Tables in Excel/Word/PDF/CSV are read exactly with no AI; photos and scans are straightened, contrast-boosted and read by the vision model (Tesseract is a printed-text backup). Every row is validated in code and shown for review before anything is saved. See `backend/app/services/doc_reader.py`, `timetable_parse.py`, `upload_pipeline.py`.
+
+## Daily plan wheel
+The Daily plan page shows the day as a 24-hour spin wheel (0/24 on the top line, one wedge per hour). Tap a task to select it, drag it to move it, or pull either white dot to stretch or shrink it. The task stays exactly where you put it (`task_items.fixed`) and every other task is pushed later or pulled earlier around it (`PUT /tasks/{id}/window`). Tap a free slice or "Add task" to put a new task at an exact time (`POST /tasks` with `start_time`/`end_time`); "Let Lakshya place it" (`PUT /tasks/{id}/unfix`) hands it back to the planner. Moves that overlap classes, travel, calendar events or busy time are refused.

@@ -1,0 +1,19 @@
+name: Hourly AI Opportunities (job openings, free courses, projects, internships)
+
+on:
+  schedule:
+    - cron: '5 * * * *' # every hour at :05 (GitHub may delay this by a few minutes)
+  workflow_dispatch:
+
+jobs:
+  run-hourly:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake Render & refresh openings, free courses, projects and internships
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl --retry 3 --retry-delay 20 --max-time 280 -f -X POST \
+            -H "X-Cron-Secret: ${CRON_SECRET}" \
+            "${BACKEND_URL}/api/cron/hourly"

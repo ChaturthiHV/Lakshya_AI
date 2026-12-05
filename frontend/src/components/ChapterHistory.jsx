@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
 import { exportElementToPdf, waitForDiagrams } from '../exportPdf'
-import { CleanText, ExplainCard, NODE_PALETTE } from '../ui'
+import { CleanText, ExplainCard, Icon, NODE_PALETTE } from '../ui'
 import { StarButton } from './StarButton'
 
 const FILTERS = [
@@ -174,7 +174,7 @@ function Entry({ item, open, onToggle, detail, onNeedDetail, onDelete, forPdf, s
           )}
           {!forPdf && onDelete && (
             <button type="button" className="btn s g no-pdf" aria-label="Delete this entry" title="Delete this entry" onClick={() => onDelete(item)}>
-              🗑 Delete
+              <Icon name="trash" /> Delete
             </button>
           )}
         </div>
@@ -366,10 +366,10 @@ export function ChapterHistory({ subject, module, only }) {
         </div>
         <div className="flex gap-2 flex-wrap">
           <button type="button" className="btn s g" disabled={busy || !shown.length} onClick={clearAll}>
-            🗑 {filter === 'ALL' ? 'Clear all history' : `Clear all ${(FILTERS.find(([k]) => k === filter) || [])[1] || ''}`}
+             <Icon name="trash" /> {filter === 'ALL' ? 'Clear all history' : `Clear all ${(FILTERS.find(([k]) => k === filter) || [])[1] || ''}`}
           </button>
           <button type="button" className="btn s" disabled={busy || !shown.length} onClick={startExport}>
-            {busy ? 'Preparing PDF...' : '⬇ Export chapter history (PDF)'}
+            {busy ? 'Preparing PDF...' : <><Icon name="download" /> Export chapter history (PDF)</>}
           </button>
         </div>
       </div>

@@ -1,27 +1,26 @@
 import { useEffect, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
 import { useVerifySkill } from '../useVerifySkill'
-import { AIBox, AIStatus, Bar, Empty, GapSkills, Modal, Stat } from '../ui'
+import { AIBox, Bar, Empty, GapSkills, Modal, Stat } from '../ui'
+import { FreeOpportunities } from '../components/FreeOpportunities'
 
-export function JobsPage() {
+// One component, four sidebar pages: mode "courses", "projects" (each ONE AI-updated list for the career goal & skills
+// picked on the page) and "jobs" (tabs: 0 on-campus drives, 1 off-campus openings, 2 paste a JD).
+const MODE_TAB = { courses: 3, projects: 4, jobs: 0 }
+
+export function JobsPage({ mode = 'jobs' }) {
   const { user, toast } = useApp()
   const verifySkill = useVerifySkill()
   const location = useLocation()
+  const navigate = useNavigate()
   const [tab, setTab] = useState(0)
   const [drivesData, setDrivesData] = useState(null)
-  const [openings, setOpenings] = useState([])
   const [coursesData, setCoursesData] = useState(null)
-  const [projects, setProjects] = useState([])
   const [goalId, setGoalId] = useState(null)
   const [openBusy, setOpenBusy] = useState(false)
-  const [openNote, setOpenNote] = useState('')
-  const [openJd, setOpenJd] = useState(null)
-  const [autoTried, setAutoTried] = useState(false)
   const [focusSkills, setFocusSkills] = useState([])
-  const [courseBusy, setCourseBusy] = useState(false)
-  const [projBusy, setProjBusy] = useState(false)
 
   const [jdTitle, setJdTitle] = useState('')
   const [jdText, setJdText] = useState('')
@@ -45,16 +44,17 @@ export function JobsPage() {
   const load = async () => {
     if (!user) return
     const q = buildCareerQuery(goalId, focusSkills, false)
-    const [dr, op, co, pr] = await Promise.all([
+    if (mode !== 'jobs') {
+      // courses / projects / internships pages only need the goal & skills filter chips
+      setCoursesData(await api(`/api/student/career/courses${q}`))
+      return
+    }
+    const [dr, co] = await Promise.all([
       api('/api/student/career/drives'),
-      api(`/api/student/career/openings${goalId ? `?goal_id=${goalId}` : ''}`),
       api(`/api/student/career/courses${q}`),
-      api(`/api/student/career/projects${q}`),
     ])
     setDrivesData(dr)
-    setOpenings(op)
     setCoursesData(co)
-    setProjects(pr)
   }
 
   // Load everything, then apply a career filter that another page asked for
@@ -65,7 +65,7 @@ export function JobsPage() {
       await load()
       const p = new URLSearchParams(location.search)
       const focus = (p.get('focus') || '').split(',').filter(Boolean)
-      if (p.get('tab')) setTab(Number(p.get('tab')))
+      if (mode === 'jobs' && p.get('tab')) setTab(Number(p.get('tab')))
       if (focus.length || p.get('goal')) await applyCareerFilter(p.get('goal') ? Number(p.get('goal')) : null, focus)
     })()
   }, [user, location.search])
@@ -73,39 +73,12 @@ export function JobsPage() {
   // Courses and projects for exactly the skills a role is missing
   const gapNames = (missing) => [...new Set(missing.flatMap((m) => (m.any_of && m.alternatives?.length > 1 ? m.alternatives.map((a) => a.name) : [m.name])))]
   const showCoursesForGaps = async (missing, nextGoalId = null) => {
-    setTab(3)
-    await applyCareerFilter(nextGoalId, gapNames(missing))
+    const q = new URLSearchParams({ focus: gapNames(missing).join(',') })
+    if (nextGoalId) q.set('goal', String(nextGoalId))
+    navigate(`/courses?${q.toString()}`)
   }
 
-  // First time the Off-campus tab is opened with a short list, search automatically (once).
-  useEffect(() => {
-    if (user && tab === 1 && !autoTried && openings.length < 10) {
-      setAutoTried(true)
-      findNewOpenings()
-    }
-  }, [user, tab, openings.length])
-
-  if (!user) return <Empty t="Opportunities" d="Sign in to view on-campus drives, off-campus openings, paste a JD, AI free courses & upcoming cohorts, and AI project recommendations." />
-
-  const findNewOpenings = async () => {
-    setOpenBusy(true)
-    setOpenNote('')
-    try {
-      const res = await api(`/api/student/career/openings/refresh${goalId ? `?goal_id=${goalId}` : ''}`, { method: 'POST' })
-      setOpenings(await api(`/api/student/career/openings${goalId ? `?goal_id=${goalId}` : ''}`))
-      setOpenNote(
-        res.failed
-          ? `The AI job search could not run right now${res.error ? ` (${res.error})` : ''}. Nothing was updated, try again in a few minutes.`
-          : res.goals_searched === 0
-            ? 'Already checked today. New openings and interview dates are picked up every morning.'
-            : `Found ${res.added} new and updated ${res.updated} opening(s).`
-      )
-    } catch (ex) {
-      toast(ex.message)
-    } finally {
-      setOpenBusy(false)
-    }
-  }
+  if (!user) return <Empty t="Opportunities" d="Sign in to see courses, projects, internships and jobs picked for you." />
 
   const prettyDay = (iso) =>
     new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
@@ -113,21 +86,10 @@ export function JobsPage() {
   const applyCareerFilter = async (nextGoalId, nextFocusSkills) => {
     setGoalId(nextGoalId)
     setFocusSkills(nextFocusSkills)
-    setCourseBusy(true)
-    setProjBusy(true)
     try {
-      const q = buildCareerQuery(nextGoalId, nextFocusSkills, false)
-      const [co, pr] = await Promise.all([
-        api(`/api/student/career/courses${q}`),
-        api(`/api/student/career/projects${q}`),
-      ])
-      setCoursesData(co)
-      setProjects(pr)
+      setCoursesData(await api(`/api/student/career/courses${buildCareerQuery(nextGoalId, nextFocusSkills, false)}`))
     } catch (ex) {
       toast(ex.message)
-    } finally {
-      setCourseBusy(false)
-      setProjBusy(false)
     }
   }
 
@@ -152,65 +114,6 @@ export function JobsPage() {
       body: { title: jdTitle || 'Custom JD', jd_text: jdText },
     })
     setJdResult(res)
-  }
-
-  const refreshCourses = async () => {
-    setCourseBusy(true)
-    try {
-      const co = await api(`/api/student/career/courses${buildCareerQuery(goalId, focusSkills, true)}`)
-      setCoursesData(co)
-      toast('AI updated your top 10 free & upcoming courses!')
-    } catch (ex) {
-      toast(ex.message)
-    } finally {
-      setCourseBusy(false)
-    }
-  }
-
-  const refreshProjects = async () => {
-    setProjBusy(true)
-    try {
-      const pr = await api(`/api/student/career/projects${buildCareerQuery(goalId, focusSkills, true)}`)
-      setProjects(pr)
-      toast('AI generated fresh project recommendations!')
-    } catch (ex) {
-      toast(ex.message)
-    } finally {
-      setProjBusy(false)
-    }
-  }
-
-  const addCoursePlan = async (course) => {
-    if (typeof course.id === 'number') {
-      const res = await api('/api/student/career/courses/study-plan', {
-        method: 'POST',
-        body: { course_id: course.id, weeks: 3 },
-      })
-      toast(`Added ${res.created_tasks} weekly course tasks to your roadmap!`)
-    } else {
-      const res = await api('/api/student/career/courses/study-plan-custom', {
-        method: 'POST',
-        body: { title: course.title, duration_hours: course.duration_hours || 10, weeks: 3 },
-      })
-      toast(`Added ${res.created_tasks} weekly course tasks to your roadmap!`)
-    }
-  }
-
-  const addProjectPlan = async (project) => {
-    if (project.db_project_id) {
-      const res = await api(`/api/student/career/projects/${project.db_project_id}/add-milestones`, { method: 'POST' })
-      toast(`Added ${res.created_milestones} project milestones to your roadmap!`)
-    } else {
-      const res = await api('/api/student/career/projects/add-custom-milestones', {
-        method: 'POST',
-        body: {
-          title: project.title,
-          milestones: project.milestones || [],
-          estimated_hours: project.estimated_hours || 20,
-        },
-      })
-      toast(`Added ${res.created_milestones} project milestones to your roadmap!`)
-    }
   }
 
   const submitMock = async () => {
@@ -250,16 +153,12 @@ export function JobsPage() {
 
   const availGoals = coursesData?.available_goals || []
   const goalSkills = coursesData?.goal_skills || []
-  const upcomingCourses = coursesData?.upcoming_courses || []
-  const selfPacedCourses = (coursesData?.top_courses || []).filter(
-    (c) => !c.is_upcoming && !c.start_date
-  )
 
-  const renderGoalSkillFilter = () => (
+  const renderGoalSkillFilter = (what = 'results') => (
     <div className="p-3 rounded-xl border-2 border-[var(--bd)] bg-[var(--bg)] grid gap-2.5">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <span className="text-xs font-bold uppercase tracking-wide mut">
-          Career Goal &amp; Skills Filter (Updates AI Courses &amp; Projects)
+          Pick a career goal or skills to narrow your {what}
         </span>
         {(goalId || focusSkills.length > 0) && (
           <button type="button" className="btn s g" onClick={() => applyCareerFilter(null, [])}>
@@ -317,16 +216,48 @@ export function JobsPage() {
 
   return (
     <div className="grid gap-6">
-      <div className="tabs">
-        {['On-campus drives', 'Off-campus openings', 'Paste a JD', 'AI Free Courses', 'AI Project Ideas'].map((lbl, i) => (
-          <button key={lbl} type="button" className={tab === i ? 'on' : ''} onClick={() => setTab(i)}>
-            {lbl}
-          </button>
-        ))}
-      </div>
+      {mode === 'jobs' && (
+        <div className="tabs">
+          {[['On-campus drives', 0], ['Off-campus jobs', 1], ['Paste a JD', 2]].map(([lbl, i]) => (
+            <button key={lbl} type="button" className={tab === i ? 'on' : ''} onClick={() => setTab(i)}>
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
 
-      {tab === 0 && drivesData && (
+      {/* Courses, projects and internships are ONE AI-updated list each, picked for the career goal and skills chosen here */}
+      {mode !== 'jobs' && (
+        <div className="grid gap-4">
+          <div className="card">{renderGoalSkillFilter(mode)}</div>
+          <FreeOpportunities
+            kind={mode === 'courses' ? 'course' : 'project'}
+            goalId={goalId}
+            focusSkills={focusSkills}
+            onVerifyProject={
+              mode === 'projects'
+                ? (p) => {
+                    setProjCheck(p)
+                    setProjAnswers(['', '', ''])
+                    setProjResult(null)
+                  }
+                : null
+            }
+          />
+        </div>
+      )}
+
+      {mode === 'jobs' && tab === 0 && drivesData && (
         <div className="grid gap-6">
+          <div className="card flex items-center justify-between gap-3 flex-wrap">
+            <div>
+              <h3 className="mb-0">On-campus drives</h3>
+              <small className="mut">Companies visiting your college, checked against your skills.</small>
+            </div>
+            <button type="button" className="btn s" disabled={openBusy} onClick={async () => { setOpenBusy(true); try { await load() } catch (ex) { toast(ex.message) } finally { setOpenBusy(false) } }}>
+              {openBusy ? 'Refreshing...' : 'Refresh drives'}
+            </button>
+          </div>
           <div className="grid g3">
             <Stat t="Drives at college" v={drivesData.campus_fit.total_drives} d="" />
             <Stat t="Match your goal" v={drivesData.campus_fit.goal_matches} d="" />
@@ -404,123 +335,15 @@ export function JobsPage() {
         </div>
       )}
 
-      {tab === 1 && (
+      {/* Off-campus jobs: ONE verified list picked for the student's own career goal(s) and skills */}
+      {mode === 'jobs' && tab === 1 && (
         <div className="grid gap-4">
-          <div className="card flex items-center justify-between gap-3 flex-wrap">
-            <div>
-              <h3 className="mb-0">
-                Off-campus openings{openings.length ? ` · ${openings.length} companies` : ''}
-              </h3>
-              <small className="mut">
-                Matched to your career goal and the skills you already know, best match first. Package and interview dates
-                are shown when announced. Updated every morning.
-              </small>
-              {openNote && <small className="block mt-1 font-semibold">{openNote}</small>}
-            </div>
-            <button type="button" className="btn s" disabled={openBusy} onClick={findNewOpenings}>
-              {openBusy ? 'Searching...' : 'Find new openings'}
-            </button>
-          </div>
-
-          {!openings.length && (
-            <div className="card text-sm mut">
-              No open roles yet for your goal. Tap &quot;Find new openings&quot; (pick a career goal first).
-            </div>
-          )}
-
-          <div className="grid g2">
-            {openings.map((o) => (
-              <div key={o.id} className="card grid gap-3 content-start">
-                <div className="flex justify-between items-start gap-2">
-                  <div>
-                    <h3 className="mb-0">{o.title}</h3>
-                    <small className="mut">
-                      {o.company} · {o.location}
-                    </small>
-                  </div>
-                  <div className="flex gap-1.5 flex-wrap justify-end">
-                    {o.is_new && <span className="chip ok">New</span>}
-                    {o.gap.total_count > 0 && (
-                      <span className={`chip ${o.skill_match_pct >= 60 ? 'ok' : o.skill_match_pct >= 30 ? 'warn' : ''}`}>
-                        {o.skill_match_pct}% skill match
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-sm">
-                  <div>
-                    <span className="text-xs font-bold uppercase tracking-wide mut block">Package</span>
-                    <b>{o.salary_display}</b>
-                  </div>
-                  <div>
-                    <span className="text-xs font-bold uppercase tracking-wide mut block">Interview / drive</span>
-                    <b>{o.interview_date ? prettyDay(o.interview_date) : 'Not announced yet'}</b>
-                  </div>
-                  {o.closing_date && (
-                    <div className="col-span-2">
-                      <span className="text-xs font-bold uppercase tracking-wide mut block">Apply by</span>
-                      <b>{prettyDay(o.closing_date)}</b>
-                    </div>
-                  )}
-                </div>
-
-                {o.required_skills?.length > 0 && (
-                  <div className="grid gap-1">
-                    <span className="text-xs font-bold uppercase tracking-wide mut">Skills required</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {o.required_skills.map((sk) => {
-                        const known = o.gap.matched_skills.some((m) => m.name.toLowerCase() === sk.toLowerCase())
-                        return (
-                          <span key={sk} className={`clean-chip ${known ? 'ok' : ''}`}>
-                            {known ? '✓ ' : ''}
-                            {sk}
-                          </span>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {o.description && (
-                  <div className="text-sm">
-                    <span className={openJd === o.id ? '' : 'line-clamp-3'}>{o.description}</span>
-                    <button type="button" className="block text-xs font-bold underline mt-1" onClick={() => setOpenJd(openJd === o.id ? null : o.id)}>
-                      {openJd === o.id ? 'Show less' : 'Read full description'}
-                    </button>
-                  </div>
-                )}
-
-                <div className="grid gap-1">
-                  <small className="mut">
-                    {o.gap.match_label}
-                    {o.gap.missing_skills.length > 0 ? ` · Learn next: ${o.gap.learn_first}` : ''}
-                  </small>
-                  <Bar pct={o.gap.total_count ? (o.gap.matched_count / o.gap.total_count) * 100 : 0} color="var(--ac2)" />
-                </div>
-                <GapSkills
-                  missing={o.gap.missing_skills}
-                  unmapped={o.gap.unmapped_terms}
-                  onVerify={verifySkill}
-                  onCourses={() => showCoursesForGaps(o.gap.missing_skills, o.goal_id || null)}
-                />
-
-                {o.url && (
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <a className="btn s" href={o.url} target="_blank" rel="noreferrer">
-                      Open company page
-                    </a>
-                    <small className="mut">{new URL(o.url).hostname.replace(/^www\./, '')}</small>
-                  </div>
-                )}
-                {o.source === 'ai' && <small className="mut">Link checked automatically. Please confirm final details on the company page.</small>}
-              </div>
-            ))}
-          </div>
+          <div className="card">{renderGoalSkillFilter('off-campus jobs')}</div>
+          <FreeOpportunities kind="job" goalId={goalId} focusSkills={focusSkills} />
         </div>
       )}
 
-      {tab === 2 && (
+      {mode === 'jobs' && tab === 2 && (
         <div className="card">
           <h3>Paste any job description</h3>
           <form className="grid gap-3" onSubmit={analyzeJD}>
@@ -556,176 +379,6 @@ export function JobsPage() {
               </div>
             </div>
           )}
-        </div>
-      )}
-
-      {/* TAB 3: AI Free Courses + Upcoming Courses (max 10 referred) */}
-      {tab === 3 && coursesData && (
-        <div className="grid gap-6">
-          <div className="card grid gap-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div>
-                <h3 className="mb-0">AI Free Course Advisor</h3>
-                <small className="mut">
-                  Top {coursesData.total_referred ?? coursesData.top_courses.length} free courses (max 10 referred) for your career goal &amp; wanted skills. Auto-updates when new free courses arrive.
-                </small>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="clean-chip ok">Free Only · Max 10</span>
-                <button type="button" className="btn s" disabled={courseBusy} onClick={refreshCourses}>
-                  {courseBusy ? 'Updating...' : 'Update AI Course Picks'}
-                </button>
-              </div>
-            </div>
-            {renderGoalSkillFilter()}
-            <AIStatus aiUsed={coursesData.ai_used} reason={coursesData.fallback_reason} what="These course picks" />
-            {coursesData.ai_summary && (
-              <AIBox
-                text={coursesData.ai_summary}
-                label={coursesData.ai_used ? (coursesData.web_checked ? 'AI advice · courses checked on the web this week' : 'AI Personalized Advice') : 'Skill-Gap Course Plan'}
-              />
-            )}
-          </div>
-
-          {upcomingCourses.length > 0 && (
-            <div className="grid gap-3">
-              <div className="flex items-center gap-2">
-                <h3 className="mb-0">Upcoming Free Courses &amp; Cohorts ({upcomingCourses.length})</h3>
-                <span className="chip warn">Upcoming</span>
-              </div>
-              <div className="grid g2">
-                {upcomingCourses.map((c) => (
-                  <div key={c.id} className="card lift">
-                    <div className="flex justify-between items-start gap-2">
-                      <div>
-                        <h3 className="mb-0">{c.title}</h3>
-                        <small className="mut">
-                          {c.platform} · {c.duration_hours} hrs · {c.skill_name}
-                        </small>
-                      </div>
-                      <div className="flex flex-col items-end gap-1">
-                        <span className="chip ok">Free</span>
-                        <span className="clean-chip warn">
-                          {c.days_until_start != null && c.days_until_start >= 0
-                            ? `Starts in ${c.days_until_start}d (${c.start_date})`
-                            : `Starts ${c.start_date}`}
-                        </span>
-                      </div>
-                    </div>
-                    <AIBox text={c.why} label={c.ai_suggested ? 'AI-suggested upcoming course' : c.label} />
-                    <div className="flex gap-2 mt-3 flex-wrap">
-                      <button type="button" className="btn s" onClick={() => addCoursePlan(c)}>
-                        Add to weekly plan
-                      </button>
-                      <a className="btn s g" href={c.url} target="_blank" rel="noreferrer">
-                        Open course
-                      </a>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="grid gap-3">
-            <h3 className="mb-0">Available Now · Self-Paced Free Courses ({selfPacedCourses.length})</h3>
-            <div className="grid g2">
-              {selfPacedCourses.map((c) => (
-                <div key={c.id} className="card lift">
-                  <div className="flex justify-between items-start gap-2">
-                    <div>
-                      <h3 className="mb-0">{c.title}</h3>
-                      <small className="mut">
-                        {c.platform} · {c.duration_hours} hrs · {c.skill_name}
-                      </small>
-                    </div>
-                    <div className="flex gap-1">
-                      {c.matches_gap && <span className="clean-chip warn">Closes Gap</span>}
-                      <span className="chip ok">Free</span>
-                    </div>
-                  </div>
-                  <AIBox text={c.why} label={c.ai_suggested ? 'AI-suggested free course' : c.label} />
-                  <div className="flex gap-2 mt-3 flex-wrap">
-                    <button type="button" className="btn s" onClick={() => addCoursePlan(c)}>
-                      Add to weekly plan
-                    </button>
-                    <a className="btn s g" href={c.url} target="_blank" rel="noreferrer">
-                      Open course
-                    </a>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: AI Project Recommendations */}
-      {tab === 4 && (
-        <div className="grid gap-5">
-          <div className="card grid gap-3">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div>
-                <h3 className="mb-0">AI Project Recommendations</h3>
-                <small className="mut">
-                  Tailored to your chosen career goal and the exact skills you want to build for it.
-                </small>
-              </div>
-              <button type="button" className="btn s" disabled={projBusy} onClick={refreshProjects}>
-                {projBusy ? 'Generating Projects...' : 'Update AI Projects'}
-              </button>
-            </div>
-            {renderGoalSkillFilter()}
-            {projects.some((p) => String(p.label || '').startsWith('Template idea')) && (
-              <AIStatus
-                aiUsed={false}
-                reason="The AI could not generate ideas right now, so the first card is a generic template. Press Update AI Projects to try again."
-                what="The first project card"
-              />
-            )}
-          </div>
-
-          <div className="grid g2">
-            {projects.map((p) => (
-              <div key={p.id} className="card lift">
-                <div className="flex justify-between items-start gap-2">
-                  <div>
-                    <h3 className="mb-0">{p.title}</h3>
-                    <small className="mut">
-                      {p.difficulty} · ~{p.estimated_hours} hrs · {(p.skills_covered || []).join(', ')}
-                    </small>
-                  </div>
-                  <span className={`chip ${p.ai_generated ? 'warn' : 'car'}`}>
-                    {p.ai_generated ? 'AI Recommended' : p.label}
-                  </span>
-                </div>
-                {p.description && <p className="text-sm my-2">{p.description}</p>}
-                <AIBox text={`${p.tech_stack?.length ? `Tech stack: ${p.tech_stack.join(', ')}\n` : ''}${p.why_it_fits}\nInterview tip: ${p.interview_tip}`} label={p.label} />
-                {p.semester_guideline && <small className="mut block mt-2">Semester note: {p.semester_guideline}</small>}
-                <ul className="list-disc pl-5 text-xs my-2">
-                  {(p.milestones || []).map((m, i) => (
-                    <li key={i}>{m}</li>
-                  ))}
-                </ul>
-                <div className="flex gap-2 mt-2 flex-wrap">
-                  <button type="button" className="btn s" onClick={() => addProjectPlan(p)}>
-                    Turn into milestones
-                  </button>
-                  <button
-                    type="button"
-                    className="btn s g"
-                    onClick={() => {
-                      setProjCheck(p)
-                      setProjAnswers(['', '', ''])
-                      setProjResult(null)
-                    }}
-                  >
-                    Verify &amp; upgrade skills
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
         </div>
       )}
 

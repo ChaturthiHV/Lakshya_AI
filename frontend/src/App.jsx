@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react'
-import { Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { api } from './api'
 import { useApp } from './context/AppContext'
-import { CleanText, Modal } from './ui'
+import { CleanText, Icon, Modal } from './ui'
 import { ProfilePage } from './pages/ProfilePage'
 import { AuthPage } from './pages/AuthPage'
 import { HomePage } from './pages/HomePage'
@@ -12,29 +12,11 @@ import { JobsPage } from './pages/JobsPage'
 import { CalendarPage } from './pages/CalendarPage'
 import { DayPlanPage } from './pages/DayPlanPage'
 import { AlarmManager } from './components/AlarmManager'
+import { Sidebar } from './components/Sidebar'
+import { Splash } from './components/Splash'
 import { OnboardingPage } from './pages/OnboardingPage'
 import { AdminStudentsPage } from './pages/AdminManage'
 import { AdminCareerPage, AdminContentPage, AdminOverviewPage, AdminReportsPage } from './pages/AdminPages'
-
-const NAV = {
-  student: [
-    ['/', 'Home'],
-    ['/study', 'Study'],
-    ['/skills', 'Skills & gap'],
-    ['/jobs', 'Opportunities'],
-    ['/calendar', 'Calendar'],
-    ['/day', 'Daily plan'],
-    ['/profile', 'Profile'],
-  ],
-  admin: [
-    ['/admin', 'Overview'],
-    ['/admin/data', 'Content'],
-    ['/admin/students', 'Students'],
-    ['/admin/career', 'Career & calendar'],
-    ['/admin/reports', 'Reports inbox'],
-    ['/profile', 'Profile'],
-  ],
-}
 
 const TITLES = {
   '/': 'Your Academic & Career Balance',
@@ -42,7 +24,9 @@ const TITLES = {
   '/profile': 'My Profile',
   '/study': 'Study',
   '/skills': 'Skills & gap',
-  '/jobs': 'Opportunities',
+  '/courses': 'Courses for your goal & skills',
+  '/projects': 'Projects for your goal & skills',
+  '/jobs': 'Job Opportunities',
   '/calendar': 'Academic & Career Calendar',
   '/day': 'Daily Plan (IST)',
   '/admin': 'Admin overview',
@@ -52,7 +36,7 @@ const TITLES = {
   '/admin/reports': 'Reports inbox',
 }
 
-export default function App() {
+function AppInner() {
   const { user, loading, theme, setTheme, logout, toastMsg, toast } = useApp()
   const { pathname } = useLocation()
   const navigate = useNavigate()
@@ -114,14 +98,6 @@ export default function App() {
     }
   }
 
-  const tickerItems = [
-    ['IST', '7-layer deterministic timetable'],
-    ['Privacy', 'Pseudonym ID only sent to Gemini'],
-    ['Balance', 'Exam-aware & drive-aware priority'],
-    ['Admin', 'Draft → Review → Published'],
-    ['Free Stack', 'React + FastAPI + Neon + Gemini'],
-  ]
-
   if (loading) return <div className="p-6 mut">Loading...</div>
   if (!user) return <AuthPage />
 
@@ -130,57 +106,12 @@ export default function App() {
   if (isAdminUser && !isAdminRoute && !isProfileRoute) return <Navigate to="/admin" replace />
   if (!isAdminUser && isAdminRoute) return <Navigate to={needsOnboarding ? '/onboarding' : '/'} replace />
   if (needsOnboarding && pathname !== '/onboarding' && !isProfileRoute) return <Navigate to="/onboarding" replace />
-  const navItems = needsOnboarding
-    ? [['/onboarding', 'Complete profile'], ['/profile', 'Profile']]
-    : NAV[isAdminUser ? 'admin' : 'student']
 
   return (
     <div className="app">
-      <aside>
-        <div className="logo">
-          <i />
-          Lakshya AI
-        </div>
-
-        <div className="side-role">
-          <span className={`chip ${isAdminUser ? 'car' : 'ok'}`} style={{ transform: 'none' }}>
-            {isAdminUser ? 'Admin dashboard' : 'Student dashboard'}
-          </span>
-        </div>
-
-        <nav>
-          {navItems.map(([to, lbl]) => (
-            <NavLink key={to} to={to} end>
-              {lbl}
-            </NavLink>
-          ))}
-          <div className="nav-sep" />
-          <button type="button" className="nav-btn logout" onClick={logout}>
-            Logout
-          </button>
-        </nav>
-
-        <div className="side-foot">
-          All times in IST · Powered by Lakshya AI
-          {user && (
-            <div className="mt-1 font-semibold">
-              Signed in: {user.name} ({user.role})
-            </div>
-          )}
-        </div>
-      </aside>
+      <Sidebar user={user} isAdmin={isAdminUser} needsOnboarding={needsOnboarding} onLogout={logout} />
 
       <main>
-        <div className="tick">
-          <div className="tick-inner">
-            {[...tickerItems, ...tickerItems].map(([a, b], i) => (
-              <span key={i}>
-                <b>{a}</b> {b}
-              </span>
-            ))}
-          </div>
-        </div>
-
         <div className="top">
           <h1>
             {pathname === '/' && user ? `Hi ${user.name.split(' ')[0]}, your balanced plan` : TITLES[pathname] || 'Lakshya AI'}
@@ -217,7 +148,10 @@ export default function App() {
           <Route path="/profile" element={<ProfilePage />} />
           <Route path="/study" element={<StudyPage />} />
           <Route path="/skills" element={<SkillsPage />} />
-          <Route path="/jobs" element={<JobsPage />} />
+          <Route path="/courses" element={<JobsPage key="courses" mode="courses" />} />
+          <Route path="/projects" element={<JobsPage key="projects" mode="projects" />} />
+          <Route path="/internships" element={<Navigate to="/jobs" replace />} />
+          <Route path="/jobs" element={<JobsPage key="jobs" mode="jobs" />} />
           <Route path="/calendar" element={<CalendarPage />} />
           <Route path="/day" element={<DayPlanPage />} />
           <Route path="/admin" element={<AdminOverviewPage />} />
@@ -227,17 +161,6 @@ export default function App() {
           <Route path="/admin/reports" element={<AdminReportsPage />} />
         </Routes>
       </main>
-
-      <nav className="mnav">
-        {navItems.map(([to, lbl]) => (
-          <NavLink key={to} to={to} end>
-            {lbl}
-          </NavLink>
-        ))}
-        <button type="button" onClick={logout}>
-          Logout
-        </button>
-      </nav>
 
       <div id="cop">
         {copOpen && (
@@ -272,7 +195,7 @@ export default function App() {
           </div>
         )}
         <button type="button" aria-label="Open copilot" onClick={() => setCopOpen(!copOpen)}>
-          ✦
+          <Icon name="sparkles" size={20} />
         </button>
       </div>
 
@@ -315,5 +238,14 @@ export default function App() {
 
       {toastMsg && <div className="toast">{toastMsg}</div>}
     </div>
+  )
+}
+
+export default function App() {
+  return (
+    <>
+      <Splash />
+      <AppInner />
+    </>
   )
 }

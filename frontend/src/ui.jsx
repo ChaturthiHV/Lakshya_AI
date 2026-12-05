@@ -2,6 +2,50 @@ import { useEffect, useRef, useState } from 'react'
 import { useApp } from './context/AppContext'
 import { exportElementToPdf } from './exportPdf'
 
+// Clean line icons (replace emojis everywhere)
+const ICON_PATHS = {
+  sun: 'M12 8a4 4 0 100 8 4 4 0 000-8z M12 2v2 M12 20v2 M4.93 4.93l1.41 1.41 M17.66 17.66l1.41 1.41 M2 12h2 M20 12h2 M6.34 17.66l-1.41 1.41 M19.07 4.93l-1.41 1.41',
+  sparkles: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z M19 16l.7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z',
+  clipboard: 'M9 2h6a1 1 0 011 1v2a1 1 0 01-1 1H9a1 1 0 01-1-1V3a1 1 0 011-1z M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2 M9 14l2 2 4-4',
+  cap: 'M22 10L12 5 2 10l10 5 10-5z M6 12v5c3 2 9 2 12 0v-5',
+  flask: 'M10 2v7.5L4.5 19a2 2 0 001.7 3h11.6a2 2 0 001.7-3L14 9.5V2 M8.5 2h7 M7 16h10',
+  upload: 'M12 16V4 M7 9l5-5 5 5 M4 20h16',
+  download: 'M12 4v12 M7 11l5 5 5-5 M4 20h16',
+  compass: 'M12 2a10 10 0 100 20 10 10 0 000-20z M16.2 7.8l-2.1 6.3-6.3 2.1 2.1-6.3z',
+  flag: 'M4 22V4 M4 4h13l-2 4 2 4H4',
+  briefcase: 'M4 7h16a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2V9a2 2 0 012-2z M16 7V5a2 2 0 00-2-2h-4a2 2 0 00-2 2v2',
+  pin: 'M12 17v5 M9 3h6l-1 7 3 3v2H7v-2l3-3z',
+  book: 'M4 19.5A2.5 2.5 0 016.5 17H20 M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z',
+  check: 'M12 2a10 10 0 100 20 10 10 0 000-20z M8 12l3 3 5-6',
+  hourglass: 'M6 2h12 M6 22h12 M7 2v4l5 6-5 6v4 M17 2v4l-5 6 5 6v4',
+  clock: 'M12 2a10 10 0 100 20 10 10 0 000-20z M12 6v6l4 2',
+  mic: 'M12 2a3 3 0 00-3 3v6a3 3 0 006 0V5a3 3 0 00-3-3z M5 11a7 7 0 0014 0 M12 18v4',
+  x: 'M18 6L6 18 M6 6l12 12',
+  alarm: 'M12 5a8 8 0 100 16 8 8 0 000-16z M12 9v4l2 2 M5 3L2 6 M22 6l-3-3',
+  trash: 'M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v6 M14 11v6',
+  star: 'M12 2l3.1 6.3 6.9 1-5 4.8 1.2 6.9-6.2-3.2-6.2 3.2L7 14.1 2 9.3l6.9-1z',
+  lock: 'M6 11h12a2 2 0 012 2v7a2 2 0 01-2 2H6a2 2 0 01-2-2v-7a2 2 0 012-2z M8 11V7a4 4 0 018 0v4',
+}
+export function Icon({ name, size = 16, fill = false, className = '', style }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill={fill ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+      style={{ display: 'inline-block', verticalAlign: '-0.15em', flexShrink: 0, ...style }}
+    >
+      <path d={ICON_PATHS[name] || ICON_PATHS.sparkles} />
+    </svg>
+  )
+}
+
 export function Empty({ t, d, children }) {
   return (
     <div className="card">
@@ -80,7 +124,7 @@ export function PdfButton({ targetRef, title, subtitle, label = 'Download PDF' }
         }
       }}
     >
-      {busy ? 'Preparing PDF...' : `⬇ ${label}`}
+      {busy ? 'Preparing PDF...' : <><Icon name="download" /> {label}</>}
     </button>
   )
 }

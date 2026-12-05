@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useApp } from '../context/AppContext'
+import { Icon } from '../ui'
 import { starKey, toggleStar, useStarKeys } from '../stars'
 
 /**
@@ -28,7 +29,7 @@ export function StarButton({ type, text, subjectId, moduleId, title, payload, co
         title: String(title || text || '').slice(0, 280),
         payload: payload || {},
       })
-      toast(nowOn ? 'Starred ⭐ Find it in the Starred section' : 'Removed from Starred')
+      toast(nowOn ? 'Starred. Find it in the Starred section' : 'Removed from Starred')
     } catch (ex) {
       toast(ex.message || 'Could not update star')
     } finally {
@@ -47,7 +48,7 @@ export function StarButton({ type, text, subjectId, moduleId, title, payload, co
       className={`btn s ${on ? '' : 'g'} no-pdf ${className}`}
       style={on ? { background: '#ffd43b', color: '#0e1a4f' } : undefined}
     >
-      <span aria-hidden>{on ? '★' : '☆'}</span>
+      <Icon name="star" fill={on} />
       {compact ? '' : on ? ' Starred' : ' Star'}
     </button>
   )

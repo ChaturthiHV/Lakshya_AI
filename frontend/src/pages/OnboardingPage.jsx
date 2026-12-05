@@ -1,3 +1,4 @@
+import { TimetableUpload } from '../components/TimetableUpload'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
@@ -245,20 +246,6 @@ export function OnboardingPage() {
     await api(`/api/student/planning/timetable/slots/${id}`, { method: 'DELETE' })
     toast('Class slot removed')
     await loadSaved()
-  }
-
-  const uploadTimetableCsv = async (e) => {
-    const f = e.target.files?.[0]
-    if (!f) return
-    const fd = new FormData()
-    fd.append('file', f)
-    try {
-      const res = await api('/api/student/planning/timetable/upload-csv', { method: 'POST', body: fd })
-      toast(`Imported ${res.imported} class slot(s)`)
-      await loadSaved()
-    } catch (ex) {
-      setErr(ex.message)
-    }
   }
 
   const addEvent = async (e) => {
@@ -678,13 +665,10 @@ export function OnboardingPage() {
         <div className="card">
           <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
             <h3 className="mb-0">4. Class Timetable</h3>
-            <label className="btn s g cursor-pointer">
-              Upload CSV
-              <input type="file" accept=".csv" className="hidden" onChange={uploadTimetableCsv} />
-            </label>
+            <TimetableUpload onSaved={loadSaved} label="Upload / scan timetable" />
           </div>
           <p className="mut text-xs mb-3">
-            Add your weekly class slots (or upload CSV with columns: <code>day,start_time,end_time,label</code>).
+            Add your weekly class slots, or upload your timetable as a photo (printed or handwritten), PDF, Word, Excel or CSV. You check every row before it is saved.
           </p>
 
           <div className="grid gap-2 mb-3">

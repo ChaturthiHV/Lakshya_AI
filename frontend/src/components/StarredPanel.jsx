@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
 import { forgetStar, useStarKeys } from '../stars'
-import { CleanText, ExplainCard, NODE_PALETTE } from '../ui'
+import { CleanText, ExplainCard, Icon, NODE_PALETTE } from '../ui'
 
 const FILTERS = [
   ['ALL', 'All starred'],
@@ -44,7 +44,7 @@ function Card({ item, onUnstar, showWhere }) {
           ) : null}
         </div>
         <button type="button" className="btn s no-pdf" style={{ background: '#ffd43b', color: '#0e1a4f' }} onClick={() => onUnstar(item)}>
-          ★ Unstar
+          <Icon name="star" fill /> Unstar
         </button>
       </div>
 
@@ -174,7 +174,7 @@ export function StarredPanel({ subject, module, only, heading }) {
   return (
     <div className="card grid gap-4">
       <div>
-        <h3 className="mb-0">★ Starred {heading || (module ? `· Chapter ${module.module_number}` : `· ${subject?.code || 'Subject'}`)}</h3>
+        <h3 className="mb-0"><Icon name="star" fill style={{ color: '#f5b400' }} /> Starred {heading || (module ? `· Chapter ${module.module_number}` : `· ${subject?.code || 'Subject'}`)}</h3>
         <small className="mut">
           Doubts, quiz questions and flashcards you starred to revise later. Clearing your history never removes starred items.
         </small>
@@ -190,7 +190,7 @@ export function StarredPanel({ subject, module, only, heading }) {
 
       {!shown.length ? (
         <p className="text-sm mut mb-0">
-          Nothing starred yet. Tap the ☆ star on a doubt answer, a flashcard or a quiz question review to save it here.
+          Nothing starred yet. Tap the star on a doubt answer, a flashcard or a quiz question review to save it here.
         </p>
       ) : (
         <div className="grid gap-3">

@@ -64,13 +64,41 @@ def test_extending_a_task_pushes_later_ones():
     assert _start(ext, 2) == _start(base, 2) + 30
 
 
-def test_task_is_split_around_a_meal_not_cut():
+def test_task_is_never_cut_by_a_meal():
     d = _day({"lunch_time": "09:00"})  # free 07:35-09:00 (85 min), lunch, then free again
     res = fill_free_slots_with_tasks(d, [_task(1, "Long study", 120, 9)], buffer_minutes=0)
     parts = sorted((b.start_min, b.end_min, b.title) for b in res["blocks"] if b.meta.get("task", {}).get("id") == 1)
-    assert len(parts) == 2 and parts[1][2] == "Long study (cont.)"
-    assert sum(e - s for s, e, _ in parts) == 120
-    assert parts[0][1] <= hhmm_to_min("09:00") and parts[1][0] >= hhmm_to_min("09:45")
+    assert sum(e - s for s, e, _ in parts) == 120  # nothing is silently dropped
+    lunch = (hhmm_to_min("09:00"), hhmm_to_min("09:45"))
+    assert all(e <= lunch[0] or s >= lunch[1] for s, e, _ in parts)  # nothing overlaps lunch
+    assert not res["unplaced_tasks"]
+
+
+def test_tasks_stay_whole_when_a_slot_can_hold_them():
+    d = _day({"lunch_time": "09:00"})
+    res = fill_free_slots_with_tasks(d, [_task(1, "Deep work", 90, 9)], buffer_minutes=0)
+    parts = [b for b in res["blocks"] if b.meta.get("task", {}).get("id") == 1]
+    assert len(parts) == 1 and parts[0].end_min - parts[0].start_min == 90
+
+
+def test_best_time_puts_the_top_task_in_the_peak_window_and_rests_after_meals():
+    d = _day()
+    res = fill_free_slots_with_tasks(d, [_task(1, "Hard", 60, 9), _task(2, "Easy", 45, 3)], best_time="evening", buffer_minutes=0)
+    hard = next(b for b in res["blocks"] if b.meta.get("task", {}).get("id") == 1)
+    assert 1020 <= hard.start_min < 1260  # evening peak
+    for m in d["meal_ends"]:
+        for b in res["blocks"]:
+            if b.layer.startswith("L7_study"):
+                assert not (m <= b.start_min < m + 20)  # no study right after a meal
+
+
+def test_unsaved_routine_invents_no_meals_or_travel():
+    from app.services.scheduler import build_day_layers
+
+    r = {"saved": False, "wake_time": "06:30", "sleep_time": "22:30"}
+    d = build_day_layers(date(2026, 12, 7), r, [{"day_of_week": 0, "start_time": "09:00", "end_time": "10:00", "label": "DBMS"}], [], [])
+    assert not [b for b in d["fixed_blocks"] if b.layer in ("L2_routine", "L3_travel")]
+    assert d["routine_saved"] is False
 
 
 def test_now_keeps_running_task_and_moves_overdue_ones_forward():
@@ -128,6 +156,15 @@ def test_routine_setup_defaults_and_validation(db_and_client):
     assert client.put("/api/student/planning/routine", headers=h, json={**body, "lunch_time": "25:99"}).status_code == 422
 
 
+def _mins(tl, task_id):
+    return sum(b["duration_min"] for b in tl["blocks"] if b["task_id"] == task_id)
+
+
+def _overlaps(tl):
+    study = sorted((b["start_min"], b["end_min"]) for b in tl["blocks"] if b["layer"] not in ("L0_free",))
+    return any(a[1] > b[0] for a, b in zip(study, study[1:]))
+
+
 def test_done_early_and_extend_through_the_api(db_and_client):
     client, _ = db_and_client
     h = _login(client, "ananya@lakshya.edu", "Student@123")
@@ -152,15 +189,15 @@ def test_done_early_and_extend_through_the_api(db_and_client):
 
     ext = client.post(f"/api/student/planning/tasks/{first}/extend", headers=h, json={"extra_minutes": 30}).json()
     assert ext["duration_minutes"] == 90 and ext["shifted"] >= 1
-    s1, _ = starts()
-    assert s1[second] == s0[second] + 30
+    s1, tl1 = starts()
+    assert _mins(tl1, first) == 90 and _mins(tl1, second) == 60  # the extended task is placed in full, the other is untouched
+    assert not _overlaps(tl1)
 
     done = client.put(f"/api/student/planning/tasks/{first}/checkin", headers=h, json={"status": "done", "actual_minutes": 20}).json()
     assert done["status"] == "done" and done["end_time"] is not None
-    s2, _ = starts()
-    assert s2[second] < s1[second]                                # finished fast: next task moved up
-    # (on a free day it starts exactly when the first ended - see the unit test; here a class sits right after,
-    #  so it moves to the next usable slot)
+    s2, tl2 = starts()
+    assert _mins(tl2, first) == 20 and _mins(tl2, second) == 60   # finished fast: the real 20 minutes are kept
+    assert not _overlaps(tl2)
 
     assert client.post(f"/api/student/planning/tasks/{first}/extend", headers=h, json={"extra_minutes": 15}).status_code == 400
     assert client.put(f"/api/student/planning/tasks/{first}/checkin", headers=h, json={"status": "pending"}).json()["status"] == "pending"

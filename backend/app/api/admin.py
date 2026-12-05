@@ -1086,18 +1086,29 @@ def admin_get_college_calendar(admin: User = Depends(require_admin), db: Session
 
 @router.post("/calendar/upload-preview")
 async def admin_upload_calendar_preview(file: UploadFile = File(...), admin: User = Depends(require_admin)):
+    """Admin calendar upload: PDF, Word, Excel, CSV, ICS or a photo/scan (printed or handwritten)."""
+    from ..services.doc_reader import UnsupportedDocument
+    from ..services.upload_pipeline import calendar_rows_from_upload
+
     data = await file.read()
-    fname = (file.filename or "").lower()
-    if fname.endswith(".ics"):
-        return {"rows": parse_ics_bytes(data)}
-    if fname.endswith(".csv"):
-        return {"rows": parse_calendar_csv_bytes(data)}
-    if fname.endswith(".pdf"):
-        txt = extract_text_from_pdf_bytes(data)
-        ext = await extract_calendar_events_with_ai(True, raw_text=txt)
-        return {"rows": [validate_calendar_row(r) for r in ext]}
-    ext = await extract_calendar_events_with_ai(True, image_bytes=data)
-    return {"rows": [validate_calendar_row(r) for r in ext]}
+    try:
+        rows, _text, notes = await calendar_rows_from_upload(data, file.filename or "", True)
+    except UnsupportedDocument as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    return {"rows": [r if "valid" in r else validate_calendar_row(r) for r in rows], "notes": notes}
+
+
+@router.post("/section-timetable/upload-preview")
+async def admin_section_timetable_preview(file: UploadFile = File(...), admin: User = Depends(require_admin)):
+    """Read a section timetable from PDF, Word, Excel, CSV or a photo; the admin reviews, then adds slots one by one or in bulk."""
+    from ..services.doc_reader import UnsupportedDocument
+    from ..services.upload_pipeline import timetable_from_upload
+
+    data = await file.read()
+    try:
+        return await timetable_from_upload(data, file.filename or "", True)
+    except UnsupportedDocument as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
 
 
 @router.post("/calendar/publish")

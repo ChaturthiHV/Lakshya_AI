@@ -5,7 +5,7 @@ import { QuizRunner } from '../components/QuizRunner'
 import { ChapterHistory } from '../components/ChapterHistory'
 import { StarButton } from '../components/StarButton'
 import { StarredPanel } from '../components/StarredPanel'
-import { AIBox, AIStatus, Bar, Empty, ExplainCard, Modal } from '../ui'
+import { AIBox, AIStatus, Bar, Empty, ExplainCard, Icon, Modal } from '../ui'
 
 const CARD_TYPE_LABEL = {
   qa: 'Question',
@@ -43,7 +43,7 @@ const CHAPTER_TABS = [
   { label: 'Flashcards', tab: 1, mode: 'flashcards' },
   { label: 'Quiz', tab: 2 },
   { label: 'Chapter History', tab: 4 },
-  { label: '★ Starred', tab: 5 },
+  { label: 'Starred', tab: 5 },
 ]
 
 export function StudyPage() {
@@ -341,7 +341,7 @@ export function StudyPage() {
               Question Bank &amp; Mock Paper
             </button>
             <button type="button" className={subTab === 'starred' ? 'on' : ''} onClick={() => setSubTab('starred')}>
-              ★ Starred
+              <Icon name="star" fill /> Starred
             </button>
             <button type="button" className={subTab === 'quizhist' ? 'on' : ''} onClick={() => setSubTab('quizhist')}>
               Quiz History
@@ -488,7 +488,7 @@ export function StudyPage() {
                         runExplain(activeMod, tp)
                       }}
                     >
-                      ✦ Explain {tp}
+                      <Icon name="sparkles" /> Explain {tp}
                     </button>
                   ))}
                 </div>

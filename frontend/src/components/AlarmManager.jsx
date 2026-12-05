@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { Icon } from '../ui'
 import { api } from '../api'
 import { getAlarmSettings, istNow, setAlarmSettings, speak, startRing, stopRing, unlockAudio } from '../alarmSettings'
 
@@ -143,7 +144,7 @@ export function AlarmManager() {
       {active.map((a) => (
         <div key={a.id} className="card grid gap-2" style={{ border: '2px solid var(--bad)', boxShadow: '0 10px 30px rgba(0,0,0,.25)' }}>
           <div>
-            <b className="block text-base">⏰ {a.title}</b>
+            <b className="block text-base"><Icon name="alarm" size={18} /> {a.title}</b>
             <small className="mut">{a.sub}</small>
           </div>
           <div className="flex flex-wrap gap-2">

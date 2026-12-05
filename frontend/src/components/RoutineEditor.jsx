@@ -70,7 +70,7 @@ export function RoutineEditor({ profiles, toast, onSaved }) {
         {kind === 'college_day' && 'Days with classes. Your class timetable is added on top of this.'}
         {kind === 'weekend' && 'Saturday and Sunday.'}
         {kind === 'holiday' && 'Days marked as a holiday or fest in your calendar, with lunch and meals at home.'}
-        {!f.saved && ' These are the default times. Change what is different for you, or just save to keep them.'}
+        {!f.saved && ' Nothing is saved yet. Enter your own times and save.'}
       </small>
 
       <div className="grid gap-2">

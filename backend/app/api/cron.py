@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..models import TaskItem
-from ..services.jobs_feed import goals_in_use, run_link_checker, sync_adzuna_jobs, sync_ai_openings
+from ..services import opportunities_feed
+from ..services.jobs_feed import goals_in_use, run_link_checker, sync_ai_openings
 from ..services.scheduler import today_ist
 
 router = APIRouter(prefix="/api/cron", tags=["cron"])
@@ -22,9 +23,16 @@ def _verify_cron_secret(x_cron_secret: str = Header(default="")):
 
 @router.post("/daily-jobs")
 async def cron_daily_jobs(_: None = Depends(_verify_cron_secret), db: Session = Depends(get_db)):
-    adzuna = await sync_adzuna_jobs(db)
     ai = await sync_ai_openings(db, goals_in_use(db))
-    return {"adzuna": adzuna, "ai_openings": ai}
+    return {"ai_openings": ai}
+
+
+@router.post("/hourly")
+async def cron_hourly(_: None = Depends(_verify_cron_secret), db: Session = Depends(get_db)):
+    """Every hour: new free courses, project ideas, internships and off-campus jobs for the goals and skills students need, links verified."""
+    goal_names, gap_skills = opportunities_feed.pool_focus(db)
+    free = await opportunities_feed.refresh_all(db, goal_names, focus_skills=gap_skills)
+    return {"free_opportunities": free}
 
 
 @router.post("/daily-reschedule")

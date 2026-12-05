@@ -12,7 +12,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import inspect, text
 
-from .api import admin, admin_manage, auth, cron, student_academic, student_career, student_history, student_planning
+from .api import admin, admin_manage, auth, cron, student_academic, student_career, student_history, student_opportunities, student_planning
 from .api.deps import limiter
 from .core.config import get_settings
 from .core.database import Base, SessionLocal, engine
@@ -60,6 +60,11 @@ async def lifespan(_app: FastAPI):
                 conn.execute(text("ALTER TABLE drives ADD COLUMN skills_text JSON NOT NULL DEFAULT '[]'"))
             if "other_skills_text" not in dcols:
                 conn.execute(text("ALTER TABLE drives ADD COLUMN other_skills_text JSON NOT NULL DEFAULT '[]'"))
+    if "task_items" in insp.get_table_names():
+        tcols = {c["name"] for c in insp.get_columns("task_items")}
+        if "fixed" not in tcols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE task_items ADD COLUMN fixed BOOLEAN NOT NULL DEFAULT 0"))
     if "subject_resources" in insp.get_table_names():
         rcols = {c["name"] for c in insp.get_columns("subject_resources")}
         if "url" not in rcols:
@@ -149,6 +154,7 @@ def create_app() -> FastAPI:
     app.include_router(student_academic.router)
     app.include_router(student_career.router)
     app.include_router(student_planning.router)
+    app.include_router(student_opportunities.router)
     app.include_router(student_history.router)
     app.include_router(admin.router)
     app.include_router(admin_manage.router)

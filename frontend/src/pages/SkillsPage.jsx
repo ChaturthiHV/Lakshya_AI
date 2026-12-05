@@ -7,7 +7,7 @@ import { useApp } from '../context/AppContext'
 import { QuizRunner } from '../components/QuizRunner'
 import { StarButton } from '../components/StarButton'
 import { StarredPanel } from '../components/StarredPanel'
-import { Bar, Empty, GapSkills, Modal } from '../ui'
+import { Bar, Empty, GapSkills, Icon, Modal } from '../ui'
 
 /**
  * Skills & gap.
@@ -164,10 +164,10 @@ export function SkillsPage() {
   }
 
   const openCareerTools = (names, goalId) => {
-    const p = new URLSearchParams({ tab: '3' })
+    const p = new URLSearchParams()
     if (names.length) p.set('focus', names.join(','))
     if (goalId) p.set('goal', String(goalId))
-    navigate(`/jobs?${p.toString()}`)
+    navigate(`/courses?${p.toString()}`)
   }
 
   // One star button for a reviewed question (used after a quiz and in history review)
@@ -200,7 +200,7 @@ export function SkillsPage() {
         return {
           id: String(n.id),
           position: { x: n.x, y: n.y },
-          data: { label: `${isKnown ? '✓ ' : isReady ? '→ ' : '🔒 '}${n.name}${isReady ? ' (next)' : ''}` },
+          data: { label: `${isKnown ? '✓ ' : isReady ? '→ ' : 'Locked: '}${n.name}${isReady ? ' (next)' : ''}` },
           style: {
             border: `2px ${n.locked ? 'dashed' : 'solid'} ${isKnown ? '#00a86b' : isReady ? '#0e1a4f' : '#f0436a'}`,
             borderRadius: 8,
@@ -476,7 +476,7 @@ export function SkillsPage() {
               <div className="flex flex-wrap gap-2">
                 <span className="clean-chip ok">✓ Known ({roadmap?.summary?.known_count ?? 0})</span>
                 <span className="clean-chip warn">→ Ready next ({roadmap?.summary?.ready_next_count ?? 0})</span>
-                <span className="clean-chip bad">🔒 Needs a prerequisite ({roadmap?.summary?.locked_count ?? 0})</span>
+                <span className="clean-chip bad"><Icon name="lock" size={13} /> Needs a prerequisite ({roadmap?.summary?.locked_count ?? 0})</span>
               </div>
             </div>
           </div>
