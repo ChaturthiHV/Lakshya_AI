@@ -595,58 +595,13 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onStretch, onRo
             </g>
           )}
 
-          {/* grips: every study task shows a handle at its start and at its end, ready to drag without selecting it first */}
-          {Object.entries(spans).map(([id, sp]) => {
-            const tb = blocks.find((x) => x.task_id === Number(id))
-            if (!tb || tb.task_status === 'done' || (drag && drag.id === tb.task_id) || (selected?.kind === 'task' && selected.id === tb.task_id)) return null
-            const a0 = minToDeg(sp.s)
-            const a1 = minToDeg(sp.e)
-            const inset = 3.2
-            if (a1 - a0 < 12) return null // shorter than ~48 min: select it to get the bigger handles
-            const col = blockColor(tb)
-            return [['start', a0 + inset, 'Drag to change the start time'], ['end', a1 - inset, 'Drag to change the end time']].map(([mode, a, label]) => {
-              const [x, y] = pt((R_BLOCK + R_BLOCK_IN) / 2, a)
-              return (
-                <g key={`${id}-${mode}`} style={{ cursor: 'ew-resize', touchAction: 'none' }} onPointerDown={(ev) => beginDrag(ev, tb, mode)}>
-                  <circle cx={x} cy={y} r="14" fill="transparent" />
-                  <circle cx={x} cy={y} r="7.5" fill="#ffffff" stroke={col} strokeWidth="2.5" filter="url(#lift)" />
-                  <path d={mode === 'start' ? 'M1.8 -3.4 L-1.8 0 L1.8 3.4' : 'M-1.8 -3.4 L1.8 0 L-1.8 3.4'} transform={`translate(${x} ${y}) rotate(${a})`} fill="none" stroke={col} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-                  <title>{label}</title>
-                </g>
-              )
-            })
-          })}
-
-          {/* resize handles: study task (both ends) */}
+          {/* the < > resize handles appear only on the task you click, never on all of them by default */}
           {handleBlock && handleBlock.b &&
             [['start', handleBlock.s], ['end', handleBlock.e]].map(([mode, m]) =>
               handle(mode, mode, m, (ev) => beginDrag(ev, handleBlock.b, mode), mode === 'start' ? 'Drag to change the start time' : 'Drag to change the end time', (R_BLOCK + R_BLOCK_IN) / 2, blockColor(handleBlock.b)),
             )}
 
-          {/* grips on every routine block (sleep, bath, meals, free time): drag either end */}
-          {blocks.map((rb, ri) => {
-            const ed = routineEditOf(rb)
-            if (!ed || (selRoutine && blockKey(selRoutine) === blockKey(rb)) || (stretch && stretch.key === blockKey(rb))) return null
-            const a0 = minToDeg(rb.start_min)
-            const a1 = minToDeg(rb.end_min)
-            if (a1 - a0 < 12) return null // shorter than ~48 min: tap it to get the bigger handles
-            const col = blockColor(rb)
-            return [['start', a0 + 3.2, 'Drag to change the start time'], ['end', a1 - 3.2, 'Drag to change the end time']]
-              .filter(([mode]) => ed[mode])
-              .map(([mode, a, label]) => {
-                const [x, y] = pt((R_BLOCK + R_BLOCK_IN) / 2, a)
-                return (
-                  <g key={`r${ri}-${mode}`} style={{ cursor: 'ew-resize', touchAction: 'none' }} onPointerDown={(ev) => beginRoutine(ev, rb, mode)}>
-                    <circle cx={x} cy={y} r="14" fill="transparent" />
-                    <circle cx={x} cy={y} r="7.5" fill="#ffffff" stroke={col} strokeWidth="2.5" filter="url(#lift)" />
-                    <path d={mode === 'start' ? 'M1.8 -3.4 L-1.8 0 L1.8 3.4' : 'M-1.8 -3.4 L1.8 0 L-1.8 3.4'} transform={`translate(${x} ${y}) rotate(${a})`} fill="none" stroke={col} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-                    <title>{label}</title>
-                  </g>
-                )
-              })
-          })}
-
-          {/* big handles on the selected routine block: both ends */}
+          {/* same for a routine block (sleep, bath, meals, free time): handles only while it is selected */}
           {!handleBlock && selRoutine && (() => {
             const ed = routineEditOf(selRoutine)
             const live = stretch && stretch.key === blockKey(selRoutine)

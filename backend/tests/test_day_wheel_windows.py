@@ -11,6 +11,17 @@ def _sunday():
     return (d + timedelta(days=(6 - d.weekday()) % 7)).isoformat()  # a weekend day: no classes in the way
 
 
+def _bare(Session, email="ananya@lakshya.edu"):
+    """A student who has not answered the routine questions yet: the wheel holds only the timetable and their own tasks."""
+    from app.models import DailyRoutineProfile, User
+
+    db = Session()
+    uid = db.query(User).filter(User.email == email).one().id
+    db.query(DailyRoutineProfile).filter(DailyRoutineProfile.user_id == uid).delete()
+    db.commit()
+    db.close()
+
+
 def _starts(client, h, day):
     tl = client.get(f"{P}/day/{day}", headers=h).json()
     return {b["task_id"]: (b["start_hhmm"], b["end_hhmm"]) for b in tl["blocks"] if b.get("task_id")}, tl
@@ -24,18 +35,22 @@ def test_move_resize_add_release_and_conflicts(db_and_client):
     base, _ = _starts(client, h, day)
     assert set(ids) <= set(base)
 
-    # put T0 at 16:00-18:00: it stays there, resized to 2h
-    r = client.put(f"{P}/tasks/{ids[0]}/window", headers=h, json={"start_time": "16:00", "end_time": "18:00"})
+    # the routine is fixed time: a task cannot sit on top of Evening snacks (17:30-17:50)
+    r = client.put(f"{P}/tasks/{ids[0]}/window", headers=h, json={"start_time": "17:00", "end_time": "18:00"})
+    assert r.status_code == 400 and "Evening snacks" in r.text
+
+    # put T0 at 15:00-17:00: it stays there, resized to 2h
+    r = client.put(f"{P}/tasks/{ids[0]}/window", headers=h, json={"start_time": "15:00", "end_time": "17:00"})
     assert r.status_code == 200, r.text
     after, tl = _starts(client, h, day)
-    assert after[ids[0]] == ("16:00", "18:00")
+    assert after[ids[0]] == ("15:00", "17:00")
     blk = next(b for b in tl["blocks"] if b["task_id"] == ids[0])
     assert blk["fixed"] is True
     # the others flowed around it: nothing overlaps the fixed window
     for tid in ids[1:]:
         if tid in after:
             s, e = after[tid]
-            assert e <= "16:00" or s >= "18:00"
+            assert e <= "15:00" or s >= "17:00"
 
     # add a new task at an exact time
     r = client.post(f"{P}/tasks", headers=h, json={"title": "Gym", "scheduled_date": day, "start_time": "10:00", "end_time": "11:30"})
@@ -127,14 +142,15 @@ def test_every_task_extends_and_reduces_at_both_ends(db_and_client):
 
     for placed in (False, True):
         tid = client.post(f"{P}/tasks", headers=h, json={"title": f"Any{placed}", "scheduled_date": day, "duration_minutes": 60}).json()["id"]
-        if placed:  # right before Evening snacks (17:30): growing the end runs into the meal and must still work
+        if placed:  # right before Evening snacks (17:30): a meal cannot move, so growing the end stops there
             assert client.put(f"{P}/tasks/{tid}/window", headers=h, json={"start_time": "16:30", "end_time": "17:30"}).status_code == 200
         s0, e0 = (int(x[:2]) * 60 + int(x[3:]) for x in span(tid))
         mins = lambda t: int(t[:2]) * 60 + int(t[3:])
         a, b = (mins(x) for x in span(tid))
         ext(tid, 15, "end")
         a2, b2 = (mins(x) for x in span(tid))
-        assert (a2, b2 - a2) == (a, b - a + 15)
+        grow = 0 if placed else 15  # a task that ends where the meal starts cannot grow into it
+        assert (a2, b2 - a2) == (a, b - a + grow)
         ext(tid, 15, "start")
         a3, b3 = (mins(x) for x in span(tid))
         assert (a3, b3) == (a2 - 15, b2)
@@ -161,8 +177,9 @@ def test_clear_tasks_and_no_default_blocks(db_and_client):
 
 
 def test_wheel_is_empty_except_timetable_and_own_tasks_and_times_are_free(db_and_client):
-    """No sleep, meals, bath, travel or free-time blocks. A task can sit at any hour and stretch or shrink at both ends."""
-    client, _ = db_and_client
+    """Before a routine is saved: no sleep, meals, bath, travel or free-time blocks. A task can sit at any hour and stretch or shrink at both ends."""
+    client, Session = db_and_client
+    _bare(Session)
     h = _login(client)
     day = _sunday()
     tl = client.get(f"{P}/day/{day}", headers=h).json()
@@ -207,7 +224,8 @@ def test_add_task_by_text_in_english_and_native_digits_saves_nothing(db_and_clie
     r = rules_parse_task("ಓಎಸ್ ಓದು at ೫ pm for 2 hours", today)  # Kannada words, Kannada digit
     assert r["start_time"] == "17:00" and r["end_time"] == "19:00"
 
-    client, _ = db_and_client
+    client, Session = db_and_client
+    _bare(Session)
     h = _login(client)
     res = client.post(f"{P}/planner/add-task/parse", headers=h, json={"text": "Maths assignment today at 9 am for 1 hour"})
     assert res.status_code == 200, res.text
@@ -216,7 +234,8 @@ def test_add_task_by_text_in_english_and_native_digits_saves_nothing(db_and_clie
 
 
 def test_free_time_life_events_never_show(db_and_client):
-    client, _ = db_and_client
+    client, Session = db_and_client
+    _bare(Session)
     h = _login(client)
     day = _sunday()
     r = client.post(f"{P}/planner/apply", headers=h, json={"changes": [{"type": "busy", "title": "Free time", "start_date": day, "end_date": day, "start_time": "10:00", "end_time": "11:00", "reason": "x"}]})

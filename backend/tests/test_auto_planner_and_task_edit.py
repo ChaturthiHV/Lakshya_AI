@@ -206,7 +206,9 @@ def test_ai_plan_respects_unwell_days_and_the_daily_cap(db_and_client):
     for d in body["days"]:
         tl = client.get(f"{P}/day/{d['date']}", headers=h).json()
         assert tl["used_study_minutes"] <= max(cap, 480)
-        assert not tl["unplaced_tasks"]  # nothing the planner made is left without a time
+        # nothing the planner made is left without a time (a task the student added by hand can miss out on
+        # today when little of the day is left, so only the planner's own tasks are checked)
+        assert not [u for u in tl["unplaced_tasks"] if u.get("source") == "ai"]
 
 
 # ---------- the week before an internal, and skill time that moves ----------

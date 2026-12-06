@@ -65,6 +65,7 @@ def test_flashcards_mixed_types_and_real_fallback(fake_cache, monkeypatch):
         {"card_type": "cloze", "front": "A stack follows _____ order", "back": "LIFO", "mnemonic": "m", "topic": "Stack"},
         {"front": "x", "back": "too short front is dropped"},
     ]})
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)  # pytest sets it, which skips AI by design: this test fakes the model
     r = run(ai.generate_module_flashcards(None, True, 1, 1, "DS", ["Stack"], "A stack follows last in first out order always.", count=5))
     assert r["ai_used"] and len(r["flashcards"]) == 1 and r["flashcards"][0]["tip"] == "m"
     _no_llm(monkeypatch)

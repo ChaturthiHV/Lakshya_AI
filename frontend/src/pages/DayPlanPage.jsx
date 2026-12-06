@@ -338,6 +338,73 @@ export function DayPlanPage() {
     load()
   }
 
+  // sleep, meals, bath, free time, travel, classes, busy blocks and calendar events: remove or change any of them
+  const blockOps = {
+    remove: async (b, scope = 'day') => {
+      const what = scope === 'always' ? `Remove "${b.title}" from your routine on every day like this?` : `Remove "${b.title}" for ${dateStr === today ? 'today' : 'this day'}? You can put it back.`
+      if (!window.confirm(what)) return
+      try {
+        const res = await api('/api/student/planning/routine-item/remove', { method: 'POST', body: { date_str: dateStr, title: b.title, scope } })
+        setSel(null)
+        toast(res.note)
+      } catch (ex) {
+        toast(ex.message)
+      }
+      load()
+    },
+    restore: async (title) => {
+      try {
+        const res = await api('/api/student/planning/routine-item/restore', { method: 'POST', body: { date_str: dateStr, title } })
+        toast(res.note)
+      } catch (ex) {
+        toast(ex.message)
+      }
+      load()
+    },
+    cancelClass: async (b) => {
+      if (!window.confirm(`Skip "${b.title}" ${dateStr === today ? 'today' : 'on this day'}? Your weekly timetable stays the same.`)) return
+      try {
+        await api('/api/student/planning/timetable/exceptions', { method: 'POST', body: { date_str: dateStr, action: 'cancelled', start_time: hhmmOf(b.start_min), end_time: hhmmOf(b.end_min), label: String(b.title || 'Class').slice(0, 150) } })
+        setSel(null)
+        toast('Class skipped for the day')
+      } catch (ex) {
+        toast(ex.message)
+      }
+      load()
+    },
+    editLife: async (id, patch) => {
+      try {
+        const res = await api(`/api/student/planning/life-events/${id}`, { method: 'PUT', body: patch })
+        toast(res.note)
+      } catch (ex) {
+        toast(ex.message)
+      }
+      load()
+    },
+    deleteLife: async (b) => {
+      if (!window.confirm(`Delete "${b.title}"?`)) return
+      try {
+        const res = await api(`/api/student/planning/life-events/${b.life_event_id}`, { method: 'DELETE' })
+        setSel(null)
+        toast(res.note)
+      } catch (ex) {
+        toast(ex.message)
+      }
+      load()
+    },
+    deleteEvent: async (b) => {
+      if (!window.confirm(`Delete "${b.title}" from your calendar?`)) return
+      try {
+        await api(`/api/student/planning/calendar/events/${b.event_id}`, { method: 'DELETE' })
+        setSel(null)
+        toast('Calendar event deleted')
+      } catch (ex) {
+        toast(ex.message)
+      }
+      load()
+    },
+  }
+
   const deleteTask = async (taskId, title) => {
     if (!window.confirm(`Delete "${title}"? The tasks after it move up into the gap.`)) return
     try {
@@ -593,6 +660,7 @@ export function DayPlanPage() {
             canUndo={!!lastMove}
             onEdit={editTask}
             onDelete={deleteTask}
+            blockOps={blockOps}
           />
 
           {pullable.length > 0 && (
@@ -983,7 +1051,7 @@ const KIND_OPTIONS = [
   ['learning', 'Self-learning'],
 ]
 
-function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRoutineResize, onAdd, onRelease, onDone, onUndone, onExtend, onTomorrow, onUndo, canUndo, onEdit, onDelete }) {
+function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRoutineResize, onAdd, onRelease, onDone, onUndone, onExtend, onTomorrow, onUndo, canUndo, onEdit, onDelete, blockOps }) {
   const nowM = timeline.now_minutes
   const pending = tasks.filter((t) => t.status !== 'done')
   // with nothing selected, focus on what is happening now or what comes next
@@ -1002,6 +1070,9 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
   const [editing, setEditing] = useState(false) // renaming the selected task
   const [eTitle, setETitle] = useState('')
   const [eKind, setEKind] = useState('academic')
+  const [eMin, setEMin] = useState('')
+  const [eDate, setEDate] = useState('')
+  const [lTitle, setLTitle] = useState('') // renaming a busy block
   // add by text or voice
   const [say, setSay] = useState('')
   const [lang, setLang] = useState('en-IN')
@@ -1018,6 +1089,7 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
     if (infoB) {
       setRFrom(hhmmOf(Math.min(1439, infoB.start_min)))
       setRTo(hhmmOf(Math.min(1439, infoB.end_min)))
+      setLTitle(String(infoB.title || '').replace(/^(Life event|Low-energy \/ Unwell): /, ''))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [infoB?.layer, infoB?.title, infoB?.start_min, infoB?.end_min])
@@ -1191,6 +1263,7 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
   )
 
   let body
+  let actions = null // edit / delete buttons for a tapped sleep, meal, class, busy block...
   let accent = 'var(--ln)'
 
   if (task && block) {
@@ -1221,6 +1294,8 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
               onClick={() => {
                 setETitle(task.title)
                 setEKind(block.task_kind || 'academic')
+                setEMin(String(task.minutes))
+                setEDate(dateStr)
                 setEditing((v) => !v)
               }}
             >
@@ -1244,13 +1319,31 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
                 ))}
               </select>
             </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="font-semibold text-xs">
+                Length (min)
+                <input type="number" min="5" max="720" step="5" value={eMin} onChange={(e) => setEMin(e.target.value)} style={{ width: 96 }} />
+              </label>
+              <label className="font-semibold text-xs">
+                Day
+                <input type="date" value={eDate} onChange={(e) => setEDate(e.target.value)} style={{ width: 150 }} />
+              </label>
+            </div>
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
                 className="btn s"
-                disabled={!eTitle.trim() || (eTitle.trim() === task.title && eKind === (block.task_kind || 'academic'))}
+                disabled={
+                  !eTitle.trim() ||
+                  !(Number(eMin) >= 5) ||
+                  !eDate ||
+                  (eTitle.trim() === task.title && eKind === (block.task_kind || 'academic') && Number(eMin) === task.minutes && eDate === dateStr)
+                }
                 onClick={() => {
-                  onEdit(task.id, { title: eTitle.trim(), kind: eKind })
+                  const patch = { title: eTitle.trim(), kind: eKind }
+                  if (Number(eMin) !== task.minutes) patch.duration_minutes = Math.round(Number(eMin))
+                  if (eDate !== dateStr) patch.scheduled_date = eDate
+                  onEdit(task.id, patch)
                   setEditing(false)
                 }}
               >
@@ -1260,7 +1353,7 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
                 Cancel
               </button>
             </div>
-            <small className="mut">To change the time, drag it on the wheel or use the buttons below.</small>
+            <small className="mut">To change the time of day, drag it on the wheel or use the buttons below. Choosing another day lets Lakshya find the time there.</small>
           </div>
         )}
 
@@ -1379,6 +1472,63 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
   } else if (sel?.kind === 'info') {
     accent = blockColor(sel.block)
     const ib = infoB
+    const routineLike = ['L1_sleep', 'L2_routine', 'L3_travel', 'L2_latenight'].includes(ib.layer)
+    const alwaysOk = ib.layer === 'L2_routine' && ['Bath & get ready', 'Breakfast', 'Lunch', 'Evening snacks', 'Dinner', 'Free time'].includes(ib.title)
+    if (routineLike) {
+      actions = (
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" className="btn s r" onClick={() => blockOps.remove(ib, 'day')}>
+            Delete for {dateStr === today ? 'today' : 'this day'}
+          </button>
+          {alwaysOk && (
+            <button type="button" className="btn s r" onClick={() => blockOps.remove(ib, 'always')}>
+              Delete from my routine
+            </button>
+          )}
+        </div>
+      )
+    } else if (ib.layer === 'L4_classes') {
+      actions = (
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" className="btn s r" onClick={() => blockOps.cancelClass(ib)}>
+            Skip this class {dateStr === today ? 'today' : 'on this day'}
+          </button>
+        </div>
+      )
+    } else if (ib.layer === 'L6_life' && ib.life_event_id) {
+      actions = (
+        <div className="grid gap-2 p-2.5 rounded-xl border-2" style={{ borderColor: accent }}>
+          <input type="text" value={lTitle} maxLength={200} onChange={(e) => setLTitle(e.target.value)} aria-label="Name" />
+          <div className="flex flex-wrap items-end gap-2 text-sm">
+            <label className="font-semibold text-xs">
+              From
+              <input type="time" value={rFrom} onChange={(e) => setRFrom(e.target.value)} style={{ width: 120 }} />
+            </label>
+            <label className="font-semibold text-xs">
+              To
+              <input type="time" value={rTo} onChange={(e) => setRTo(e.target.value)} style={{ width: 120 }} />
+            </label>
+            <button type="button" className="btn s" disabled={!lTitle.trim() || !rFrom || !rTo || toMin(rTo) <= toMin(rFrom)} onClick={() => blockOps.editLife(ib.life_event_id, { title: lTitle.trim(), start_time: rFrom, end_time: rTo })}>
+              Save
+            </button>
+            <button type="button" className="btn s r" onClick={() => blockOps.deleteLife(ib)}>
+              Delete
+            </button>
+          </div>
+        </div>
+      )
+    } else if (ib.layer === 'L5_calendar' && ib.event_id) {
+      actions =
+        ib.event_scope === 'student' ? (
+          <div className="flex flex-wrap gap-1.5">
+            <button type="button" className="btn s r" onClick={() => blockOps.deleteEvent(ib)}>
+              Delete from my calendar
+            </button>
+          </div>
+        ) : (
+          <small className="mut">This comes from your college calendar, so only your college can change it. You can add your own event instead.</small>
+        )
+    }
     body = (
       <div className="grid gap-2">
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1389,6 +1539,7 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
             </small>
           </div>
         </div>
+        {actions}
         {infoEdit && (
           <>
             <div className="flex flex-wrap items-end gap-2 text-sm">
@@ -1431,6 +1582,16 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
   return (
     <div className="card" style={{ borderLeft: `8px solid ${accent}` }}>
       {body}
+      {(timeline.hidden_items || []).length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <small className="font-bold mut">Removed for {dateStr === today ? 'today' : 'this day'}:</small>
+          {timeline.hidden_items.map((t) => (
+            <button key={t} type="button" className="btn s g" onClick={() => blockOps.restore(t)}>
+              ↶ Put back {t}
+            </button>
+          ))}
+        </div>
+      )}
       {sel && (
         <div className="mt-2 flex gap-2 justify-end">
           <button type="button" className="btn s g" onClick={() => setSel(null)}>

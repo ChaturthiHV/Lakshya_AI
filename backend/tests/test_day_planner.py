@@ -185,8 +185,8 @@ def test_done_early_and_extend_through_the_api(db_and_client):
 
     s0, tl = starts()
     assert tl["routine_kind"] == "college_day"
-    # the wheel holds only the timetable and the student's own tasks: no sleep, meals, travel or free-time blocks
-    assert {b["layer"] for b in tl["blocks"]} <= {"L4_classes", "L5_calendar", "L6_life", "L7_study_academic", "L7_study_career", "L7_study_learning"}
+    # the demo student has saved a routine, so sleep, meals and travel are real fixed blocks next to the timetable and the tasks
+    assert {b["layer"] for b in tl["blocks"]} <= {"L1_sleep", "L2_routine", "L3_travel", "L4_classes", "L5_calendar", "L6_life", "L7_study_academic", "L7_study_career", "L7_study_learning"}
     first, second = sorted(ids, key=lambda i: s0[i])
 
     ext = client.post(f"/api/student/planning/tasks/{first}/extend", headers=h, json={"extra_minutes": 30}).json()

@@ -1720,6 +1720,25 @@ async def generate_skill_diagnostic_questions(
                     q = bank_by[donor].pop(0)
                     candidates.append({**q, "level": {"easy": 1, "medium": 3, "hard": 4}[b]})
                     have[b] += 1
+        # The bank is finite: after a few retakes every fresh question has been used. Rather than hand back a
+        # short quiz, bring back the oldest earlier questions (shuffled) to fill the gap.
+        if any(have[b] < plan[b] for b in plan):
+            chosen = {q["prompt"].lower() for q in candidates}
+            again_by = {"easy": [], "medium": [], "hard": []}
+            for q in _build_offline_skill_questions(
+                skill_name=skill_name, category=category, count=90, exclude_prompts=set(),
+                attempt_seed=attempt_seed, curated_items=[*(curated or []), *opentdb_qs],
+            ):
+                if q["prompt"].lower() not in chosen:
+                    again_by[_quiz_bucket(q["level"])].append(q)
+            for lst in again_by.values():
+                rng.shuffle(lst)
+            for b in plan:
+                for src in (b, *order[b]):
+                    while have[b] < plan[b] and again_by[src]:
+                        q = again_by[src].pop(0)
+                        candidates.append({**q, "level": {"easy": 1, "medium": 3, "hard": 4}[b]})
+                        have[b] += 1
 
     out: list[dict[str, Any]] = []
     for b in ("easy", "medium", "hard"):

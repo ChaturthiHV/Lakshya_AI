@@ -243,6 +243,7 @@ def build_day_layers(
     college timetable (classes), exams and events the student entered are fixed; the whole 0-24h day is otherwise open.
     """
     r = {**routine, **(per_day_override or {})}
+    hidden = {str(x) for x in (r.get("hidden_items") or [])}  # blocks the student removed for this day (sleep, a meal, travel ...)
     wake_m = hhmm_to_min(r.get("wake_time", "06:30"))
     sleep_m = hhmm_to_min(r.get("sleep_time", "22:30"))
     if bare:
@@ -262,14 +263,19 @@ def build_day_layers(
     if bare:
         pass
     elif late_bedtime:
-        if late_end > 0:
-            blocks.append(TimeBlock(0, late_end, "Still awake (late night)", "L2_latenight"))
-        blocks.append(TimeBlock(late_end, wake_m, "Sleep (night)", "L1_sleep"))
-        fixed_intervals.append((0, wake_m))
+        if late_end > 0 and "Still awake (late night)" not in hidden:
+            # awake until bedtime: this stretch is open, so a task from the evening before can carry on into it
+            blocks.append(TimeBlock(0, late_end, "Still awake (late night)", "L2_latenight", {"non_blocking": True}))
+        if "Sleep (night)" not in hidden:
+            blocks.append(TimeBlock(late_end, wake_m, "Sleep (night)", "L1_sleep"))
+            fixed_intervals.append((late_end, wake_m))
     else:
-        blocks.append(TimeBlock(0, wake_m, "Sleep (morning)", "L1_sleep"))
-        blocks.append(TimeBlock(sleep_m, 1440, "Sleep (night)", "L1_sleep"))
-        fixed_intervals.extend([(0, wake_m), (sleep_m, 1440)])
+        if "Sleep (morning)" not in hidden:
+            blocks.append(TimeBlock(0, wake_m, "Sleep (morning)", "L1_sleep"))
+            fixed_intervals.append((0, wake_m))
+        if "Sleep (night)" not in hidden:
+            blocks.append(TimeBlock(sleep_m, 1440, "Sleep (night)", "L1_sleep"))
+            fixed_intervals.append((sleep_m, 1440))
 
     # Layer 2: Routine (wake/bath/get ready + meals)
     bath_s = hhmm_to_min(r.get("bath_get_ready_start", "06:40"))
@@ -298,7 +304,7 @@ def build_day_layers(
     ]
     # Until the student tells us their routine, nothing is invented: no meals, bath or commute blocks.
     for s, e, title in (routine_items if (routine_saved and not bare) else []):
-        if e > s:
+        if e > s and title not in hidden:
             blocks.append(TimeBlock(s, e, title, "L2_routine"))
             fixed_intervals.append((s, e))
             if title in ("Breakfast", "Lunch", "Evening snacks", "Dinner"):
@@ -314,9 +320,9 @@ def build_day_layers(
             if etype in ("holiday", "fest"):
                 is_holiday = True
                 if not bare:
-                    blocks.append(TimeBlock(wake_m, sleep_m, f"Holiday: {ev['title']}", "L5_calendar", {"non_blocking": True}))
+                    blocks.append(TimeBlock(wake_m, sleep_m, f"Holiday: {ev['title']}", "L5_calendar", {"non_blocking": True, "event_id": ev.get("id"), "event_scope": ev.get("scope")}))
             elif etype in ("theory exam", "practical exam", "lab exam", "internal test"):
-                blocks.append(TimeBlock(540, 720, f"{etype.title()}: {ev['title']}", "L5_calendar"))
+                blocks.append(TimeBlock(540, 720, f"{etype.title()}: {ev['title']}", "L5_calendar", {"event_id": ev.get("id"), "event_scope": ev.get("scope")}))
                 fixed_intervals.append((540, 720))
 
     # Layer 3 & 4: Travel and Classes (only if not holiday and not weekend, unless special working day)
@@ -354,8 +360,9 @@ def build_day_layers(
                 lh = hhmm_to_min(leave_s)
                 if wake_m <= lh and lh + t_to <= first_class:  # the student's own leaving time, when it still gets them there before class
                     ts = lh
-            blocks.append(TimeBlock(ts, ts + t_to, "Travel to college", "L3_travel"))
-            fixed_intervals.append((ts, ts + t_to))
+            if "Travel to college" not in hidden:
+                blocks.append(TimeBlock(ts, ts + t_to, "Travel to college", "L3_travel"))
+                fixed_intervals.append((ts, ts + t_to))
         for cs, ce, label in active_classes:
             blocks.append(TimeBlock(cs, ce, label, "L4_classes"))
             fixed_intervals.append((cs, ce))
@@ -367,8 +374,9 @@ def build_day_layers(
                 if bh - t_from >= last_class:  # the student's own arrival time, when it leaves time to travel after the last class
                     tf_s = bh - t_from
             lbl = "Travel home"
-            blocks.append(TimeBlock(tf_s, tf_s + t_from, lbl, "L3_travel"))
-            fixed_intervals.append((tf_s, tf_s + t_from))
+            if lbl not in hidden:
+                blocks.append(TimeBlock(tf_s, tf_s + t_from, lbl, "L3_travel"))
+                fixed_intervals.append((tf_s, tf_s + t_from))
 
     # Layer 6: Life events
     for le in life_events:
@@ -377,10 +385,10 @@ def build_day_layers(
             le_m = hhmm_to_min(le.get("end_time", "18:00"))
             if le.get("kind") == "unwell":
                 # Keep minimal capacity note; reduce free window
-                blocks.append(TimeBlock(ls, min(le_m, sleep_m), f"Low-energy / Unwell: {le['title']}", "L6_life"))
+                blocks.append(TimeBlock(ls, min(le_m, sleep_m), f"Low-energy / Unwell: {le['title']}", "L6_life", {"life_event_id": le.get("id")}))
                 fixed_intervals.append((ls, min(le_m, sleep_m)))
             else:
-                blocks.append(TimeBlock(ls, le_m, f"Life event: {le['title']}", "L6_life"))
+                blocks.append(TimeBlock(ls, le_m, f"Life event: {le['title']}", "L6_life", {"life_event_id": le.get("id")}))
                 fixed_intervals.append((ls, le_m))
 
     # Layer 7: Free slots between wake_m and sleep_m (Health guard: never touches sleep, meals, or get-ready)

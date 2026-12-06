@@ -1226,3 +1226,60 @@ tr.hid td:not(:last-child) {
 @media (min-width: 1500px) {
   .dp-split { grid-template-columns: minmax(520px, 680px) minmax(0, 1fr); }
 }
+
+/* ---------- scrollbars: slim, rounded, follows the light / dark theme ---------- */
+:root {
+  --sb-track: color-mix(in srgb, var(--ln) 45%, transparent);
+  --sb-thumb: color-mix(in srgb, var(--ac) 55%, var(--ln));
+  --sb-thumb-hover: var(--ac);
+}
+
+* {
+  scrollbar-width: thin; /* Firefox */
+  scrollbar-color: var(--sb-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--sb-track);
+  border-radius: 999px;
+  margin: 4px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, var(--sb-thumb), color-mix(in srgb, var(--sb-thumb) 70%, var(--ac2)));
+  border: 3px solid transparent; /* leaves a gap so the thumb floats inside the track */
+  background-clip: padding-box;
+  border-radius: 999px;
+  min-height: 36px;
+  min-width: 36px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--sb-thumb-hover);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background: var(--ink);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* the sidebar is a white panel in both themes, so it keeps the logo's navy and green */
+aside.lk-side,
+aside.lk-side * {
+  --sb-track: #eef2f8;
+  --sb-thumb: #b9c6d9;
+  --sb-thumb-hover: #028160;
+}
+
+/* the horizontal bars (calendar, mobile sidebar) are a touch thinner */
+.cal-scroll::-webkit-scrollbar { height: 10px; }

@@ -38,8 +38,10 @@ def test_refresh_fills_pool_drops_dead_links_and_student_sees_twenty(db_and_clie
     # same hour again: nothing to do
     assert "skipped" in asyncio.run(feed.refresh_kind(db, "course"))
 
-    # a link that dies is hidden on the next run
+    # a link that dies is hidden on the next run (links checked in the last few hours are not opened again, so age this one)
     dead.add(shown[0].url)
+    shown[0].link_verified_at = datetime.now(timezone.utc) - timedelta(hours=feed.REVERIFY_HOURS + 1)
+    db.commit()
     asyncio.run(feed.refresh_kind(db, "course", force=True))
     assert shown[0].url not in {r.url for r in feed.list_items(db, "course")}
     db.close()
@@ -53,7 +55,7 @@ def test_new_finds_arrive_every_hour_and_oldest_retire(db_and_client, monkeypatc
 
     async def fake_discover(kind, today_iso, exclude, focus, focus_skills=None):
         batch["n"] += 1
-        return [dict(o, title=f"batch{batch['n']} {o['title']}", url=f"{o['url']}?b={batch['n']}") for o in _fake(kind, 3)]
+        return [dict(o, title=f"batch{batch['n']} {o['title']}", url=o["url"].replace("example.org/", f"example.org/b{batch['n']}/")) for o in _fake(kind, 3)]  # URLs that differ only in the query count as one item
 
     async def ok(url, provider, title, kind):
         return True

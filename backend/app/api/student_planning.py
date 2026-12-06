@@ -621,6 +621,8 @@ TASK_KINDS = ("academic", "career", "learning")
 class EditTaskReq(BaseModel):
     title: Optional[str] = Field(default=None, max_length=220)
     kind: Optional[str] = None
+    duration_minutes: Optional[int] = Field(default=None, ge=5, le=720)
+    scheduled_date: Optional[str] = None  # move the task to another day (it is placed automatically there)
 
     @field_validator("kind")
     @classmethod
@@ -909,6 +911,108 @@ def resize_routine_item(req: RoutineResizeReq, user: User = Depends(get_current_
     return {"saved": True, "note": note + " Other tasks moved around it."}
 
 
+_REMOVABLE_ROUTINE = {
+    "Wake up", "Bath & get ready", "Breakfast", "Lunch", "Evening snacks", "Dinner", "Free time",
+    "Sleep (morning)", "Sleep (night)", "Still awake (late night)", "Travel to college", "Travel home",
+}
+_ALWAYS_OFF = {  # item -> the minutes field that, set to 0, takes it out of every day of this kind
+    "Bath & get ready": "bath_get_ready_mins", "Breakfast": "breakfast_mins", "Lunch": "lunch_mins",
+    "Evening snacks": "snacks_mins", "Dinner": "dinner_mins", "Free time": "free_time_mins",
+}
+
+
+class RoutineRemoveReq(BaseModel):
+    date_str: str
+    title: str
+    scope: str = "day"  # day: only this date | always: every day that uses this routine (meals, bath, free time)
+
+
+@router.post("/routine-item/remove")
+def remove_routine_item(req: RoutineRemoveReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Delete sleep, a meal, bath, free time, wake-up or travel from the wheel: for this day only, or from the routine itself."""
+    try:
+        target = date.fromisoformat(req.date_str)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Bad date")
+    title = "Sleep (night)" if req.title.startswith("Sleep (night)") else "Sleep (morning)" if req.title.startswith("Sleep (morning)") else req.title
+    if title not in _REMOVABLE_ROUTINE:
+        raise HTTPException(status_code=400, detail="This block cannot be removed here.")
+    if req.scope == "always":
+        field = _ALWAYS_OFF.get(title)
+        if not field:
+            raise HTTPException(status_code=400, detail="Sleep, wake-up and travel can only be removed for one day. Change them in your routine instead.")
+        events = _all_calendar_events(db, user.id, _get_profile(db, user))
+        kind = routine_kind_for(target, events)
+        prof_row = db.query(DailyRoutineProfile).filter(DailyRoutineProfile.user_id == user.id, DailyRoutineProfile.profile_kind == kind).first()
+        if not prof_row:
+            raise HTTPException(status_code=400, detail="Save your daily routine first.")
+        setattr(prof_row, field, 0)
+        db.commit()
+        return {"removed": True, "scope": "always", "note": f"{title} is removed from your routine on every {kind.replace('_', ' ')}."}
+    row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == req.date_str).first()
+    ov = dict(row.overrides) if row else {}
+    hidden = list(ov.get("hidden_items") or [])
+    if title not in hidden:
+        hidden.append(title)
+    ov["hidden_items"] = hidden
+    if row:
+        row.overrides = ov
+    else:
+        db.add(PerDayOverride(user_id=user.id, date_str=req.date_str, overrides=ov))
+    db.commit()
+    return {"removed": True, "scope": "day", "note": f"{title} is removed for {req.date_str}. You can put it back from the list below the wheel."}
+
+
+@router.post("/routine-item/restore")
+def restore_routine_item(req: RoutineRemoveReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Put back something removed for one day."""
+    row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == req.date_str).first()
+    ov = dict(row.overrides) if row else {}
+    hidden = [h for h in (ov.get("hidden_items") or []) if h != req.title]
+    if hidden:
+        ov["hidden_items"] = hidden
+    else:
+        ov.pop("hidden_items", None)
+    if row:
+        row.overrides = ov
+        db.commit()
+    return {"restored": True, "note": f"{req.title} is back."}
+
+
+class LifeEventEditReq(BaseModel):
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+
+
+@router.put("/life-events/{event_id}")
+def edit_life_event(event_id: int, req: LifeEventEditReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Rename a busy block (trip, function, unwell...) or change its hours."""
+    le = db.query(LifeEvent).filter(LifeEvent.id == event_id, LifeEvent.user_id == user.id).first()
+    if not le:
+        raise HTTPException(status_code=404, detail="Not found")
+    s_m = _hm(req.start_time) if req.start_time else _hm(le.start_time)
+    e_m = _hm(req.end_time) if req.end_time else _hm(le.end_time)
+    if e_m <= s_m:
+        raise HTTPException(status_code=400, detail="The end has to be after the start.")
+    if req.title:
+        le.title = req.title.strip()
+    le.start_time, le.end_time = _hhmm(s_m), _hhmm(e_m)
+    db.commit()
+    return {"updated": True, "note": f"{le.title} is now {le.start_time}-{le.end_time}."}
+
+
+@router.delete("/life-events/{event_id}")
+def delete_life_event(event_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    le = db.query(LifeEvent).filter(LifeEvent.id == event_id, LifeEvent.user_id == user.id).first()
+    if not le:
+        raise HTTPException(status_code=404, detail="Not found")
+    title = le.title
+    db.delete(le)
+    db.commit()
+    return {"deleted": True, "note": f"{title} removed."}
+
+
 @router.put("/study-preferences")
 def save_study_preferences(req: StudyPrefReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     sp = _study_pref(db, user.id)
@@ -1190,6 +1294,7 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
     return {
         "plan_notes": plan_notes,
         "routine_saved": day_info["routine_saved"],
+        "hidden_items": list((override_row.overrides if override_row else {}).get("hidden_items") or []),
         "date": date_str,
         "now_minutes": now_minutes,
         "now_hhmm": now_ist.strftime("%H:%M") if now_minutes is not None else None,
@@ -1210,6 +1315,9 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
                 "task_status": b.meta.get("task", {}).get("status") if b.meta else None,
                 "task_kind": b.meta.get("task", {}).get("kind") if b.meta else None,
                 "task_source": b.meta.get("task", {}).get("source") if b.meta else None,
+                "life_event_id": b.meta.get("life_event_id") if b.meta else None,
+                "event_id": b.meta.get("event_id") if b.meta else None,
+                "event_scope": b.meta.get("event_scope") if b.meta else None,
                 "pinned": b.meta.get("task", {}).get("pinned") if b.meta else False,
                 "fixed": bool(b.meta.get("task", {}).get("fixed")) if b.meta else False,
             }
@@ -1241,7 +1349,7 @@ def generate_weekly_roadmap(user: User = Depends(get_current_user), db: Session 
 
 HARD_LAYERS = {
     "L3_travel": "travel", "L4_classes": "class", "L5_calendar": "a calendar event", "L6_life": "something you marked busy",
-    "L1_sleep": "your sleep time", "L2_routine": "your daily routine (meals, bath, free time)", "L2_latenight": "your late-night wind-down",
+    "L1_sleep": "your sleep time", "L2_routine": "your daily routine (meals, bath, free time)",
 }
 
 
@@ -1431,8 +1539,11 @@ def create_task(req: CreateTaskReq, user: User = Depends(get_current_user), db: 
     fixed = bool(req.start_time and req.end_time)
     dur = req.duration_minutes
     before = _plan_snapshot(user, db, date_str) if fixed else None
+    over = 0
     if fixed:
         s_m, e_m = _hm(req.start_time), _hm(req.end_time)
+        if 0 < e_m <= s_m:  # e.g. 23:00 to 00:30: the part after midnight goes to the next day (up to bedtime)
+            over, e_m = e_m, 1440
         _check_window(db, user, date_str, s_m, e_m, None)
         dur = e_m - s_m
     t = TaskItem(
@@ -1454,6 +1565,8 @@ def create_task(req: CreateTaskReq, user: User = Depends(get_current_user), db: 
     if fixed:
         _reflow_fixed_peers(db, user, t, (s_m, e_m), (s_m, e_m))
         note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, date_str), f"Added at {t.start_time}-{t.end_time}.")
+        if over > 0:
+            note += _carry_task_past_midnight(db, user, t, over)
     db.commit()
     db.refresh(t)
     return {"id": t.id, "title": t.title, "note": note, **shifts}
@@ -1485,9 +1598,20 @@ def edit_task(task_id: int, req: EditTaskReq, user: User = Depends(get_current_u
         t.title = title
     if req.kind is not None:
         t.kind = req.kind
+    if req.duration_minutes is not None and req.duration_minutes != t.duration_minutes:
+        t.duration_minutes = req.duration_minutes
+        if t.fixed and t.start_time:
+            t.end_time = _hhmm(min(1439, _hm(t.start_time) + t.duration_minutes))
+    if req.scheduled_date and req.scheduled_date != t.scheduled_date:
+        try:
+            date.fromisoformat(req.scheduled_date)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Bad date")
+        t.scheduled_date = req.scheduled_date
+        t.fixed, t.start_time, t.end_time = False, None, None  # a new day: Lakshya finds the time again
     t.source = "manual"
     db.commit()
-    return {"id": t.id, "title": t.title, "kind": t.kind, "note": "Task updated."}
+    return {"id": t.id, "title": t.title, "kind": t.kind, "duration_minutes": t.duration_minutes, "scheduled_date": t.scheduled_date, "note": "Task updated."}
 
 
 @router.delete("/tasks/{task_id}")
@@ -1514,7 +1638,12 @@ def set_task_window(task_id: int, req: TaskWindowReq, user: User = Depends(get_c
     if t.status == "done":
         raise HTTPException(status_code=400, detail="This task is already done. Undo it first to move it.")
     s_m, e_m = _hm(req.start_time), _hm(req.end_time)
+    over = 0
+    if 0 < e_m <= s_m:  # runs past midnight: the rest carries on the next day, up to bedtime
+        over, e_m = e_m, 1440
     note, shifts, prev = _apply_window(db, user, t, s_m, e_m, f"{t.title} now {_hhmm(s_m)}-{_hhmm(e_m)}.")
+    if over > 0:
+        note += _carry_task_past_midnight(db, user, t, over)
     db.commit()
     return {"id": t.id, "note": note, "previous": prev, **shifts}
 
@@ -1603,6 +1732,45 @@ def toggle_pin_task(task_id: int, user: User = Depends(get_current_user), db: Se
     return {"id": t.id, "pinned": t.pinned}
 
 
+def _late_bedtime_min(db: Session, user: User, d: date) -> int:
+    """Minutes after midnight at which the student goes to bed on the night that ends on date d (0 = bedtime is before midnight)."""
+    events = _all_calendar_events(db, user.id, _get_profile(db, user))
+    r = _routine_dict(db, user.id, routine_kind_for(d, events))
+    if not r.get("saved"):
+        return 0
+    row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == d.isoformat()).first()
+    r = {**r, **(row.overrides if row else {})}
+    sleep, wake = _hm(str(r.get("sleep_time", "22:30"))), _hm(str(r.get("wake_time", "06:30")))
+    return sleep if 0 < sleep < 240 and sleep < wake else 0
+
+
+def _carry_task_past_midnight(db: Session, user: User, t: TaskItem, over: int) -> str:
+    """A task that reaches 24:00 carries on after midnight, up to a late bedtime (e.g. 00:30). The rest of it becomes the
+    first part of the next day, so the student can finish what they started the evening before."""
+    nxt = date.fromisoformat(t.scheduled_date) + timedelta(days=1)
+    late = _late_bedtime_min(db, user, nxt)
+    if late <= 0:
+        return " It stops at midnight because your bedtime is before 24:00."
+    cont = db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date == nxt.isoformat(), TaskItem.title == t.title, TaskItem.start_time == "00:00", TaskItem.status != "done").first()
+    already = int(cont.duration_minutes or 0) if cont else 0  # the student keeps pressing extend: the carried part grows
+    over += already
+    mins = min(over, late)
+    if mins < 5:
+        return f" Your bedtime is {_hhmm(late)}, so there is no time left after midnight."
+    try:
+        _check_window(db, user, nxt.isoformat(), 0, mins, None)
+    except HTTPException as e:
+        return f" It stops at midnight: {e.detail}"
+    if cont:
+        cont.duration_minutes, cont.end_time, cont.fixed = mins, _hhmm(mins), True
+    else:
+        db.add(TaskItem(user_id=user.id, title=t.title, kind=t.kind, scheduled_date=nxt.isoformat(), duration_minutes=mins, hard_deadline=t.hard_deadline,
+                        priority_score=t.priority_score, fixed=True, start_time="00:00", end_time=_hhmm(mins), source=t.source or "manual"))
+    left = over - mins
+    tail = f" {left} min did not fit before bedtime." if left > 0 else ""
+    return f" It carries on after midnight until {_hhmm(mins)} (your bedtime is {_hhmm(late)}).{tail}"
+
+
 @router.post("/tasks/{task_id}/extend")
 def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Give a task more time. Later tasks slide later; whatever no longer fits today is reported so it can be postponed."""
@@ -1614,8 +1782,10 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
 
     tl_now = get_day_timeline(t.scheduled_date, user=user, db=db)
     span = _task_span(tl_now, t.id)
-    if span and (t.fixed or req.side == "start"):
+    if span and (t.fixed or req.side == "start" or (req.side == "end" and req.extra_minutes > 0 and span[1] >= 1439)):
         s0, e0, chunks, mins = span
+        if req.side == "end" and req.extra_minutes > 0 and e0 >= 1439:
+            e0 = 1440  # a task saved as ending 23:59 reaches midnight
         x = req.extra_minutes
         if chunks > 1 and not t.fixed:
             # the planner had split this task around a meal: make it one piece of the same length first
@@ -1630,18 +1800,24 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
                     ns, limit = b["end_min"], b["title"]
                 if req.side == "end" and b["start_min"] >= e0 and b["start_min"] < ne:
                     ne, limit = b["start_min"], b["title"]
+        over = (ne - 1440) if (req.side == "end" and x > 0 and not limit) else 0  # time that runs past midnight
         ns, ne = max(0, ns), min(1440, ne)
         if ne - ns < 5:
             ns, ne = (e0 - 5, e0) if req.side == "start" else (s0, s0 + 5)
         if ne - ns > 480:
             ns, ne = (ne - 480, ne) if req.side == "start" else (ns, ns + 480)
-        if (ns, ne) == (s0, e0) and not (chunks > 1 and not t.fixed):
+        if (ns, ne) == (s0, e0) and not (chunks > 1 and not t.fixed) and over <= 0:
             return {"id": t.id, "duration_minutes": e0 - s0, "shifted": 0, "no_longer_fit": [], "note": f"No change: {'it already stops at ' + limit if limit else 'a task is between 5 minutes and 8 hours'}."}
         what = "start" if req.side == "start" else "end"
         lead = f"{t.title}: {what} moved to {_hhmm(ns) if what == 'start' else _hhmm(ne)} ({ne - ns} min now)."
         if limit:
             lead += f" It stops at {limit}."
-        note, shifts, _prev = _apply_window(db, user, t, ns, ne, lead)
+        if (ns, ne) == (s0, e0):  # already at 24:00: nothing to move today, only the carry-over below
+            note, shifts = lead, {"later": [], "earlier": [], "no_longer_fit": []}
+        else:
+            note, shifts, _prev = _apply_window(db, user, t, ns, ne, lead)
+        if over > 0:
+            note += _carry_task_past_midnight(db, user, t, over)
         db.commit()
         return {"id": t.id, "duration_minutes": ne - ns, "shifted": len(shifts["later"]) + len(shifts["earlier"]), "no_longer_fit": shifts["no_longer_fit"], "note": note}
 
