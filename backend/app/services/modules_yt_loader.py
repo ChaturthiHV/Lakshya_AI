@@ -21,7 +21,7 @@ from rapidfuzz import fuzz
 from sqlalchemy.orm import Session
 
 from ..models import Module, Subject, SubjectResource
-from .subject_policy import default_priority, is_excluded
+from .subject_policy import default_priority, is_excluded, is_module_free
 
 log = logging.getLogger(__name__)
 DIR = Path(__file__).resolve().parents[3] / "data" / "modules_yt"
@@ -180,6 +180,8 @@ def load_modules_yt(db: Session) -> dict:
             continue
         mno = _int(r["module_no"])
         desc = (r["description"] or "").strip()
+        if mno is not None and is_module_free(sub.subject_type, sub.name):
+            continue  # no chapters for labs, projects, internships and NSS/Yoga
         if mno is None:  # subject-level row
             if desc and not sub.description:
                 sub.description = desc

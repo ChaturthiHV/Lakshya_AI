@@ -73,6 +73,11 @@ export function StudyPage() {
   const [keepEng, setKeepEng] = useState(true)
 
   // Notes inline preview toggle
+  // AI explanation of an additional resource (or of the whole subject, for labs, projects and NSS/Yoga)
+  const [resOut, setResOut] = useState(null)
+  const [resBusy, setResBusy] = useState('')
+  const [subjectTopic, setSubjectTopic] = useState('')
+
   const [previewNoteId, setPreviewNoteId] = useState(null)
   const [fullscreenUrl, setFullscreenUrl] = useState('')
 
@@ -88,6 +93,9 @@ export function StudyPage() {
   const [paperBusy, setPaperBusy] = useState(false)
   const [foundBank, setFoundBank] = useState(null) // question bank incl. questions found online
   const [bankBusy, setBankBusy] = useState(false)
+  const [mockHist, setMockHist] = useState(null) // saved mock papers of this subject
+  const [histBusy, setHistBusy] = useState(false)
+  const [scanInfo, setScanInfo] = useState(null) // question papers scanned ahead of time
 
   const load = async () => {
     if (!user) return
@@ -102,9 +110,15 @@ export function StudyPage() {
   const openSubject = async (id, keepModIdx = false) => {
     const d = await api(`/api/student/academic/subjects/${id}`)
     setDetail(d)
+    setScanInfo(null)
+    if (d.question_bank_available) {
+      api(`/api/student/academic/ai/scan-papers/${d.id}`).then(setScanInfo).catch(() => {}) // warm up so the mock paper is instant
+    }
     if (!keepModIdx) {
       setInChapter(false)
-      setSubTab('chapters')
+      setSubTab(d.modules?.length ? 'chapters' : 'resources')
+      setResOut(null)
+      setSubjectTopic('')
       setActiveModIdx(0)
       setTab(0)
       setAiOut(null)
@@ -113,6 +127,7 @@ export function StudyPage() {
       setRevision(null)
       setPracticePaper(null)
       setFoundBank(null)
+      setMockHist(null)
       setPreviewNoteId(null)
     }
   }
@@ -162,6 +177,24 @@ export function StudyPage() {
       toast(ex.message)
     } finally {
       setAiBusy(false)
+    }
+  }
+
+  // rsc = one additional resource; null = the whole subject
+  const runResourceExplain = async (rsc, topicText = '', refresh = false) => {
+    const key = rsc ? `r${rsc.id}` : 'subject'
+    setResBusy(key)
+    try {
+      const res = await api('/api/student/academic/ai/explain-resource', {
+        method: 'POST',
+        body: { subject_id: detail.id, resource_id: rsc?.id ?? null, topic: (topicText || '').trim() || null, refresh },
+      })
+      setResOut({ ...res, text: res.explanation, type: 'ai_answer', rsc, title: rsc?.title || detail.name })
+      setTimeout(() => document.getElementById('res-ai-out')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 80)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setResBusy('')
     }
   }
 
@@ -244,11 +277,85 @@ export function StudyPage() {
     }
   }
 
+  const loadMockHistory = async () => {
+    setHistBusy(true)
+    try {
+      setMockHist(await api(`/api/student/academic/ai/mock-papers/${detail.id}`))
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setHistBusy(false)
+    }
+  }
+
+  const openSavedPaper = async (id) => {
+    try {
+      const paper = await api(`/api/student/academic/ai/mock-papers/item/${id}`)
+      setPracticePaper(paper)
+      setSubTab('papers')
+    } catch (ex) {
+      toast(ex.message)
+    }
+  }
+
+  const deleteSavedPaper = async (id) => {
+    try {
+      await api(`/api/student/academic/ai/mock-papers/item/${id}`, { method: 'DELETE' })
+      setMockHist((h) => (h || []).filter((x) => x.id !== id))
+    } catch (ex) {
+      toast(ex.message)
+    }
+  }
+
+  // Save as PDF: opens a clean printable copy; choose "Save as PDF" in the print dialog.
+  const downloadPaperPdf = (paper) => {
+    const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const body = (paper.sections || [])
+      .map(
+        (sec) =>
+          `<h3>Module ${sec.module_number}${sec.title ? ' · ' + esc(sec.title) : ''}</h3>` +
+          sec.choices
+            .map(
+              (ch, ci) =>
+                (ci > 0 ? '<p class="or">— OR —</p>' : '') +
+                `<div class="q"><div class="qh"><b>${esc(ch.label)}</b><b>${ch.marks} marks</b></div>` +
+                ch.parts
+                  .map((pt, pi) => `<div class="p"><span>${String.fromCharCode(97 + pi)}) ${esc(pt.text)}</span><span>[${pt.marks}M]</span></div>`)
+                  .join('') +
+                '</div>',
+            )
+            .join(''),
+      )
+      .join('')
+    const w = window.open('', '_blank')
+    if (!w) {
+      toast('Allow pop-ups to save the paper as PDF.')
+      return
+    }
+    w.document.write(
+      `<!doctype html><html><head><title>${esc(paper.code)} Mock Paper</title><style>
+      body{font-family:Georgia,serif;margin:32px;color:#111}
+      h1{font-size:20px;text-align:center;margin:0}.sub{text-align:center;font-size:13px;margin:4px 0 18px}
+      h3{font-size:14px;border-bottom:1px solid #999;padding-bottom:3px;margin:20px 0 8px;text-transform:uppercase}
+      .q{border:1px solid #bbb;padding:10px;border-radius:6px;margin:6px 0;break-inside:avoid}
+      .qh,.p{display:flex;justify-content:space-between;gap:16px;font-size:13px;margin:3px 0}
+      .or{text-align:center;font-weight:bold;font-size:12px;margin:4px 0}
+      </style></head><body>
+      <h1>${esc(paper.code)} · ${esc(paper.subject)}</h1>
+      <div class="sub">Question Paper · Max marks: ${paper.total_marks}<br/>${esc(paper.format || '')}</div>
+      ${body}</body></html>`,
+    )
+    w.document.close()
+    w.focus()
+    setTimeout(() => w.print(), 400)
+  }
+
   const loadPractice = async (refresh = false, mode = 'auto') => {
     setPaperBusy(true)
     try {
-      const res = await api(`/api/student/academic/ai/practice-paper/${detail.id}?refresh=${refresh}&mode=${mode}`)
+      const res = await api(`/api/student/academic/ai/practice-paper/${detail.id}?refresh=${refresh}&mode=${mode}&t=${Date.now()}`)
       setPracticePaper(res)
+      if (res.history_id) setMockHist(null) // reload the history list next time it is opened
     } catch (ex) {
       toast(ex.message)
     } finally {
@@ -284,6 +391,60 @@ export function StudyPage() {
     const cards = revision?.flashcards || []
     const activeCard = cards[cardIdx]
 
+    const resourceRow = (r) => (
+      <div key={r.id} className="clean-row">
+        <div className="flex-1 min-w-[140px]">
+          <b className="text-sm block">{r.title}</b>
+          <small className="mut">
+            {r.kind.replace('_', ' ')}
+            {r.module_number ? ` · Ch ${r.module_number}` : ''}
+          </small>
+        </div>
+        <div className="flex gap-1.5 flex-wrap">
+          <button type="button" className="btn s" disabled={!!resBusy} onClick={() => runResourceExplain(r)}>
+            <Icon name="sparkles" /> {resBusy === `r${r.id}` ? 'Thinking...' : 'Explain with AI'}
+          </button>
+          {r.preview_url && (
+            <button type="button" className="btn s g" onClick={() => setFullscreenUrl(r.preview_url)}>
+              View
+            </button>
+          )}
+          <a className="btn s g" href={r.open_url} target="_blank" rel="noreferrer">
+            Open
+          </a>
+        </div>
+      </div>
+    )
+
+    const resultPanel = resOut && (
+      <div id="res-ai-out" className="card grid gap-3" style={{ borderLeft: '6px solid var(--ac)' }}>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="min-w-0">
+            <b className="text-sm block">AI explanation: {resOut.title}</b>
+            <small className="mut">{resOut.source}</small>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" className="btn s g" disabled={!!resBusy} onClick={() => runResourceExplain(resOut.rsc, resOut.topic, true)}>
+              {resBusy ? 'Thinking...' : 'Explain Differently'}
+            </button>
+            <button type="button" className="btn s g" onClick={() => setResOut(null)}>
+              Close
+            </button>
+          </div>
+        </div>
+        {resOut.sections ? (
+          <ExplainCard data={resOut} source={resOut.source} label={resOut.label} targetType={resOut.type} />
+        ) : (
+          <AIBox text={resOut.text} source={resOut.source} label={resOut.label} targetType={resOut.type} />
+        )}
+      </div>
+    )
+
+    const isQpRes = (r) => r.kind === 'question_paper' || (!['question_bank', 'notes', 'lab'].includes(r.kind) && /\b(m?qp|question\s*papers?|model\s*question)\b/i.test(r.title || ''))
+    const qpList = [...(detail.question_papers || []), ...(detail.resources || []).filter(isQpRes)]
+    const allRes = (detail.resources || []).filter((r) => !isQpRes(r))
+    const noChapters = mods.length === 0
+
     return (
       <div className="grid gap-5">
         {/* Subject header (always visible) */}
@@ -304,7 +465,7 @@ export function StudyPage() {
                   {detail.code} · {detail.name}
                 </h2>
                 <small className="mut">
-                  {detail.credits} credits · {doneCount}/{mods.length} chapters done ({pct}%)
+                  {detail.credits} credits · {noChapters ? `${detail.subject_type} · learn from the additional resources` : `${doneCount}/${mods.length} chapters done (${pct}%)`}
                   {detail.exam_date ? ` · Next date: ${detail.exam_date}` : ''}
                 </small>
               </div>
@@ -320,18 +481,37 @@ export function StudyPage() {
               </div>
             )}
           </div>
-          <Bar pct={pct} color="var(--ok)" />
+          {!noChapters && <Bar pct={pct} color="var(--ok)" />}
         </div>
 
         {/* LEVEL 1: chapter list (number, name, description, arrow) */}
         {!inChapter && (
           <div className="tabs mb-0">
-            <button type="button" className={subTab === 'chapters' ? 'on' : ''} onClick={() => setSubTab('chapters')}>
-              Chapters ({mods.length})
+            {!noChapters && (
+              <button type="button" className={subTab === 'chapters' ? 'on' : ''} onClick={() => setSubTab('chapters')}>
+                Chapters ({mods.length})
+              </button>
+            )}
+            <button type="button" className={subTab === 'resources' ? 'on' : ''} onClick={() => setSubTab('resources')}>
+              Additional Resources ({allRes.length})
             </button>
-            <button type="button" className={subTab === 'bank' ? 'on' : ''} onClick={() => setSubTab('bank')}>
-              Question Bank &amp; Mock Paper
-            </button>
+            {detail.question_bank_available && (
+              <>
+                <button type="button" className={subTab === 'papers' ? 'on' : ''} onClick={() => setSubTab('papers')}>
+                  Question Papers ({qpList.length})
+                </button>
+                <button
+                  type="button"
+                  className={subTab === 'mockhist' ? 'on' : ''}
+                  onClick={() => {
+                    setSubTab('mockhist')
+                    loadMockHistory()
+                  }}
+                >
+                  Mock Paper History
+                </button>
+              </>
+            )}
             <button type="button" className={subTab === 'starred' ? 'on' : ''} onClick={() => setSubTab('starred')}>
               <Icon name="star" fill /> Starred
             </button>
@@ -538,34 +718,27 @@ export function StudyPage() {
               ))}
             </div>
 
-            {detail.resources && detail.resources.length > 0 && (
-              <div className="card grid gap-2">
-                <h4 className="mb-0">Additional Subject Resources</h4>
-                <div className="grid sm:grid-cols-2 gap-2">
-                  {detail.resources.map((r) => (
-                    <div key={r.id} className="clean-row">
-                      <div className="flex-1 min-w-[140px]">
-                        <b className="text-sm block">{r.title}</b>
-                        <small className="mut">
-                          {r.kind.replace('_', ' ')}
-                          {r.module_number ? ` · Ch ${r.module_number}` : ''}
-                        </small>
-                      </div>
-                      <div className="flex gap-1.5">
-                        {r.preview_url && (
-                          <button type="button" className="btn s g" onClick={() => setFullscreenUrl(r.preview_url)}>
-                            View
-                          </button>
-                        )}
-                        <a className="btn s g" href={r.open_url} target="_blank" rel="noreferrer">
-                          Open
-                        </a>
-                      </div>
+            {allRes.length > 0 && (() => {
+              const mine = allRes.filter((r) => r.module_number === activeMod.module_number)
+              const rest = allRes.filter((r) => r.module_number !== activeMod.module_number)
+              return (
+                <>
+                  {mine.length > 0 && (
+                    <div className="card grid gap-2">
+                      <h4 className="mb-0">Additional resources for Chapter {activeMod.module_number}</h4>
+                      <div className="grid sm:grid-cols-2 gap-2">{mine.map(resourceRow)}</div>
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
+                  )}
+                  {resultPanel}
+                  {rest.length > 0 && (
+                    <div className="card grid gap-2">
+                      <h4 className="mb-0">{mine.length ? 'Other subject resources' : 'Additional Subject Resources'}</h4>
+                      <div className="grid sm:grid-cols-2 gap-2">{rest.map(resourceRow)}</div>
+                    </div>
+                  )}
+                </>
+              )
+            })()}
           </div>
         )}
 
@@ -978,26 +1151,106 @@ export function StudyPage() {
         )}
 
         {/* TAB 3: Question Bank & Mock Paper */}
-        {!inChapter && subTab === 'bank' && (
+        {/* Additional resources of the whole subject: the main place to learn labs, projects, internships and NSS/Yoga */}
+        {!inChapter && subTab === 'resources' && (
+          <div className="grid gap-4">
+            <div className="card grid gap-3">
+              <div>
+                <h3 className="mb-0">Ask AI about {detail.name}</h3>
+                <small className="mut">
+                  {noChapters
+                    ? 'This subject has no chapters. The AI explains it from its additional resources, or from any topic you type.'
+                    : 'Explain anything in this subject, or tap Explain with AI on a resource below.'}
+                </small>
+              </div>
+              <form
+                className="flex flex-wrap gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  runResourceExplain(null, subjectTopic)
+                }}
+              >
+                <input
+                  type="text"
+                  className="flex-1 min-w-[200px]"
+                  placeholder={
+                    detail.subject_type === 'Lab'
+                      ? 'A program, experiment or concept from this lab (leave empty to explain the whole lab)'
+                      : 'A topic to explain (leave empty to explain the whole subject)'
+                  }
+                  value={subjectTopic}
+                  onChange={(e) => setSubjectTopic(e.target.value)}
+                />
+                <button className="btn s" disabled={!!resBusy}>
+                  <Icon name="sparkles" /> {resBusy === 'subject' ? 'Thinking...' : 'Explain with AI'}
+                </button>
+              </form>
+            </div>
+
+            {resultPanel}
+
+            {allRes.length ? (
+              <div className="card grid gap-2">
+                <h4 className="mb-0">Additional Resources</h4>
+                <div className="grid gap-2">{allRes.map(resourceRow)}</div>
+              </div>
+            ) : (
+              <Empty t="No additional resources yet" d="Nothing has been added for this subject yet. You can still ask the AI above." />
+            )}
+          </div>
+        )}
+
+        {/* Question papers of the subject (separate group) + mock paper generator */}
+        {!inChapter && subTab === 'papers' && detail.question_bank_available && (
           <div className="grid gap-5">
+            <div className="card grid gap-2">
+              <h3 className="mb-0">Question Papers · {detail.code}</h3>
+              {scanInfo?.questions > 0 && (
+                <small className="mut">
+                  Scanned {scanInfo.questions} questions from {scanInfo.papers} paper(s).
+                </small>
+              )}
+              {qpList.length ? (
+                qpList.map((p) => (
+                  <div key={`${p.kind || 'qp'}-${p.id}`} className="clean-row">
+                    <div className="flex-1 min-w-[140px]">
+                      <b className="text-sm block">{p.title}</b>
+                      <small className="mut">
+                        {p.exam_month ? `${p.exam_month} ${p.exam_year}` : 'Question paper'}
+                      </small>
+                    </div>
+                    <div className="flex gap-1.5 flex-wrap">
+                      {p.preview_url && (
+                        <button type="button" className="btn s g" onClick={() => setFullscreenUrl(p.preview_url)}>
+                          View
+                        </button>
+                      )}
+                      {p.download_url && (
+                        <a className="btn s g" href={p.download_url} target="_blank" rel="noreferrer">
+                          Download
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))
+              ) : null}
+            </div>
+
             <div className="card grid gap-3">
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <div>
                   <h3 className="mb-0">Mock Paper</h3>
                   <small className="mut">
-                    Real past-paper questions for {detail.code} come first. Any module without them is written by AI, and AI questions are marked.
+                    Studies all {qpList.length} question paper(s) of {detail.code}, finds the most repeated topics and writes a fresh paper. A question is never repeated. 
                   </small>
                 </div>
                 <div className="flex gap-2">
                   {practicePaper?.sections?.length > 0 && (
-                    <button type="button" className="btn s g" disabled={paperBusy} onClick={() => loadPractice(true)}>
-                      Search again
+                    <button type="button" className="btn s g" onClick={() => downloadPaperPdf(practicePaper)}>
+                      Save as PDF
                     </button>
                   )}
-                  <button type="button" className="btn s g" disabled={paperBusy} onClick={() => loadPractice(true, 'ai')}>
-                    AI-Predicted Paper
-                  </button>
-                  <button type="button" className="btn s" disabled={paperBusy} onClick={() => loadPractice(false)}>
+                  <button type="button" className="btn s" disabled={paperBusy} onClick={() => loadPractice(true, 'ai')}>
                     {paperBusy ? 'Preparing paper...' : practicePaper ? 'Regenerate' : 'Generate Mock Paper'}
                   </button>
                 </div>
@@ -1015,6 +1268,7 @@ export function StudyPage() {
                     </b>
                     <span className="mut">{practicePaper.format}</span>
                     {practicePaper.note && <span className="mut">{practicePaper.note}</span>}
+                    {practicePaper.history_id && <span className="mut">Saved to Mock Paper History.</span>}
                   </div>
 
                   {practicePaper.sections.map((sec) => (
@@ -1049,44 +1303,45 @@ export function StudyPage() {
                 </div>
               )}
             </div>
+          </div>
+        )}
 
-            <div className="card grid gap-3">
-              <div className="flex items-center justify-between gap-3 flex-wrap">
-                <div>
-                  <h3 className="mb-0">Question Bank · All Chapters</h3>
-                  <small className="mut">Real questions from past papers, most repeated first.</small>
+        {!inChapter && subTab === 'mockhist' && detail.question_bank_available && (
+          <div className="card grid gap-2">
+            <h3 className="mb-0">Mock Paper History</h3>
+            {histBusy && <small className="mut">Loading...</small>}
+            {mockHist && !mockHist.length && <p className="mut text-sm mb-0">No mock paper yet. Generate one from the Question Papers tab.</p>}
+            {(mockHist || []).map((h) => (
+              <div key={h.id} className="clean-row">
+                <div className="flex-1 min-w-[140px]">
+                  <b className="text-sm block">{h.title}</b>
+                  <small className="mut">
+                    {h.total_marks} marks · {h.modules} modules · {h.source.replace('_', ' ')}
+                  </small>
                 </div>
-                <button type="button" className="btn s g" disabled={bankBusy} onClick={findOnline}>
-                  {bankBusy ? 'Searching...' : 'Find more online'}
-                </button>
+                <div className="flex gap-1.5 flex-wrap">
+                  <button type="button" className="btn s g" onClick={() => openSavedPaper(h.id)}>
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    className="btn s g"
+                    onClick={async () => {
+                      try {
+                        downloadPaperPdf(await api(`/api/student/academic/ai/mock-papers/item/${h.id}`))
+                      } catch (ex) {
+                        toast(ex.message)
+                      }
+                    }}
+                  >
+                    Save as PDF
+                  </button>
+                  <button type="button" className="btn s g" onClick={() => deleteSavedPaper(h.id)}>
+                    Delete
+                  </button>
+                </div>
               </div>
-
-              {foundBank?.web_count > 0 && (
-                <small className="mut">
-                  Includes {foundBank.web_count} question(s) found online by subject code {detail.code}. Verify against your official papers.
-                </small>
-              )}
-
-              {chapterQuestions.some((g) => g.questions.length) ? (
-                chapterQuestions.map((grp) =>
-                  grp.questions.map((q) => (
-                    <div key={q.id} className="clean-row">
-                      <span className="clean-chip shrink-0">Ch {grp.module_number}</span>
-                      <span className="flex-1 text-sm">
-                        {q.text} <small className="mut">({q.topic})</small>
-                      </span>
-                      <span className="clean-chip shrink-0">
-                        {q.marks}M{q.repeat_count > 1 ? ` · repeated ${q.repeat_count}x` : ''}
-                      </span>
-                    </div>
-                  ))
-                )
-              ) : (
-                <p className="mut text-sm mb-0">
-                  No past questions stored for this subject. Tap &quot;Find more online&quot; to search by subject code.
-                </p>
-              )}
-            </div>
+            ))}
           </div>
         )}
 
@@ -1132,13 +1387,19 @@ export function StudyPage() {
                   <span>{s.priority}/10</span>
                 </div>
                 <Bar pct={s.priority * 10} />
-                <div className="flex justify-between text-xs mut">
-                  <span>Chapters completed</span>
-                  <span>
-                    {s.modules_done}/{s.modules_total} ({pct}%)
-                  </span>
-                </div>
-                <Bar pct={pct} color="var(--ok)" />
+                {s.modules_total ? (
+                  <>
+                    <div className="flex justify-between text-xs mut">
+                      <span>Chapters completed</span>
+                      <span>
+                        {s.modules_done}/{s.modules_total} ({pct}%)
+                      </span>
+                    </div>
+                    <Bar pct={pct} color="var(--ok)" />
+                  </>
+                ) : (
+                  <div className="text-xs mut">No chapters: learn it from the additional resources and the AI.</div>
+                )}
               </div>
 
               {s.skill_bridges?.length > 0 && (

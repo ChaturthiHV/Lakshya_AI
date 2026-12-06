@@ -21,7 +21,7 @@ from rapidfuzz import fuzz
 from sqlalchemy.orm import Session
 
 from ..models import Module, NoteResource, Subject, SubjectResource
-from .subject_policy import default_priority, is_excluded
+from .subject_policy import default_priority, is_excluded, is_module_free
 
 log = logging.getLogger(__name__)
 CSV_PATH = Path(__file__).resolve().parents[3] / "data" / "notes_mapping" / "import_by_branch.csv"
@@ -39,6 +39,8 @@ def _subject_type(code: str, name: str) -> str:
 
 
 def _ensure_modules(db: Session, sub: Subject) -> dict[int, Module]:
+    if is_module_free(sub.subject_type, sub.name):
+        return {}  # labs, projects, internships and NSS/Yoga keep only additional resources
     mods = {m.module_number: m for m in db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False).all()}
     if mods:
         return mods

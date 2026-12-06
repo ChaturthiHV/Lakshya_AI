@@ -138,6 +138,8 @@ async def lifespan(_app: FastAPI):
         load_notes_catalog(db)
         from .services.modules_yt_loader import load_modules_yt
         load_modules_yt(db)
+        from .services.subject_policy import apply_module_free_policy
+        apply_module_free_policy(db)  # labs, projects, internships and NSS/Yoga have no chapters: their files stay as additional resources
         from .services.credits_sync import sync_credits
         sync_credits(db)
         from .services.subject_policy import apply_subject_policy

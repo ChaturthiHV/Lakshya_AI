@@ -689,6 +689,11 @@ def _mirror_module(db: Session, subject_id: int, old_number: Optional[int], req:
 def create_module_full(req: ModuleFullReq, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     if not req.subject_id or not db.get(Subject, req.subject_id):
         raise HTTPException(status_code=404, detail="Subject not found")
+    from ..services.subject_policy import is_module_free
+
+    _sub = db.get(Subject, req.subject_id)
+    if is_module_free(_sub.subject_type, _sub.name):
+        raise HTTPException(status_code=400, detail=f"{_sub.name} has no chapters (labs, projects, internships and NSS/Yoga). Add its files under Additional resources instead.")
     if db.query(Module).filter(Module.subject_id == req.subject_id, Module.module_number == req.module_number,
                                Module.is_deleted == False).first():  # noqa: E712
         raise HTTPException(status_code=409, detail=f"Module {req.module_number} already exists in this subject.")

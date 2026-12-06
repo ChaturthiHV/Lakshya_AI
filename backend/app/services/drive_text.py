@@ -52,3 +52,24 @@ def fetch_drive_pdf_text(file_id: str, timeout: float = 12.0) -> str:
         _FAILED[file_id] = time.time()
         log.info("drive_text: %s unavailable (%s)", file_id, ex)
         return ""
+
+
+def fetch_google_file_text(file_id: str, link_type: str, timeout: float = 12.0) -> str:
+    """Plain text of a public Google Doc or Slides file (exported as text). Best effort, never raises."""
+    base = {"gdoc": "https://docs.google.com/document/d/{}/export", "gslides": "https://docs.google.com/presentation/d/{}/export"}.get(link_type)
+    if not file_id or not base:
+        return ""
+    key = f"{link_type}:{file_id}"
+    if time.time() - _FAILED.get(key, 0) < RETRY_AFTER_S:
+        return ""
+    try:
+        with httpx.Client(follow_redirects=True, timeout=timeout) as c:
+            r = c.get(base.format(file_id), params={"format": "txt"})
+        text = clean_note_text(r.text) if r.status_code == 200 and "text/plain" in r.headers.get("content-type", "") else ""
+        if len(text) < 80:
+            raise ValueError("not public or empty")
+        return text[:40000]
+    except Exception as ex:  # noqa: BLE001
+        _FAILED[key] = time.time()
+        log.info("drive_text: %s unavailable (%s)", key, ex)
+        return ""

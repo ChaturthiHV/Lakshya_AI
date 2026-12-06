@@ -229,11 +229,15 @@ async def explain_module_concept(
     note_text: str,
     refresh: bool = False,
     mode: str = "explain",
+    scope_label: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Teach a topic (or answer a doubt) for understanding AND recall: plain words, analogy, mnemonic, diagram, example."""
+    """Teach a topic (or answer a doubt) for understanding AND recall: plain words, analogy, mnemonic, diagram, example.
+
+    `scope_label` is used instead of "Module N" when the topic comes from an additional resource or from a whole subject
+    (a lab manual, a project guideline, an NSS/Yoga file ...)."""
     is_doubt = mode == "doubt"
-    source_tag = "from your subject notes" if is_doubt else f"from Module {module_number} notes"
-    h = _hash_input("explain_v7", mode, f"{module_number}:{topic}:{(note_text or '')[:1500]}")
+    source_tag = "from your subject notes" if is_doubt else (f"from {scope_label}" if scope_label else f"from Module {module_number} notes")
+    h = _hash_input("explain_v7", mode, f"{scope_label or module_number}:{topic}:{(note_text or '')[:1500]}")
     key = f"explain7:{h[:38]}"
     if not refresh:
         cached = _get_cached(db, key)
@@ -273,7 +277,7 @@ async def explain_module_concept(
         )
     else:
         task = (
-            f"Teach the topic \"{topic}\" (Module {module_number}).\n"
+            f"Teach the topic \"{topic}\" ({scope_label or f'Module {module_number}'}).\n"
             "Leave \"direct_answer\" as an empty string.\n"
         )
 

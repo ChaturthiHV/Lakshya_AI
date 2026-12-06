@@ -1,6 +1,8 @@
 """Student Academic features (S4-S19): subjects, Drive viewer, AI explain/quiz/translate, question bank, bookmarks, reports."""
 
+import asyncio
 import os
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -44,7 +46,9 @@ from ..services.ai_service import (
     translate_note_text,
 )
 from ..services.graph_matching import group_question_bank_by_module
+from ..services.drive_text import fetch_drive_pdf_text, fetch_google_file_text
 from ..services.parsers import build_drive_urls, build_youtube_embed_url
+from ..services.subject_policy import is_module_free
 from ..services.scheduler import PlannerConfig, today_ist
 from ..services.student_dates import next_date_for_subject, student_academic_events
 from .deps import limiter
@@ -70,6 +74,148 @@ def _get_profile(db: Session, user: User) -> StudentProfile:
     return prof
 
 
+# ---------------------------------------------------------------- question bank availability
+NO_QB_LAB = "Lab / project / internship / non-credit subject: no question bank"
+
+
+def _qb_info(db: Session, sub: Subject, paper_count: int | None = None) -> dict:
+    """Labs, projects, internships and NSS/Yoga have no question bank; every other subject does."""
+    if is_module_free(sub.subject_type, sub.name):
+        return {"question_bank_available": False, "qb_reason": NO_QB_LAB, "paper_count": 0}
+    if paper_count is None:
+        paper_count = db.query(QuestionPaper).filter(
+            QuestionPaper.subject_id == sub.id, QuestionPaper.is_deleted == False, QuestionPaper.status == "Published"  # noqa: E712
+        ).count()
+    return {"question_bank_available": True, "qb_reason": "", "paper_count": paper_count}
+
+
+# ---------------------------------------------------------------- de-duplication for mock papers
+_STOP = {"the", "a", "an", "of", "and", "or", "to", "in", "is", "are", "with", "for", "on", "by", "what", "explain", "write", "briefly", "define"}
+
+
+def _tokens(text: str) -> frozenset:
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    return frozenset(w for w in words if w not in _STOP)
+
+
+def _is_repeat(text: str, seen: list[frozenset], threshold: float = 0.8) -> bool:
+    """True when this question is the same as one already used (same wording, or almost the same)."""
+    t = _tokens(text)
+    if not t:
+        return False
+    for o in seen:
+        if t == o:
+            return True
+        inter = len(t & o)
+        if inter and inter / len(t | o) >= threshold:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------- question paper files (QP / MQP PDFs)
+QP_TITLE = re.compile(r"\b(m?qp|question\s*papers?|model\s*question)\b", re.I)
+_QP_TEXT_CACHE: dict[str, str] = {}
+_MARK_RE = re.compile(r"(\d{1,2})\s*(?:marks?|m)\b", re.I)
+_PART_RE = re.compile(r"^\s*(?:Q\.?\s*0*(\d{1,2})\s*[\.\):-]?\s*)?([a-e])\s*[\.\)]\s+(.*)$", re.I)
+_QNUM_RE = re.compile(r"^\s*Q\.?\s*0*(\d{1,2})\b\s*[\.\):-]?\s*(.*)$", re.I)
+_MOD_RE = re.compile(r"^\s*module\s*[-:–]?\s*(\d)\b", re.I)
+
+
+def is_qp_resource(rsc: SubjectResource) -> bool:
+    """A question paper file: kind question_paper, or a title that says QP / MQP / question paper."""
+    return rsc.kind == "question_paper" or (rsc.kind not in ("question_bank", "notes", "lab") and bool(QP_TITLE.search(rsc.title or "")))
+
+
+def parse_qp_text(text: str, label: str, n_modules: int = 5) -> list[dict]:
+    """Split the text of a VTU-style question paper into questions: module, marks and wording."""
+    items: list[dict] = []
+    cur_mod, cur_q, buf = None, 0, None
+
+    def flush():
+        nonlocal buf
+        if buf:
+            body = re.sub(r"\s+", " ", buf["text"]).strip()
+            m = _MARK_RE.findall(body)
+            marks = int(m[-1]) if m else 8
+            body = _MARK_RE.sub("", body).strip(" .-–—|")
+            mod = buf["module"] or (min(n_modules, max(1, (buf["q"] + 1) // 2)) if buf["q"] else 1)
+            if 25 <= len(body) <= 500 and marks <= 25:
+                items.append({"module_number": mod, "q_number": str(buf["q"] or ""), "part": buf["part"], "text": body,
+                              "marks": marks, "topic": "", "exam_label": label})
+        buf = None
+
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.strip(" .-–").upper() == "OR":
+            flush()
+            continue
+        mm = _MOD_RE.match(line)
+        if mm:
+            flush()
+            cur_mod = min(n_modules, int(mm.group(1)))
+            continue
+        pm = _PART_RE.match(line)
+        qm = _QNUM_RE.match(line)
+        if pm:
+            flush()
+            if pm.group(1):
+                cur_q = int(pm.group(1))
+            buf = {"text": pm.group(3), "part": pm.group(2).lower(), "q": cur_q, "module": cur_mod}
+        elif qm and qm.group(2):
+            flush()
+            cur_q = int(qm.group(1))
+            buf = {"text": qm.group(2), "part": "", "q": cur_q, "module": cur_mod}
+        elif buf:
+            if re.match(r"^(page|usn|time|max|note|\d+\s*of\s*\d+)", line, re.I):
+                continue
+            buf["text"] += " " + line
+    flush()
+    return items
+
+
+def _qp_sources(db: Session, sub: Subject) -> list[tuple[str, str, str]]:
+    """(label, drive id, link type) of every question paper file of this subject."""
+    out: list[tuple[str, str, str]] = []
+    for p in db.query(QuestionPaper).filter(QuestionPaper.subject_id == sub.id, QuestionPaper.is_deleted == False, QuestionPaper.status == "Published").all():  # noqa: E712
+        if p.drive_file_id:
+            out.append((f"{p.exam_month} {p.exam_year}".strip() or p.title, p.drive_file_id, "file"))
+    for r in db.query(SubjectResource).filter(SubjectResource.subject_id == sub.id, SubjectResource.is_deleted == False, SubjectResource.status == "Published").all():  # noqa: E712
+        if is_qp_resource(r) and r.drive_id and r.link_type in ("file", "gdoc", "gslides"):
+            out.append((r.title, r.drive_id, r.link_type))
+    return out
+
+
+def _load_qp_text(src: tuple[str, str, str]) -> tuple[tuple[str, str, str], str]:
+    label, fid, ltype = src
+    key = f"{ltype}:{fid}"
+    if key not in _QP_TEXT_CACHE:
+        _QP_TEXT_CACHE[key] = fetch_drive_pdf_text(fid, timeout=8.0) if ltype == "file" else fetch_google_file_text(fid, ltype, timeout=8.0)
+    return src, _QP_TEXT_CACHE[key]
+
+
+def _read_qp_questions(sources: list[tuple[str, str, str]], n_modules: int) -> list[dict]:
+    """Scan every question paper file at the same time; a file that was scanned before comes from memory."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(8, len(sources))) as pool:
+        loaded = list(pool.map(_load_qp_text, sources))
+    rows: list[dict] = []
+    for (label, fid, _ltype), text in loaded:
+        for i, q in enumerate(parse_qp_text(text, label, n_modules)):
+            rows.append({**q, "id": f"qp-{fid[:8]}-{i}"})
+    return rows
+
+
+async def _qp_file_questions(db: Session, sub: Subject, n_modules: int) -> list[dict]:
+    """Questions read from the text of all question paper files (PDF, Google Doc), without blocking the server."""
+    sources = _qp_sources(db, sub)
+    if not sources:
+        return []
+    return await asyncio.to_thread(_read_qp_questions, sources, n_modules)
+
+
 class ModuleToggleReq(BaseModel):
     module_id: int
     completed: bool
@@ -78,6 +224,13 @@ class ModuleToggleReq(BaseModel):
 class ExplainReq(BaseModel):
     module_id: int
     topic: str = Field(min_length=1, max_length=200)
+    refresh: bool = False
+
+
+class ExplainResourceReq(BaseModel):
+    subject_id: int
+    resource_id: Optional[int] = None  # one additional resource; leave empty to explain the whole subject (labs, projects, NSS/Yoga)
+    topic: Optional[str] = Field(None, max_length=200)
     refresh: bool = False
 
 
@@ -150,7 +303,7 @@ def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depen
             .filter(Module.subject_id == sub.id, Module.is_deleted == False, Module.status == "Published")
             .order_by(Module.module_number)
             .all()
-        )
+        ) if not is_module_free(sub.subject_type, sub.name) else []
         st = states.get(sub.id)
         done_ids = set(st.completed_module_ids if st else [])
         exam = next_date_for_subject(my_events, sub.code, today_ist())
@@ -187,6 +340,8 @@ def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depen
             "weak_topics": weak_topics,
             "quiz_accuracy": quiz_acc,
             "completed_module_ids": list(done_ids),
+            "module_free": is_module_free(sub.subject_type, sub.name),
+            **_qb_info(db, sub),
             "modules_total": len(mods),
             "modules_done": len([m for m in mods if m.id in done_ids]),
             "skill_bridges": skill_bridges,
@@ -229,6 +384,9 @@ def get_subject_detail(subject_id: int, user: User = Depends(get_current_user), 
         .order_by(Module.module_number)
         .all()
     )
+    module_free = is_module_free(sub.subject_type, sub.name)
+    if module_free:
+        mods = []  # labs, projects, internships and NSS/Yoga: additional resources only
     notes = (
         db.query(NoteResource)
         .filter(NoteResource.subject_id == subject_id, NoteResource.is_deleted == False, NoteResource.status == "Published")
@@ -258,6 +416,8 @@ def get_subject_detail(subject_id: int, user: User = Depends(get_current_user), 
         .filter(QuestionItem.subject_id == subject_id, QuestionItem.is_deleted == False, QuestionItem.status == "Published")
         .all()
     )
+    if module_free:
+        q_items, papers = [], []  # labs etc.: no question bank, no question papers
     q_bank = group_question_bank_by_module([
         {
             "id": q.id,
@@ -279,6 +439,8 @@ def get_subject_detail(subject_id: int, user: User = Depends(get_current_user), 
         "credits": sub.credits,
         "description": sub.description,
         "subject_type": sub.subject_type,
+        "module_free": module_free,
+        **_qb_info(db, sub, paper_count=len(papers)),
         "priority": sub.priority,
         "exam_date": next_date_for_subject(student_academic_events(db, user.id), sub.code, today_ist()),
         "weak_topics": st.weak_topics if st else [],
@@ -461,6 +623,100 @@ async def ai_explain_concept(
         module_id=mod.id,
     )
     return res
+
+
+_KIND_WORDS = {
+    "notes": "notes", "lab": "lab manual / lab programs", "question_bank": "question bank", "question_paper": "question paper",
+    "textbook": "textbook", "syllabus": "syllabus", "resource_folder": "resource folder", "youtube_search": "video search",
+}
+
+
+def _default_subject_topic(sub: Subject) -> str:
+    n = (sub.name or "").strip()
+    if sub.subject_type == "Lab":
+        return f"{n}: aim, the key concepts and the programs or experiments, explained one by one"
+    if sub.subject_type == "Non-credit":
+        return f"{n}: what it involves, what you have to do and what to know"
+    return f"{n}: how to plan it, what to deliver, the report and the viva"
+
+
+def _resource_text(rsc: SubjectResource) -> str:
+    """Text of one additional resource when it is a readable public file. Folders and video searches have none."""
+    if os.getenv("PYTEST_CURRENT_TEST") or not rsc.drive_id or rsc.link_type in ("folder", "ytsearch"):
+        return ""
+    from ..services.drive_text import fetch_drive_pdf_text, fetch_google_file_text
+
+    if rsc.link_type in ("gdoc", "gslides"):
+        return fetch_google_file_text(rsc.drive_id, rsc.link_type)
+    return fetch_drive_pdf_text(rsc.drive_id)
+
+
+@router.post("/ai/explain-resource")
+@limiter.limit("30/minute")
+async def ai_explain_resource(
+    request: Request,
+    req: ExplainResourceReq = Body(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Explain an additional resource (a lab manual, a question bank, a project guideline ...), or the whole subject when it
+    has no chapters. Same teaching format as the chapter explanation."""
+    prof = _get_profile(db, user)
+    sub = db.query(Subject).filter(Subject.id == req.subject_id, Subject.is_deleted == False, Subject.status == "Published").first()  # noqa: E712
+    if not sub:
+        raise HTTPException(status_code=404, detail="Subject not found")
+    live = (SubjectResource.subject_id == sub.id, SubjectResource.is_deleted == False, SubjectResource.status == "Published")  # noqa: E712
+    rsc = None
+    if req.resource_id:
+        rsc = db.query(SubjectResource).filter(SubjectResource.id == req.resource_id, *live).first()
+        if not rsc:
+            raise HTTPException(status_code=404, detail="Resource not found")
+
+    head = [f"Subject: {sub.code} {sub.name} ({sub.subject_type}, {sub.credits} credits)."]
+    if (sub.description or "").strip():
+        head.append(sub.description.strip())
+    mod = db.get(Module, rsc.module_id) if rsc and rsc.module_id else None
+    if rsc:
+        head.append(f"Resource: \"{rsc.title}\" ({_KIND_WORDS.get(rsc.kind, rsc.kind)}).")
+        if mod and not mod.is_deleted:
+            tp = [str(t) for t in (mod.topics or []) if str(t).strip()]
+            head.append(f"It belongs to Module {mod.module_number}: {mod.title}." + (f" Topics: {', '.join(tp)}." if tp else ""))
+        body = _resource_text(rsc)
+        if not body and rsc.link_type == "folder":
+            head.append("This is a Drive folder of files; teach the topic from the subject and the folder title.")
+    else:
+        others = db.query(SubjectResource).filter(*live).order_by(SubjectResource.kind, SubjectResource.id).all()
+        if others:
+            head.append("Resources of this subject: " + "; ".join(f"{r.title} ({_KIND_WORDS.get(r.kind, r.kind)})" for r in others[:12]) + ".")
+        order = {"lab": 0, "notes": 1, "textbook": 2, "syllabus": 3}
+        readable = sorted([r for r in others if r.kind in order], key=lambda r: order[r.kind])
+        parts: list[str] = []
+        for r in readable[:2]:  # a click must stay fast
+            t = _resource_text(r)
+            if t:
+                parts.append(t[:3000])
+        body = "\n\n".join(parts)
+    text = "\n".join(head) + ("\n\n" + body[:6000] if body else "")
+
+    topic = (req.topic or "").strip() or (rsc.title if rsc else _default_subject_topic(sub))
+    scope = f"Resource: {rsc.title[:80]}" if rsc else f"{sub.name} resources"
+    res = await explain_module_concept(
+        db, user.pseudonym_id, prof.ai_enabled, mod.module_number if mod else 0, topic, text, refresh=req.refresh, scope_label=scope,
+    )
+    _log_ai_history(
+        db,
+        user_id=user.id,
+        feature="explain",
+        title=f"Explain: {topic[:120]} ({scope})",
+        prompt_text=topic,
+        response_text=res.get("explanation", ""),
+        response_json=res.get("sections"),
+        source=res.get("source", ""),
+        ai_used=bool(res.get("ai_used", False)),
+        subject_id=sub.id,
+        module_id=mod.id if mod else None,
+    )
+    return {**res, "topic": topic, "resource": {"id": rsc.id, "title": rsc.title, "kind": rsc.kind} if rsc else None}
 
 
 @router.get("/ai/quiz/{module_id}")
@@ -774,7 +1030,7 @@ async def ai_health_check(user: User = Depends(get_current_user)):
     return await ai_health()
 
 
-def _bank_for_subject(db: Session, subject_id: int) -> tuple[list[dict], list]:
+def _bank_for_subject(db: Session, subject_id: int, extra: list[dict] | None = None) -> tuple[list[dict], list]:
     """Past-paper questions stored for this subject, grouped by module with repeat counts."""
     mods = db.query(Module).filter(Module.subject_id == subject_id, Module.is_deleted == False, Module.status == "Published").order_by(Module.module_number).all()  # noqa: E712
     mod_num = {m.id: m.module_number for m in mods}
@@ -784,7 +1040,7 @@ def _bank_for_subject(db: Session, subject_id: int) -> tuple[list[dict], list]:
         {"id": q.id, "module_number": mod_num.get(q.module_id, 1), "q_number": q.q_number, "part": q.part, "text": q.text,
          "marks": q.marks, "topic": q.topic, "exam_label": papers.get(q.paper_id, "")}
         for q in items
-    ])
+    ] + list(extra or []))
     return grouped, mods
 
 
@@ -796,20 +1052,31 @@ def _group_web_questions(rows: list[dict]) -> list[dict]:
     ])
 
 
-def _pick_choice(pool: list[dict], target: int = 20) -> list[dict]:
-    """Take the most-repeated questions until the choice is worth about `target` marks."""
+def _weighted_order(pool: list[dict]) -> list[dict]:
+    """Random order that still favours the most repeated questions, so every Regenerate gives a different paper."""
+    import random
+
+    return sorted(pool, key=lambda q: random.random() ** (1.0 / max(1, int(q.get("repeat_count") or 1))), reverse=True)
+
+
+def _pick_choice(pool: list[dict], seen: list[frozenset], target: int = 20) -> list[dict]:
+    """Take the most-repeated questions until the choice is worth about `target` marks.
+    A question already used anywhere in this paper (or a near copy) is skipped, so nothing appears twice."""
     chosen, total = [], 0
-    while pool and total < target and len(chosen) < 3:
+    while pool and total < target and len(chosen) < 4:
         q = pool.pop(0)
+        if _is_repeat(q.get("text", ""), seen):
+            continue
+        seen.append(_tokens(q.get("text", "")))
         chosen.append(q)
         total += int(q.get("marks") or 10)
     return chosen
 
 
-async def _bank_with_web_fallback(db: Session, user: User, sub: Subject, refresh: bool = False) -> dict:
+async def _bank_with_web_fallback(db: Session, user: User, sub: Subject, refresh: bool = False, extra: list[dict] | None = None) -> dict:
     """Stored past-paper questions first; if there are too few, search the web by subject code."""
     prof = _get_profile(db, user)
-    grouped, mods = _bank_for_subject(db, sub.id)
+    grouped, mods = _bank_for_subject(db, sub.id, extra)
     stored = sum(g["total_questions"] for g in grouped)
     if stored >= 10:
         return {"modules": grouped, "mods": mods, "source": "past_papers", "stored": stored, "web": 0}
@@ -843,11 +1110,18 @@ async def generate_practice_paper(
     if not sub:
         raise HTTPException(status_code=404, detail="Subject not found")
     prof = _get_profile(db, user)
+    if is_module_free(sub.subject_type, sub.name):
+        return {"subject": sub.name, "code": sub.code, "sections": [], "source": "none", "note": NO_QB_LAB + ", so no mock paper can be made.",
+                "fallback_reason": "", "history_id": None}
+    seen: list[frozenset] = []  # every question used so far in this paper
+    n_mods = db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False, Module.status == "Published").count() or 5  # noqa: E712
+    file_qs = await _qp_file_questions(db, sub, n_mods)  # questions read from every QP / MQP file
     if mode == "ai":
-        grouped, mods = _bank_for_subject(db, sub.id)
+        grouped, mods = _bank_for_subject(db, sub.id, file_qs)
         bank = {"modules": grouped, "mods": mods, "source": "past_papers", "stored": 0, "web": 0}
     else:
-        bank = await _bank_with_web_fallback(db, user, sub, refresh)
+        grouped, mods = _bank_for_subject(db, sub.id, file_qs)
+        bank = {"modules": grouped, "mods": mods, "source": "past_papers", "stored": sum(g["total_questions"] for g in grouped), "web": 0}
     title_of = {m.module_number: m.title for m in bank["mods"]}
     mod_numbers = sorted(title_of)[:5] or [1, 2, 3, 4, 5]
 
@@ -855,15 +1129,18 @@ async def generate_practice_paper(
         return {"text": q["text"], "marks": q["marks"], "topic": q.get("topic", ""), "repeat_count": q.get("repeat_count", 1),
                 "years": [y for y in q.get("years", []) if y], "ai_generated": False}
 
-    real: dict[int, list[dict]] = {}
-    if mode != "ai":
+    def _build_real() -> dict[int, list[dict]]:
+        out: dict[int, list[dict]] = {}
         for g in sorted(bank["modules"], key=lambda x: x["module_number"]):
-            pool = [dict(q) for q in g["questions"]]
-            choices = [c for c in (_pick_choice(pool), _pick_choice(pool)) if c]
+            pool = _weighted_order([dict(q) for q in g["questions"]])
+            choices = [c for c in (_pick_choice(pool, seen), _pick_choice(pool, seen)) if c]
             if choices:
-                real[g["module_number"]] = [{"parts": [_part(q) for q in c]} for c in choices]
+                out[g["module_number"]] = [{"parts": [_part(q) for q in c]} for c in choices]
+        return out
 
-    missing = [n for n in mod_numbers if n not in real]
+    real: dict[int, list[dict]] = {} if mode == "ai" else _build_real()
+
+    missing = [] if (real and mode != "ai") else [n for n in mod_numbers if n not in real]  # AI only when nothing real was found
     ai_modules: dict[int, list[dict]] = {}
     ai_reason = ""
     if missing:
@@ -878,7 +1155,21 @@ async def generate_practice_paper(
         )
         ai_reason = gen["reason"]
         for n, choices in gen["modules"].items():
-            ai_modules[n] = [{"parts": [{**p, "repeat_count": 0, "years": [], "ai_generated": True} for p in c["parts"]]} for c in choices]
+            kept = []
+            for c in choices:
+                parts = []
+                for p in c["parts"]:
+                    if _is_repeat(p.get("text", ""), seen):
+                        continue
+                    seen.append(_tokens(p.get("text", "")))
+                    parts.append({**p, "repeat_count": 0, "years": [], "ai_generated": True})
+                if parts:
+                    kept.append({"parts": parts})
+            if kept:
+                ai_modules[n] = kept
+        if mode == "ai" and not ai_modules:  # AI unavailable: fall back to the real questions from the papers
+            seen.clear()
+            real = _build_real()
 
     sections = []
     for n in sorted(set(real) | set(ai_modules)):
@@ -893,8 +1184,7 @@ async def generate_practice_paper(
         sections.append({"module_number": n, "title": title_of.get(n, ""), "ai_generated": n not in real, "choices": choices})
 
     if not sections:
-        msg = ("No past question papers are uploaded for this subject, none could be found online, and the AI could not write a model paper"
-               + (f" ({ai_reason})." if ai_reason else "."))
+        msg = "The question paper could not be prepared right now. Please try again." + (f" ({ai_reason})" if ai_reason else "")
         return {"subject": sub.name, "code": sub.code, "sections": [], "source": "none", "note": msg, "fallback_reason": ai_reason}
 
     n_ai = sum(1 for s in sections if s["ai_generated"])
@@ -906,11 +1196,77 @@ async def generate_practice_paper(
         "web": f"No past papers were uploaded, so these questions were found online by subject code {sub.code}. Please verify against your official papers.",
         "ai_predicted": "AI-predicted model paper: new questions in VTU style on the most frequently asked topics. Please verify with your syllabus.",
     }
-    return {
+    paper = {
         "subject": sub.name, "code": sub.code, "format": "Answer any ONE full question from each module",
         "total_marks": sum(max(c["marks"] for c in s["choices"]) for s in sections),
         "sections": sections, "source": source, "note": notes.get(source, ""), "fallback_reason": ai_reason,
+        "no_repeats": True,
     }
+    n_papers = len(_qp_sources(db, sub))
+    paper["analysed_papers"] = n_papers
+    stamp = datetime.now(timezone.utc).strftime("%d %b %Y %H:%M")
+    row = _log_ai_history(
+        db, user.id, "mock_paper", f"Mock paper · {sub.code} · {stamp} UTC",
+        f"Mock paper for {sub.code} (mode={mode})", f"{paper['total_marks']} marks · {source}",
+        response_json=paper, source=source, ai_used=bool(n_ai), subject_id=sub.id,
+    )
+    paper["history_id"] = row.id
+    paper["title"] = row.title
+    return paper
+
+
+def _paper_row(r: AIInteractionHistory, full: bool = False) -> dict:
+    pj = r.response_json or {}
+    out = {
+        "id": r.id, "title": r.title, "created_at": r.created_at.isoformat() if r.created_at else "",
+        "total_marks": pj.get("total_marks", 0), "source": pj.get("source", ""),
+        "modules": len(pj.get("sections", [])),
+    }
+    if full:
+        out["paper"] = {**pj, "history_id": r.id, "title": r.title}
+    return out
+
+
+@router.get("/ai/mock-papers/{subject_id}")
+def list_mock_papers(subject_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """History of every mock paper this student generated for the subject (newest first)."""
+    rows = (
+        db.query(AIInteractionHistory)
+        .filter(AIInteractionHistory.user_id == user.id, AIInteractionHistory.feature == "mock_paper", AIInteractionHistory.subject_id == subject_id)
+        .order_by(AIInteractionHistory.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    return [_paper_row(r) for r in rows]
+
+
+@router.get("/ai/mock-papers/item/{history_id}")
+def get_mock_paper(history_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    r = db.get(AIInteractionHistory, history_id)
+    if not r or r.user_id != user.id or r.feature != "mock_paper":
+        raise HTTPException(status_code=404, detail="Mock paper not found")
+    return _paper_row(r, full=True)["paper"]
+
+
+@router.delete("/ai/mock-papers/item/{history_id}")
+def delete_mock_paper(history_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    r = db.get(AIInteractionHistory, history_id)
+    if not r or r.user_id != user.id or r.feature != "mock_paper":
+        raise HTTPException(status_code=404, detail="Mock paper not found")
+    db.delete(r)
+    db.commit()
+    return {"deleted": True}
+
+
+@router.get("/ai/scan-papers/{subject_id}")
+async def scan_question_papers(subject_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Reads all question papers of the subject ahead of time so Generate Mock Paper is instant."""
+    sub = db.get(Subject, subject_id)
+    if not sub or is_module_free(sub.subject_type, sub.name):
+        return {"papers": 0, "questions": 0}
+    n_mods = db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False, Module.status == "Published").count() or 5  # noqa: E712
+    qs = await _qp_file_questions(db, sub, n_mods)
+    return {"papers": len(_qp_sources(db, sub)), "questions": len(qs)}
 
 
 @router.get("/ai/find-past-questions/{subject_id}")
@@ -919,7 +1275,10 @@ async def find_past_questions(subject_id: int, refresh: bool = False, user: User
     sub = db.get(Subject, subject_id)
     if not sub:
         raise HTTPException(status_code=404, detail="Subject not found")
-    bank = await _bank_with_web_fallback(db, user, sub, refresh)
+    if is_module_free(sub.subject_type, sub.name):
+        return {"source": "none", "web_count": 0, "question_bank": []}
+    n_mods = db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False, Module.status == "Published").count() or 5  # noqa: E712
+    bank = await _bank_with_web_fallback(db, user, sub, refresh, await _qp_file_questions(db, sub, n_mods))
     return {"source": bank["source"], "web_count": bank["web"], "question_bank": bank["modules"]}
 
 

@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from ..core.config import EVENT_TYPES, get_settings
@@ -73,8 +74,10 @@ from ..services.scheduler import (
     AFTER_MEAL_REST,
     WIND_DOWN,
     fill_free_slots_with_tasks,
+    merge_intervals,
     min_to_hhmm,
     preview_reschedule,
+    subtract_intervals,
     routine_kind_for,
     today_ist,
     usable_study_minutes,
@@ -2258,7 +2261,161 @@ def _career_gap_skills(db: Session, prof: StudentProfile, user_id: int, covered_
     return out
 
 
-def _auto_plan(db: Session, user: User, horizon: int) -> dict[str, Any]:
+def _planning_skills(db: Session, prof: Any, user: User, today: date) -> list[auto_planner.SkillIn]:
+    """The skills the student still has to learn: their own courses, projects and goals, then the gaps for their career goal."""
+    done_by_title: dict[str, int] = {}
+    for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.kind == "learning", TaskItem.status == "done").all():
+        done_by_title[t.title] = done_by_title.get(t.title, 0) + int(t.actual_minutes or t.duration_minutes or 0)
+    skills: list[auto_planner.SkillIn] = []
+    for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).order_by(LearningTarget.priority_rank).all():
+        remaining = int(tg.total_hours_needed * 60) - done_by_title.get(tg.title, 0)
+        if remaining < auto_planner.MIN_SESSION:
+            continue
+        dl = days_until(tg.hard_deadline, today) if tg.hard_deadline else None
+        if dl is None:
+            dl = int(tg.value) if tg.mode == "finish_in_days" else int(-(-remaining // max(1, int(tg.value * 60 / 7))))
+        skills.append(auto_planner.SkillIn(id=tg.id, title=tg.title, remaining_min=remaining, days_left=max(1, min(dl, 90)), rank=int(tg.priority_rank or 5), why={"course": "Your course", "project": "Your project"}.get(tg.target_type)))
+    # then the student's career goal: what is still missing, apart from what a course or project they took already covers
+    covered: set[int] = set()
+    for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all():
+        if tg.target_type == "course" and tg.ref_id and (c := db.get(Course, tg.ref_id)) and c.skill_id:
+            covered.add(c.skill_id)
+        if tg.target_type == "project" and tg.ref_id and (pr := db.get(Project, tg.ref_id)):
+            covered.update(int(x) for x in (pr.skill_ids or []))
+    taken_text = " ".join(tg.title.lower() for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all())
+    skills.extend(_career_gap_skills(db, prof, user.id, covered, taken_text, done_by_title))
+    return skills
+
+
+CLASS_BREAK_MIN = 25  # a gap between two classes shorter than this is just time to walk to the next room
+CLASS_BREAK_MAX = 90
+
+
+def _hm_min(t: Optional[str]) -> Optional[int]:
+    try:
+        h, m = str(t).split(":")
+        return int(h) * 60 + int(m)
+    except Exception:
+        return None
+
+
+def _class_breaks(db: Session, user: User, horizon: int) -> dict[str, Any]:
+    """Find the empty gaps BETWEEN classes on college days and give each one a skill to learn.
+
+    Only time that is really empty is used: no routine block, no travel, no task of the student's own. The day's study cap, the
+    spare buffer and the student's own flexible tasks are kept, and the week before an internal test is left alone (skills pause).
+    Nothing is saved here: the caller saves or only shows what was found."""
+    prof = _get_profile(db, user)
+    sp = _study_pref(db, user.id)
+    today = today_ist()
+    now_ist = datetime.now(IST)
+    now_min = now_ist.hour * 60 + now_ist.minute
+    dates = [today + timedelta(days=i) for i in range(horizon)]
+    iso = [d.isoformat() for d in dates]
+    events = _all_calendar_events(db, user.id, prof)
+    classes = _all_class_slots(db, user.id, prof)
+    life_events = [
+        {"id": l.id, "title": l.title, "kind": l.kind, "start_date": l.start_date, "end_date": l.end_date, "start_time": l.start_time, "end_time": l.end_time}
+        for l in db.query(LifeEvent).filter(LifeEvent.user_id == user.id).all()
+    ]
+    excs = db.query(TimetableException).filter(TimetableException.user_id == user.id, TimetableException.date_str.in_(iso)).all()
+    overrides = {o.date_str: o.overrides for o in db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str.in_(iso)).all()}
+    tasks = db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date.in_(iso)).all()
+
+    tests: list[dict[str, Any]] = []
+    for ev in events:
+        if ev["event_type"] not in auto_planner.CRUNCH_TYPES:
+            continue
+        try:
+            d0 = date.fromisoformat(ev["start_date"])
+            d1 = min(date.fromisoformat(ev.get("end_date") or ev["start_date"]), d0 + timedelta(days=13))
+        except ValueError:
+            continue
+        for i in range((d1 - d0).days + 1):
+            tests.append({"date": (d0 + timedelta(days=i)).isoformat(), "title": ev["title"]})
+
+    skills = _planning_skills(db, prof, user, today)
+    out: dict[str, Any] = {"items": [], "notes": [], "days_with_breaks": 0}
+    if not skills:
+        out["notes"].append("You have no skill to learn yet, so the breaks between classes were left free. Add a course or a career goal and try again.")
+        return out
+    left = {k.id: int(k.remaining_min) for k in skills}
+    paused: list[str] = []
+
+    for offset, d in enumerate(dates):
+        ds = d.isoformat()
+        if any(l["kind"] == "unwell" and l["start_date"] <= ds <= (l["end_date"] or l["start_date"]) for l in life_events):
+            continue
+        nt = auto_planner.next_test(d, tests)
+        if nt and nt["days"] <= auto_planner.CRUNCH_PAUSE_SKILLS_DAYS:
+            paused.append(ds)
+            continue
+        kind = routine_kind_for(d, events)
+        rt = _routine_dict(db, user.id, kind)
+        day_info = build_day_layers(
+            target_date=d, routine=rt, classes=classes, calendar_events=events, life_events=life_events,
+            timetable_exceptions=[{"date_str": x.date_str, "action": x.action, "start_time": x.start_time, "end_time": x.end_time, "label": x.label} for x in excs if x.date_str == ds],
+            per_day_override=overrides.get(ds), commute_revision=sp.commute_revision, bare=not rt["saved"],
+        )
+        cls = merge_intervals([(b.start_min, b.end_min) for b in day_info["fixed_blocks"] if b.layer == "L4_classes"])
+        if len(cls) < 2:
+            continue
+        # what the student already has that day (the planner's own earlier tasks are about to be redone, so they do not count)
+        mine = [t for t in tasks if t.scheduled_date == ds and t.status != "skipped" and not (t.source == "ai_break" and t.status == "pending") and not (t.source == "ai" and t.status == "pending" and not t.fixed)]
+        free = list(day_info["free_slots"])
+        flexible = 0
+        for t in mine:
+            a, b = _hm_min(t.start_time), _hm_min(t.end_time)
+            if a is not None and b is not None and b > a:
+                free = [x for sl in free for x in subtract_intervals(sl, [(a, b)])]
+            else:
+                flexible += int(t.duration_minutes or 0)
+        cap_min = int(sp.max_study_hours_per_day * 60)
+        if sp.minimum_plan_mode:
+            cap_min = min(cap_min, 120)
+        room = min(sum(e - s for s, e in free) - flexible - int(sp.buffer_minutes), cap_min - sum(int(t.duration_minutes or 0) for t in mine))
+        used_today: dict[int, int] = {}
+        count_today: dict[int, int] = {}
+        found = False
+        for (_, c_end), (c_next, _) in zip(cls, cls[1:]):
+            if c_next - c_end < CLASS_BREAK_MIN:
+                continue
+            for f0, f1 in free:
+                s, e = max(c_end, f0), min(c_next, f1)
+                if ds == today.isoformat():
+                    s = max(s, now_min + 5)
+                if e - s < CLASS_BREAK_MIN:
+                    continue
+                if e - s >= 35:  # a few minutes to get from the room and to the next one
+                    s, e = s + 5, e - 5
+                s, e = auto_planner._ceil5(s), auto_planner._floor5(e)
+                span = min(e - s, CLASS_BREAK_MAX)
+                cands = [k for k in skills if left[k.id] >= auto_planner.MIN_SESSION and used_today.get(k.id, 0) < max(60, auto_planner._ceil5(k.remaining_min / max(1, k.days_left - offset) * 1.5))]
+                if span < CLASS_BREAK_MIN or not cands:
+                    continue
+                k = max(cands, key=lambda c: left[c.id] / max(1, c.days_left - offset) * (1 + (c.rank - 5) * 0.05) / (1 + count_today.get(c.id, 0)))
+                mins = auto_planner._floor5(min(span, left[k.id], room))
+                if mins < auto_planner.MIN_SESSION:
+                    continue
+                out["items"].append({
+                    "date": ds, "start": min_to_hhmm(s), "end": min_to_hhmm(s + mins), "minutes": mins, "title": k.title[:200],
+                    "skill_id": k.id, "why": k.why or "A free gap between two classes",
+                })
+                left[k.id] -= mins
+                used_today[k.id] = used_today.get(k.id, 0) + mins
+                count_today[k.id] = count_today.get(k.id, 0) + 1
+                room -= mins
+                found = True
+        if found:
+            out["days_with_breaks"] += 1
+    if paused:
+        out["notes"].append(f"Class breaks on {len(paused)} day(s) close to a test were left alone: that week is for revision, so skills wait.")
+    if not out["items"]:
+        out["notes"].append("I did not find a free gap of at least 25 minutes between two classes in this period.")
+    return out
+
+
+def _auto_plan(db: Session, user: User, horizon: int, breaks: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
     """Work out the plan without saving anything. apply and preview both use this, so what you preview is what you get."""
     prof = _get_profile(db, user)
     sp = _study_pref(db, user.id)
@@ -2312,28 +2469,13 @@ def _auto_plan(db: Session, user: User, horizon: int) -> dict[str, Any]:
             test_dates=sorted({t["date"] for t in tests if (t.get("subject_code") or "").strip().upper() == code and code}),
         ))
 
-    # skill goals: how much of each is still to do
-    done_by_title: dict[str, int] = {}
-    for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.kind == "learning", TaskItem.status == "done").all():
-        done_by_title[t.title] = done_by_title.get(t.title, 0) + int(t.actual_minutes or t.duration_minutes or 0)
-    skills: list[auto_planner.SkillIn] = []
-    for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).order_by(LearningTarget.priority_rank).all():
-        remaining = int(tg.total_hours_needed * 60) - done_by_title.get(tg.title, 0)
-        if remaining < auto_planner.MIN_SESSION:
-            continue
-        dl = days_until(tg.hard_deadline, today) if tg.hard_deadline else None
-        if dl is None:
-            dl = int(tg.value) if tg.mode == "finish_in_days" else int(-(-remaining // max(1, int(tg.value * 60 / 7))))
-        skills.append(auto_planner.SkillIn(id=tg.id, title=tg.title, remaining_min=remaining, days_left=max(1, min(dl, 90)), rank=int(tg.priority_rank or 5), why={"course": "Your course", "project": "Your project"}.get(tg.target_type)))
-    # then the student's career goal: what is still missing, apart from what a course or project they took already covers
-    covered: set[int] = set()
-    for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all():
-        if tg.target_type == "course" and tg.ref_id and (c := db.get(Course, tg.ref_id)) and c.skill_id:
-            covered.add(c.skill_id)
-        if tg.target_type == "project" and tg.ref_id and (pr := db.get(Project, tg.ref_id)):
-            covered.update(int(x) for x in (pr.skill_ids or []))
-    taken_text = " ".join(tg.title.lower() for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all())
-    skills.extend(_career_gap_skills(db, prof, user.id, covered, taken_text, done_by_title))
+    skills = _planning_skills(db, prof, user, today)
+    in_breaks: dict[str, int] = {}
+    for b in breaks or []:
+        in_breaks[b["title"]] = in_breaks.get(b["title"], 0) + b["minutes"]
+    for k in skills:  # what a class break already covers is not planned again
+        k.remaining_min = max(0, k.remaining_min - in_breaks.get(k.title[:200], 0))
+    skills = [k for k in skills if k.remaining_min >= auto_planner.MIN_SESSION]
 
     drives = db.query(Drive).filter(Drive.is_deleted == False, Drive.status == "Published").all()  # noqa: E712
     regs = {r.drive_id for r in db.query(StudentDriveRegistration).filter(StudentDriveRegistration.user_id == user.id).all()}
@@ -2357,7 +2499,8 @@ def _auto_plan(db: Session, user: User, horizon: int) -> dict[str, Any]:
         if sp.minimum_plan_mode:
             cap_min = min(cap_min, 120)
         free = usable_study_minutes(day_info, sp.best_study_time, cfg.min_study_block_minutes, after_min=now_min + 10 if ds == today.isoformat() else None)
-        kept = sum(int(t.duration_minutes or 0) for t in tasks if t.scheduled_date == ds and t.status != "skipped" and not (t.source == "ai" and t.status == "pending" and not t.fixed))
+        kept = sum(int(t.duration_minutes or 0) for t in tasks if t.scheduled_date == ds and t.status != "skipped" and not (t.source == "ai" and t.status == "pending" and not t.fixed) and not (t.source == "ai_break" and t.status == "pending"))
+        kept += sum(b["minutes"] for b in (breaks or []) if b["date"] == ds)  # skills already placed in class breaks
         budget = int(min(cap_min - kept, free - sp.buffer_minutes - kept) * 0.85)
         unwell = next((l for l in life_events if l["kind"] == "unwell" and l["start_date"] <= ds <= (l["end_date"] or l["start_date"])), None)
         day_inputs.append(auto_planner.DayIn(
@@ -2375,38 +2518,45 @@ def _auto_plan(db: Session, user: User, horizon: int) -> dict[str, Any]:
     return plan
 
 
-def _auto_summary(plan: dict[str, Any]) -> str:
+def _auto_summary(plan: dict[str, Any], breaks: Optional[list[dict[str, Any]]] = None) -> str:
     tot = plan["totals"]
     if not tot["tasks"]:
-        return "Nothing needed to be added."
+        return f"{len(breaks)} skill session(s) fit into your class breaks." if breaks else "Nothing needed to be added."
     hrs = lambda m: f"{m // 60}h{f' {m % 60}m' if m % 60 else ''}" if m >= 60 else f"{m}m"  # noqa: E731
     first = next((d for d in plan["days"] if d.get("test")), None)
     lead = ""
     if first and first["test"]["days"] <= 14:
         t = first["test"]
         lead = f"{t['title']} is in {t['days']} day{'s' if t['days'] != 1 else ''}, so academics lead. "
-    return f"{lead}Planned {tot['tasks']} task(s): {hrs(tot['academic_min'])} academics and {hrs(tot['skills_min'])} skills."
+    more = f" Plus {len(breaks)} skill session(s) in your class breaks." if breaks else ""
+    return f"{lead}Planned {tot['tasks']} task(s): {hrs(tot['academic_min'])} academics and {hrs(tot['skills_min'])} skills.{more}"
 
 
 @router.post("/planner/auto/preview")
 def auto_plan_preview(req: AutoPlanReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Show what the AI planner would do. Nothing is saved."""
-    plan = _auto_plan(db, user, req.days)
-    return {**plan, "applied": False, "summary": _auto_summary(plan)}
+    brk = _class_breaks(db, user, req.days)
+    plan = _auto_plan(db, user, req.days, brk["items"])
+    return {**plan, "applied": False, "summary": _auto_summary(plan, brk["items"]), "class_breaks": brk["items"], "class_break_notes": brk["notes"]}
 
 
 @router.post("/planner/auto/apply")
 def auto_plan_apply(req: AutoPlanReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Save the AI plan. Tasks the planner made earlier (and are not done or placed by hand) are replaced; the student's own tasks stay."""
-    plan = _auto_plan(db, user, req.days)
+    brk = _class_breaks(db, user, req.days)
+    plan = _auto_plan(db, user, req.days, brk["items"])
     today = today_ist()
     iso = [(today + timedelta(days=i)).isoformat() for i in range(req.days)]
     removed = (
         db.query(TaskItem)
-        .filter(TaskItem.user_id == user.id, TaskItem.source == "ai", TaskItem.status == "pending", TaskItem.fixed == False, TaskItem.scheduled_date.in_(iso))  # noqa: E712
+        .filter(
+            TaskItem.user_id == user.id, TaskItem.status == "pending", TaskItem.scheduled_date.in_(iso),
+            or_(and_(TaskItem.source == "ai", TaskItem.fixed == False), TaskItem.source == "ai_break"),  # noqa: E712
+        )
         .delete(synchronize_session=False)
     )
     db.flush()
+    break_tasks = _save_class_breaks(db, user, brk["items"])
     created: list[TaskItem] = []
     for d in plan["days"]:
         for tk in d["tasks"]:
@@ -2458,7 +2608,48 @@ def auto_plan_apply(req: AutoPlanReq, user: User = Depends(get_current_user), db
 
     kept = len(created) - dropped
     why = f"{_auto_summary(plan)} " + (f"{removed} older AI task(s) were replaced. " if removed else "") + (f"{trimmed + dropped} did not fit as planned and were moved, shortened or left out." if trimmed + dropped else "")
-    return {**plan, "alerts": alerts, "applied": True, "created": kept, "replaced": removed, "trimmed": trimmed, "dropped": dropped, "summary": _auto_summary(plan), "why_changed": why.strip()}
+    if break_tasks:
+        why = f"{len(break_tasks)} skill session(s) were put into your breaks between classes. " + why
+    return {**plan, "alerts": alerts, "applied": True, "created": kept, "replaced": removed, "trimmed": trimmed, "dropped": dropped, "summary": _auto_summary(plan, brk["items"]), "why_changed": why.strip(), "class_breaks": brk["items"], "class_break_notes": brk["notes"]}
+
+
+def _save_class_breaks(db: Session, user: User, items: list[dict[str, Any]]) -> list[TaskItem]:
+    """One fixed task per class break: it sits exactly in the gap, so the rest of the day flows around it."""
+    made: list[TaskItem] = []
+    for b in items:
+        t = TaskItem(
+            user_id=user.id, title=b["title"], kind="learning", scheduled_date=b["date"], start_time=b["start"], end_time=b["end"],
+            duration_minutes=b["minutes"], priority_score=auto_planner.AI_PRIORITY["skill"], source="ai_break", fixed=True,
+        )
+        db.add(t)
+        made.append(t)
+    db.flush()
+    return made
+
+
+@router.post("/planner/class-breaks/preview")
+def class_breaks_preview(req: AutoPlanReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Which skills would go into the gaps between your classes. Nothing is saved."""
+    brk = _class_breaks(db, user, req.days)
+    return {"applied": False, "class_breaks": brk["items"], "notes": brk["notes"], "days": brk["days_with_breaks"]}
+
+
+@router.post("/planner/class-breaks/apply")
+def class_breaks_apply(req: AutoPlanReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Put a skill into every empty gap between classes. Earlier class-break skills that are still waiting are redone; nothing else is touched."""
+    iso = [(today_ist() + timedelta(days=i)).isoformat() for i in range(req.days)]
+    removed = (
+        db.query(TaskItem)
+        .filter(TaskItem.user_id == user.id, TaskItem.source == "ai_break", TaskItem.status == "pending", TaskItem.scheduled_date.in_(iso))
+        .delete(synchronize_session=False)
+    )
+    db.flush()
+    brk = _class_breaks(db, user, req.days)
+    made = _save_class_breaks(db, user, brk["items"])
+    db.commit()
+    mins = sum(b["minutes"] for b in brk["items"])
+    note = (f"{len(made)} skill session(s), {mins} min in all, now sit in your breaks between classes." if made else "No free break between classes was found for a skill.") + (f" {removed} older one(s) were replaced." if removed else "")
+    return {"applied": True, "created": len(made), "class_breaks": brk["items"], "notes": brk["notes"], "note": note}
 
 
 @router.delete("/planner/auto")
@@ -2466,7 +2657,10 @@ def auto_plan_clear(user: User = Depends(get_current_user), db: Session = Depend
     """Remove every task the AI planner made that is still waiting (today onwards). Done tasks and your own tasks stay."""
     n = (
         db.query(TaskItem)
-        .filter(TaskItem.user_id == user.id, TaskItem.source == "ai", TaskItem.status == "pending", TaskItem.fixed == False, TaskItem.scheduled_date >= today_ist().isoformat())  # noqa: E712
+        .filter(
+            TaskItem.user_id == user.id, TaskItem.status == "pending", TaskItem.scheduled_date >= today_ist().isoformat(),
+            or_(and_(TaskItem.source == "ai", TaskItem.fixed == False), TaskItem.source == "ai_break"),  # noqa: E712
+        )
         .delete(synchronize_session=False)
     )
     db.commit()

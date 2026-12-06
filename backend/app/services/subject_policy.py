@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from ..models import Branch, EditHistory, Subject
+from ..models import Branch, EditHistory, Module, NoteResource, Subject, SubjectResource, YouTubeLink
 
 log = logging.getLogger(__name__)
 
@@ -156,3 +156,49 @@ def apply_subject_policy(db: Session) -> dict:
     if hidden or prioritised:
         log.info("subject_policy: hid %d excluded subject(s), set priority on %d", hidden, prioritised)
     return {"hidden": hidden, "prioritised": prioritised}
+
+
+# ---- subjects that have no chapters: labs, projects, internships, NSS / PE / Yoga ----
+# They are learnt from additional resources (lab manuals, programs, guidelines, formats, links), not from 5 modules.
+MODULE_FREE_NAME = re.compile(r"^\s*(mini\s+project|major\s+project|project\s+work|internship|seminar)\b", re.I)
+
+
+def is_module_free(subject_type: str | None, name: str | None) -> bool:
+    """True for labs, non-credit subjects (NSS / PE / Yoga), mini and major projects and internships.
+    A theory subject that only has "Project" in its name (Software Engineering and Project Management) is NOT module-free."""
+    return (subject_type or "").strip() in ("Lab", "Non-credit") or bool(MODULE_FREE_NAME.search(name or ""))
+
+
+def apply_module_free_policy(db: Session) -> dict:
+    """Remove the chapters of module-free subjects and keep everything they held as additional resources. Idempotent.
+
+    * the subject's modules are hidden (soft delete),
+    * a note file that sat in a module becomes an additional resource of the subject (nothing is lost),
+    * resources and videos that pointed at a module now belong to the subject."""
+    subs = [s for s in db.query(Subject).filter(Subject.is_deleted == False).all() if is_module_free(s.subject_type, s.name)]  # noqa: E712
+    removed = moved = 0
+    now = datetime.now(timezone.utc)
+    for sub in subs:
+        mods = db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False).all()  # noqa: E712
+        notes = db.query(NoteResource).filter(NoteResource.subject_id == sub.id, NoteResource.is_deleted == False).all()  # noqa: E712
+        if not mods and not notes:
+            continue
+        have = {d for (d,) in db.query(SubjectResource.drive_id).filter(SubjectResource.subject_id == sub.id).all()}
+        for n in notes:
+            if n.drive_file_id not in have:
+                db.add(SubjectResource(subject_id=sub.id, module_id=None, kind="notes", title=n.title, link_type="file",
+                                       drive_id=n.drive_file_id, link_healthy=n.link_healthy, status="Published"))
+                have.add(n.drive_file_id)
+            n.is_deleted, n.deleted_at = True, now
+            moved += 1
+        ids = [m.id for m in mods]
+        if ids:
+            db.query(SubjectResource).filter(SubjectResource.module_id.in_(ids)).update({SubjectResource.module_id: None}, synchronize_session=False)
+            db.query(YouTubeLink).filter(YouTubeLink.module_id.in_(ids)).update({YouTubeLink.module_id: None}, synchronize_session=False)
+        for m in mods:
+            m.is_deleted, m.deleted_at = True, now
+            removed += 1
+    db.commit()
+    if removed or moved:
+        log.info("subject_policy: removed %d module(s) from labs/projects/NSS-Yoga, kept %d note file(s) as additional resources", removed, moved)
+    return {"modules_removed": removed, "notes_kept": moved}

@@ -486,8 +486,17 @@ def bulk_subjects_csv_confirm(rows: list[SubjectReq], admin: User = Depends(requ
     return {"created": created}
 
 
+def _refuse_chapters_for_module_free(db: Session, subject_id: int | None) -> None:
+    from ..services.subject_policy import is_module_free
+
+    sub = db.get(Subject, subject_id) if subject_id else None
+    if sub and is_module_free(sub.subject_type, sub.name):
+        raise HTTPException(status_code=400, detail=f"{sub.name} has no chapters (labs, projects, internships and NSS/Yoga). Add its files under Additional resources instead.")
+
+
 @router.post("/academic/modules")
 def create_module(req: ModuleReq, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    _refuse_chapters_for_module_free(db, req.subject_id)
     obj = Module(**req.model_dump())
     db.add(obj)
     db.commit()

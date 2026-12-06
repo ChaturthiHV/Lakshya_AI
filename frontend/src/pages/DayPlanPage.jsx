@@ -667,7 +667,7 @@ export function DayPlanPage() {
                       <small className="mut">
                         {t.startH} – {t.endH} · {fmtMin(t.minutes)}
                         {live ? ' · now' : ''}
-                        {t.source === 'ai' ? ' · AI' : ''}
+                        {t.source === 'ai_break' ? ' · class break' : t.source === 'ai' ? ' · AI' : ''}
                       </small>
                     </div>
                   </div>
@@ -1206,7 +1206,7 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
             <small className="mut">
               {block.start_hhmm} – {task.endH} · {fmtMin(task.minutes)}
               {task.fixed ? ' · set by you' : ' · timed by Lakshya'}
-              {block.task_source === 'ai' ? ' · planned by AI' : ''}
+              {block.task_source === 'ai_break' ? ' · skill in your class break' : block.task_source === 'ai' ? ' · planned by AI' : ''}
             </small>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">

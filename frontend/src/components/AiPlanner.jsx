@@ -65,6 +65,20 @@ export function AiPlanner({ today, toast, onChanged }) {
     }
   }
 
+  const fillBreaks = async () => {
+    setBusy('breaks')
+    try {
+      const res = await api('/api/student/planning/planner/class-breaks/apply', { method: 'POST', body: { days } })
+      toast(res.note)
+      setPlan(null)
+      onChanged?.()
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   const clearAi = async () => {
     if (!window.confirm('Remove every task the AI planner made that is still waiting? Your own tasks and finished tasks stay.')) return
     setBusy('clear')
@@ -89,7 +103,7 @@ export function AiPlanner({ today, toast, onChanged }) {
           <b className="text-sm block">AI planner</b>
           <small className="mut">
             Plans around your daily routine (sleep, meals, travel and free time are never moved), your timetable and internals, and your career-goal skills, courses and projects.
-            The week before an internal is subjects only; skill time that gets pushed out moves to the next day and you are alerted. Your own tasks are never changed.
+            The week before an internal is subjects only; skill time that gets pushed out moves to the next day and you are alerted. Empty gaps between your classes get a skill to learn. Your own tasks are never changed.
           </small>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -178,8 +192,30 @@ export function AiPlanner({ today, toast, onChanged }) {
             })}
           </div>
 
+          {(plan.class_breaks || []).length > 0 && (
+            <div className="grid gap-1.5 rounded-xl border-2 px-2.5 py-2" style={{ borderColor: 'var(--ok)', background: 'var(--pa)' }}>
+              <b className="text-sm">Skills in your breaks between classes</b>
+              {plan.class_breaks.map((b, i) => (
+                <div key={`${b.date}-${b.start}-${i}`} className="flex items-center gap-2 text-sm" style={{ borderLeft: '5px solid var(--ok)', paddingLeft: 8 }}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-semibold">{b.title}</span>
+                    <small className="mut">
+                      {dayLabel(b.date, today)} · {b.start} – {b.end}
+                    </small>
+                  </span>
+                  <small className="shrink-0 mut">{fmtMin(b.minutes)}</small>
+                </div>
+              ))}
+            </div>
+          )}
+          {(plan.class_break_notes || []).map((n) => (
+            <div key={n} className="p-2.5 rounded-xl border-2 border-dashed border-[var(--ln)] text-sm">
+              {n}
+            </div>
+          ))}
+
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className="btn" disabled={!!busy || !tot.tasks} onClick={() => run('apply')}>
+            <button type="button" className="btn" disabled={!!busy || (!tot.tasks && !(plan.class_breaks || []).length)} onClick={() => run('apply')}>
               {busy === 'apply' ? 'Saving...' : 'Use this plan'}
             </button>
             <button type="button" className="btn s g" disabled={!!busy} onClick={() => setPlan(null)}>
@@ -200,7 +236,10 @@ export function AiPlanner({ today, toast, onChanged }) {
         </div>
       )}
 
-      <div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className="btn s" disabled={!!busy} onClick={fillBreaks} title="Puts a skill into every empty gap of 25 minutes or more between two classes">
+          {busy === 'breaks' ? 'Filling...' : 'Fill my class breaks with skills'}
+        </button>
         <button type="button" className="btn s g" disabled={!!busy} onClick={clearAi}>
           Remove AI-planned tasks
         </button>
