@@ -184,11 +184,13 @@ def test_done_early_and_extend_through_the_api(db_and_client):
         return out, tl
 
     s0, tl = starts()
-    assert tl["routine_kind"] == "college_day" and tl["blocks"][0]["start_min"] == 0 and tl["blocks"][-1]["end_min"] == 1440
+    assert tl["routine_kind"] == "college_day"
+    # the wheel holds only the timetable and the student's own tasks: no sleep, meals, travel or free-time blocks
+    assert {b["layer"] for b in tl["blocks"]} <= {"L4_classes", "L5_calendar", "L6_life", "L7_study_academic", "L7_study_career", "L7_study_learning"}
     first, second = sorted(ids, key=lambda i: s0[i])
 
     ext = client.post(f"/api/student/planning/tasks/{first}/extend", headers=h, json={"extra_minutes": 30}).json()
-    assert ext["duration_minutes"] == 90 and ext["shifted"] >= 1
+    assert ext["duration_minutes"] == 90
     s1, tl1 = starts()
     assert _mins(tl1, first) == 90 and _mins(tl1, second) == 60  # the extended task is placed in full, the other is untouched
     assert not _overlaps(tl1)
@@ -290,3 +292,78 @@ def test_normal_bedtime_is_unchanged():
     d = _day()
     names = {b.title: (b.start_min, b.end_min) for b in d["fixed_blocks"]}
     assert names["Sleep (morning)"] == (0, hhmm_to_min("06:30")) and names["Sleep (night)"] == (hhmm_to_min("22:30"), 1440)
+
+
+def test_task_time_can_be_reduced_as_well_as_extended():
+    from app.api.student_planning import ExtendTaskReq
+    import pytest
+
+    assert ExtendTaskReq(extra_minutes=-15).extra_minutes == -15
+    assert ExtendTaskReq(extra_minutes=30).extra_minutes == 30
+    for bad in (0, 3, -4):
+        with pytest.raises(Exception):
+            ExtendTaskReq(extra_minutes=bad)
+
+
+# ---------- the full routine: free time, leaving home, back home ----------
+
+ROUTINE_FULL = {
+    "wake_time": "06:30", "sleep_time": "22:30", "bath_get_ready_start": "06:40", "bath_get_ready_mins": 35,
+    "breakfast_time": "07:15", "breakfast_mins": 20, "leave_home_time": "08:00", "travel_to_mins": 45,
+    "lunch_time": "13:00", "lunch_mins": 45, "travel_from_mins": 45, "snacks_time": "17:30", "snacks_mins": 20,
+    "dinner_time": "19:30", "dinner_mins": 45, "back_home_time": "17:15", "free_time_start": "21:00", "free_time_mins": 30, "saved": True,
+}
+
+
+def test_full_routine_blocks_and_free_time_are_fixed_and_study_goes_only_in_the_gaps():
+    mon = date(2031, 3, 3)
+    cls = [{"day_of_week": 0, "start_time": "09:00", "end_time": "16:00", "label": "Class"}]
+    d = build_day_layers(mon, ROUTINE_FULL, cls, [], [])
+    titles = {b.title: (b.start_min, b.end_min) for b in d["fixed_blocks"]}
+    assert titles["Free time"] == (21 * 60, 21 * 60 + 30)
+    assert titles["Travel to college"] == (8 * 60, 8 * 60 + 45)  # the leave-home time the student gave
+    assert titles["Travel home"] == (16 * 60 + 30, 17 * 60 + 15)  # reaches home at 17:15
+    # nothing can be planned over sleep, meals, bath or free time
+    fixed = [(b.start_min, b.end_min) for b in d["fixed_blocks"] if b.layer in ("L1_sleep", "L2_routine", "L3_travel", "L4_classes")]
+    for a, b in d["free_slots"]:
+        assert not any(a < fe and fs < b for fs, fe in fixed)
+    filled = fill_free_slots_with_tasks(d, [_task(1, "SQL", 60, 5), _task(2, "DBMS", 60, 9)], buffer_minutes=0)
+    for b in filled["blocks"]:
+        if b.layer.startswith("L7_study"):
+            assert not any(b.start_min < fe and fs < b.end_min for fs, fe in fixed)
+
+
+def test_free_time_is_optional_and_unreachable_back_home_time_is_ignored():
+    mon = date(2031, 3, 3)
+    cls = [{"day_of_week": 0, "start_time": "09:00", "end_time": "16:00", "label": "Class"}]
+    d = build_day_layers(mon, {**ROUTINE_FULL, "free_time_mins": 0, "back_home_time": "16:10"}, cls, [], [])  # 16:10 minus 45 min of travel is before the class ends
+    assert "Free time" not in {b.title for b in d["fixed_blocks"]}
+    assert {b.title: b.start_min for b in d["fixed_blocks"]}["Travel home"] == 16 * 60 + 15
+
+
+def test_saved_routine_makes_sleep_meals_and_free_time_fixed_through_the_api(db_and_client):
+    client, _ = db_and_client
+    h = _login(client, "ananya@lakshya.edu", "Student@123")
+    P = "/api/student/planning"
+    base = client.get(f"{P}/routine", headers=h).json()["profiles"]["college_day"]
+    body = {**base, "profile_kind": "college_day", "free_time_start": "21:00", "free_time_mins": 30, "back_home_time": "17:15"}
+    body.pop("saved")
+    assert client.put(f"{P}/routine", headers=h, json=body).status_code == 200
+    back = client.get(f"{P}/routine", headers=h).json()["profiles"]["college_day"]
+    assert back["saved"] is True and back["free_time_mins"] == 30 and back["back_home_time"] == "17:15"
+    assert client.put(f"{P}/routine", headers=h, json={**body, "back_home_time": "5pm"}).status_code == 422
+
+    ds = _free_weekday()
+    tl = client.get(f"{P}/day/{ds}", headers=h).json()
+    assert {"L1_sleep", "L2_routine"} <= {b["layer"] for b in tl["blocks"]}  # a saved routine is drawn: sleep, meals, bath, free time
+    assert "Free time" in {b["title"] for b in tl["blocks"]}
+
+    def add(a, b):
+        return client.post(f"{P}/tasks", headers=h, json={"title": "X", "scheduled_date": ds, "start_time": a, "end_time": b})
+
+    r = add("19:40", "20:10")  # inside dinner
+    assert r.status_code == 400 and "routine" in r.json()["detail"]
+    r = add("23:00", "23:30")  # after bedtime
+    assert r.status_code == 400 and "sleep" in r.json()["detail"]
+    assert add("21:05", "21:25").status_code == 400  # inside the free time
+    assert add("18:00", "18:45").status_code == 200  # a really free gap

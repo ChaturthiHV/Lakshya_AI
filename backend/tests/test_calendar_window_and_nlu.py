@@ -65,3 +65,22 @@ def test_planner_text_understanding():
     assert one("I'm not feeling well today")["type"] == "unwell"
     both = nlu.normalize_changes(nlu.rules_parse("Wedding on Saturday 10 am to 6 pm. Also no classes on monday", today), today, ends)
     assert [c["type"] for c in both] == ["busy", "class_cancelled"]
+
+
+def test_star_or_bold_date_means_holiday():
+    rows = [
+        {"title": "Commencement of Classes*", "event_type": "semester start or end", "start_date": "2026-02-09", "starred": True},
+        {"title": "Maha Shivaratri *", "event_type": "other", "start_date": "2026-02-15"},
+        {"title": "Founders day [BOLD]", "event_type": "other", "start_date": "2026-03-02"},
+        {"title": "Sports day", "event_type": "fest", "start_date": "2026-03-05", "holiday_marked": True},
+        {"title": "CIE-1", "event_type": "internal test", "start_date": "2026-03-16"},
+        {"title": "Last Working Day", "event_type": "semester start or end", "start_date": "2026-05-30"},
+    ]
+    out = cw.finalize_calendar_rows(rows, "")
+    by = {r["title"]: r for r in out["rows"]}
+    assert by["Maha Shivaratri"]["event_type"] == "holiday"
+    assert by["Founders day"]["event_type"] == "holiday"
+    assert by["Sports day"]["event_type"] == "holiday"
+    assert by["CIE-1"]["event_type"] == "internal test"
+    assert by["Commencement of Classes*"]["event_type"] != "holiday"
+    assert out["window"]["holidays"] == 3

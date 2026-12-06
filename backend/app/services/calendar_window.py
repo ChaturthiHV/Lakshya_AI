@@ -107,6 +107,15 @@ def finalize_calendar_rows(raw_rows: list[dict[str, Any]], raw_text: str = "") -
     for raw, row in zip(raw_rows, rows):
         row["starred"] = bool(raw.get("starred"))
 
+    # HOLIDAY RULE: a * or a bold date means holiday (commencement / last working day rows keep their own type)
+    for raw, row in zip(raw_rows, rows):
+        title = str(row.get("title") or "")
+        marked = bool(raw.get("holiday_marked")) or "*" in title or "[BOLD]" in title
+        if marked and row.get("valid") and not COMMENCE_RE.search(title) and not LWD_RE.search(title):
+            row["event_type"] = "holiday"
+            row["holiday_marked"] = True
+            row["title"] = re.sub(r"\s*\[BOLD\]|\s*\*+\s*$|^\*+\s*", "", title).strip() or title
+
     c, e, star = window_from_rows(rows)
     if not (c and e):
         tc, te, tstar = find_window_in_text(raw_text)

@@ -14,16 +14,22 @@ from ..core.security import get_current_user
 from ..models import (
     AIInteractionHistory,
     CalendarEvent,
+    CareerGoal,
+    Course,
     DailyRoutineProfile,
     Drive,
+    GoalSkillReq,
     InAppNotice,
     LearningTarget,
     LifeEvent,
     Module,
     PerDayOverride,
+    Project,
     RescheduleLog,
+    Skill,
     StudentDriveRegistration,
     StudentProfile,
+    StudentSkillState,
     StudentSubjectState,
     StudyPreference,
     Subject,
@@ -50,14 +56,14 @@ from ..services.calendar_window import class_period, finalize_calendar_rows
 from ..services.doc_reader import UnsupportedDocument
 from ..services.timetable_parse import normalize_slots
 from ..services.upload_pipeline import calendar_rows_from_upload, timetable_from_upload
-from ..services.planner_nlu import interpret as planner_interpret_text, split_task_commands
+from ..services.planner_nlu import interpret as planner_interpret_text, parse_new_task, split_task_commands
+from ..services import auto_planner
 from ..services.student_dates import (
     CIE_TYPES, EXAM_TYPES, next_date_for_subject, student_academic_events, upcoming,
 )
 from ..services.scheduler import (
     IST,
     PlannerConfig,
-    add_free_time_blocks,
     build_day_layers,
     compute_balance_and_clash,
     compute_estimate_correction,
@@ -71,6 +77,7 @@ from ..services.scheduler import (
     preview_reschedule,
     routine_kind_for,
     today_ist,
+    usable_study_minutes,
 )
 
 router = APIRouter(prefix="/api/student/planning", tags=["student-planning"])
@@ -108,14 +115,14 @@ def _get_profile(db: Session, user: User) -> StudentProfile:
 _ROUTINE_FIELDS = (
     "wake_time", "sleep_time", "bath_get_ready_start", "bath_get_ready_mins", "breakfast_time", "breakfast_mins",
     "leave_home_time", "travel_to_mins", "lunch_time", "lunch_mins", "travel_from_mins", "snacks_time", "snacks_mins",
-    "dinner_time", "dinner_mins",
+    "dinner_time", "dinner_mins", "back_home_time", "free_time_start", "free_time_mins",
 )
 
 _COLLEGE_DEFAULTS: dict[str, Any] = {
     "wake_time": "06:30", "sleep_time": "22:30", "bath_get_ready_start": "06:40", "bath_get_ready_mins": 35,
     "breakfast_time": "07:15", "breakfast_mins": 20, "leave_home_time": "08:00", "travel_to_mins": 45,
     "lunch_time": "13:00", "lunch_mins": 45, "travel_from_mins": 45, "snacks_time": "17:30", "snacks_mins": 20,
-    "dinner_time": "19:30", "dinner_mins": 45,
+    "dinner_time": "19:30", "dinner_mins": 45, "back_home_time": None, "free_time_start": "21:00", "free_time_mins": 30,
 }
 # Weekends and holidays: a later start, lunch at home, no commute
 _OFFDAY_DEFAULTS: dict[str, Any] = {
@@ -499,6 +506,27 @@ class RoutineUpdateReq(BaseModel):
     snacks_mins: int = Field(20, ge=0, le=120)
     dinner_time: str = "19:30"
     dinner_mins: int = Field(45, ge=0, le=180)
+    back_home_time: Optional[str] = None  # when the student reaches home on a college day; empty = worked out from the last class
+    free_time_start: str = "21:00"  # the student's own relax / free time: protected, study is never planned into it
+    free_time_mins: int = Field(30, ge=0, le=300)
+
+    @field_validator("back_home_time", mode="before")
+    @classmethod
+    def _blank_home(cls, v):
+        return None if v in ("", None) else v
+
+    @field_validator("back_home_time")
+    @classmethod
+    def _home_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        try:
+            h, m = v.split(":")
+            if not (0 <= int(h) <= 23 and 0 <= int(m) <= 59 and len(m) == 2):
+                raise ValueError
+        except Exception:
+            raise ValueError("Times must look like 07:30 (24-hour)")
+        return f"{int(h):02d}:{m}"
 
     @field_validator("profile_kind")
     @classmethod
@@ -509,7 +537,7 @@ class RoutineUpdateReq(BaseModel):
 
     @field_validator(
         "wake_time", "sleep_time", "bath_get_ready_start", "breakfast_time", "leave_home_time",
-        "lunch_time", "snacks_time", "dinner_time",
+        "lunch_time", "snacks_time", "dinner_time", "free_time_start",
     )
     @classmethod
     def _hhmm_ok(cls, v: str) -> str:
@@ -584,6 +612,25 @@ class CreateTaskReq(BaseModel):
     end_time: Optional[str] = None
 
 
+TASK_KINDS = ("academic", "career", "learning")
+
+
+class EditTaskReq(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=220)
+    kind: Optional[str] = None
+
+    @field_validator("kind")
+    @classmethod
+    def _kind_ok(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in TASK_KINDS:
+            raise ValueError("kind must be academic, career or learning")
+        return v
+
+
+class AutoPlanReq(BaseModel):
+    days: int = Field(7, ge=1, le=14)
+
+
 class TaskWindowReq(BaseModel):
     start_time: str
     end_time: str
@@ -599,7 +646,23 @@ class CheckinReq(BaseModel):
 
 
 class ExtendTaskReq(BaseModel):
-    extra_minutes: int = Field(30, ge=5, le=240)
+    # positive = give more time, negative = take time away (works for default and added tasks alike)
+    extra_minutes: int = Field(30, ge=-240, le=240)
+    side: str = "end"  # which edge moves: "end" (finishes later/earlier) or "start" (starts earlier/later)
+
+    @field_validator("side")
+    @classmethod
+    def _side_ok(cls, v: str) -> str:
+        if v not in ("start", "end"):
+            raise ValueError("side must be start or end")
+        return v
+
+    @field_validator("extra_minutes")
+    @classmethod
+    def _not_zero(cls, v: int) -> int:
+        if abs(v) < 5:
+            raise ValueError("Change a task by at least 5 minutes")
+        return v
 
 
 class MoveTaskReq(BaseModel):
@@ -713,7 +776,8 @@ def extend_routine_item(req: RoutineExtendReq, user: User = Depends(get_current_
             raise HTTPException(status_code=400, detail="That would make it shorter than 5 minutes.")
         ov[mins_key] = min(300, new)
         note = f"{req.title} is now {ov[mins_key]} min today."
-    elif req.title.startswith("Sleep (morning)"):  # sleeping in: wake up later
+    elif req.title.startswith("Sleep (morning)") or (req.title.startswith("Sleep (night)") and hm(cur.get("sleep_time", "22:30")) < 240):
+        # sleeping in: wake up later. (Someone who goes to bed after midnight has a single sleep block, which ends at wake-up.)
         wake = hm(cur.get("wake_time", "06:30")) + req.extra_minutes
         if wake < 120 or wake > 12 * 60:
             raise HTTPException(status_code=400, detail="Wake-up time has to stay between 02:00 and 12:00.")
@@ -730,6 +794,110 @@ def extend_routine_item(req: RoutineExtendReq, user: User = Depends(get_current_
         note = f"Bedtime is {ov['sleep_time']} today."
     else:
         raise HTTPException(status_code=400, detail="This block cannot be extended here. Tell Lakshya what changed instead.")
+    if row:
+        row.overrides = ov
+    else:
+        db.add(PerDayOverride(user_id=user.id, date_str=req.date_str, overrides=ov))
+    db.commit()
+    return {"saved": True, "note": note + " Other tasks moved around it."}
+
+
+class RoutineResizeReq(BaseModel):
+    date_str: str
+    title: str
+    start_min: int = Field(..., ge=0, le=1440)
+    end_min: int = Field(..., ge=0, le=1440)
+    layer: Optional[str] = None  # L4_classes for a class of the timetable
+    old_start_min: Optional[int] = Field(None, ge=0, le=1440)  # the class as it stands now (needed to change a class)
+    old_end_min: Optional[int] = Field(None, ge=0, le=1440)
+
+
+@router.post("/routine-item/resize")
+def resize_routine_item(req: RoutineResizeReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Set the new start and end of bath, a meal, free time or sleep, for ONE day (the wheel's two end handles).
+    Study tasks flow around the new time."""
+    try:
+        target = date.fromisoformat(req.date_str)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Bad date")
+    if req.end_min - req.start_min < 1 and not req.title.startswith("Sleep"):
+        raise HTTPException(status_code=400, detail="The end has to be after the start.")
+    row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == req.date_str).first()
+    ov = dict(row.overrides) if row else {}
+
+    def hm(m: int) -> str:
+        return f"{m // 60:02d}:{m % 60:02d}"
+
+    s_min, e_min, title = req.start_min, req.end_min, req.title
+    if title in _ROUTINE_ITEMS or title == "Free time":
+        start_key, mins_key = (_ROUTINE_ITEMS[title][0], _ROUTINE_ITEMS[title][1]) if title in _ROUTINE_ITEMS else ("free_time_start", "free_time_mins")
+        mins = e_min - s_min
+        if mins < 5:
+            raise HTTPException(status_code=400, detail="That would make it shorter than 5 minutes.")
+        if mins > 300:
+            raise HTTPException(status_code=400, detail="That is longer than 5 hours.")
+        if s_min >= 1440:
+            raise HTTPException(status_code=400, detail="It has to start before midnight.")
+        ov[start_key] = hm(s_min)
+        ov[mins_key] = mins
+        note = f"{title} is now {hm(s_min)} to {hm(e_min % 1440 if e_min < 1440 else 1439)} today."
+    elif title.startswith("Sleep (morning)"):
+        if e_min < 120 or e_min > 12 * 60:
+            raise HTTPException(status_code=400, detail="Wake-up time has to stay between 02:00 and 12:00.")
+        ov["wake_time"] = hm(e_min)
+        note = f"You wake up at {ov['wake_time']} today."
+    elif title.startswith("Sleep (night)"):
+        if e_min >= 1440:  # evening bedtime: only the start moves
+            if s_min < 16 * 60 or s_min >= 1440:
+                raise HTTPException(status_code=400, detail="Bedtime has to stay between 16:00 and 24:00.")
+            ov["sleep_time"] = hm(s_min)
+            note = f"Bedtime is {ov['sleep_time']} today."
+        else:  # bedtime after midnight: one sleep block, both ends move
+            if s_min >= 240:
+                raise HTTPException(status_code=400, detail="A bedtime after midnight has to stay before 04:00.")
+            if e_min < 120 or e_min > 12 * 60:
+                raise HTTPException(status_code=400, detail="Wake-up time has to stay between 02:00 and 12:00.")
+            ov["sleep_time"] = hm(s_min)
+            ov["wake_time"] = hm(e_min)
+            note = f"Bedtime {ov['sleep_time']}, wake-up {ov['wake_time']} today."
+    elif title == "Travel to college":
+        mins = e_min - s_min
+        if mins < 5 or mins > 240:
+            raise HTTPException(status_code=400, detail="Travel has to be between 5 minutes and 4 hours.")
+        ov["leave_home_time"] = hm(s_min)
+        ov["travel_to_mins"] = mins
+        note = f"You leave home at {hm(s_min)} and reach college at {hm(min(e_min, 1439))} today."
+    elif title == "Travel home":
+        mins = e_min - s_min
+        if mins < 5 or mins > 240:
+            raise HTTPException(status_code=400, detail="Travel has to be between 5 minutes and 4 hours.")
+        if e_min >= 1440:
+            raise HTTPException(status_code=400, detail="You have to be home before midnight.")
+        ov["back_home_time"] = hm(e_min)
+        ov["travel_from_mins"] = mins
+        note = f"You leave college at {hm(s_min)} and reach home at {hm(e_min)} today."
+    elif req.layer == "L4_classes":
+        if req.old_start_min is None or req.old_end_min is None:
+            raise HTTPException(status_code=400, detail="Could not tell which class this is.")
+        if e_min - s_min < 5 or e_min >= 1440:
+            raise HTTPException(status_code=400, detail="A class has to be at least 5 minutes and end before midnight.")
+
+        def to_min(t: str) -> int:
+            h, m = str(t).split(":")
+            return int(h) * 60 + int(m)
+
+        label = title[:150]
+        mine = db.query(TimetableException).filter(TimetableException.user_id == user.id, TimetableException.date_str == req.date_str).all()
+        again = next((x for x in mine if x.action in ("extra", "swapped") and x.label == label and to_min(x.start_time) == req.old_start_min and to_min(x.end_time) == req.old_end_min), None)
+        if again:  # this class was already changed for the day: change it again
+            again.start_time, again.end_time = hm(s_min), hm(e_min)
+        else:  # a class from the weekly timetable: skip it today and put it back at the new time
+            db.add(TimetableException(user_id=user.id, date_str=req.date_str, action="cancelled", start_time=hm(req.old_start_min), end_time=hm(req.old_end_min), label=label))
+            db.add(TimetableException(user_id=user.id, date_str=req.date_str, action="swapped", start_time=hm(s_min), end_time=hm(e_min), label=label))
+        db.commit()
+        return {"saved": True, "note": f"{label} is now {hm(s_min)} to {hm(e_min)} today (your weekly timetable is unchanged). Other tasks moved around it."}
+    else:
+        raise HTTPException(status_code=400, detail="This block cannot be changed here.")
     if row:
         row.overrides = ov
     else:
@@ -886,6 +1054,11 @@ def add_timetable_exception(req: TimetableExceptionReq, user: User = Depends(get
     return {"saved": True}
 
 
+def _is_free_time_event(title: Optional[str]) -> bool:
+    """'Free time' used to be saved as a busy life event. It is not a thing the student does, so it is never shown."""
+    return (title or "").strip().lower().startswith("free time")
+
+
 def _day_load(day_info: dict[str, Any], events: list[dict[str, Any]], target: date, cap_hours: float) -> tuple[float, list[str]]:
     """Scale the day's study cap by how busy the day is and how close the next exam is."""
     notes: list[str] = []
@@ -918,8 +1091,6 @@ def _day_load(day_info: dict[str, Any], events: list[dict[str, Any]], target: da
 
 def _plan_notes(day_info: dict[str, Any], filled: dict[str, Any], best_time: str, load_notes: list[str]) -> list[str]:
     notes: list[str] = []
-    if not day_info["routine_saved"]:
-        notes.append("Your daily routine is not set yet. Add wake-up, meal and sleep times so study is planned around them.")
     pk_s, pk_e = PEAK_WINDOWS.get(best_time, PEAK_WINDOWS["evening"])
     study = [b for b in filled["blocks"] if b.layer.startswith("L7_study")]
     in_peak = [b for b in study if min(b.end_min, pk_e) - max(b.start_min, pk_s) > 0]
@@ -928,7 +1099,7 @@ def _plan_notes(day_info: dict[str, Any], filled: dict[str, Any], best_time: str
         notes.append(f"{top.title} is placed at {min_to_hhmm(top.start_min)} to {min_to_hhmm(top.end_min)}, inside your {best_time} focus window.")
     elif study:
         notes.append(f"Your {best_time} focus window is taken today, so study uses the longest free gaps instead.")
-    if study:
+    if study and not day_info.get("bare"):
         notes.append(f"No study in the {AFTER_MEAL_REST} minutes after a meal or the last {WIND_DOWN} minutes before bed.")
     notes.extend(load_notes)
     return notes
@@ -957,6 +1128,7 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
             "end_time": l.end_time,
         }
         for l in db.query(LifeEvent).filter(LifeEvent.user_id == user.id).all()
+        if not _is_free_time_event(l.title)
     ]
     override_row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == date_str).first()
 
@@ -972,6 +1144,7 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
         timetable_exceptions=exceptions,
         per_day_override=override_row.overrides if override_row else None,
         commute_revision=sp.commute_revision,
+        bare=not routine["saved"],  # once the student has answered the routine questions, sleep, meals and travel are real fixed blocks
     )
 
     day_tasks = [
@@ -986,6 +1159,7 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
             "status": t.status,
             "pinned": t.pinned,
             "fixed": bool(t.fixed),
+            "source": t.source or "manual",
             "priority_score": t.priority_score,
             "hard_deadline": t.hard_deadline,
         }
@@ -1007,7 +1181,7 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
         minimum_plan_mode=sp.minimum_plan_mode,
         now_min=now_minutes,
     )
-    all_blocks = add_free_time_blocks(filled["blocks"])
+    all_blocks = sorted(filled["blocks"], key=lambda b: (b.start_min, b.end_min))  # only the timetable and the student's own tasks
     plan_notes = _plan_notes(day_info, filled, sp.best_study_time, load_notes)
 
     return {
@@ -1031,6 +1205,8 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
                 "layer": b.layer,
                 "task_id": b.meta.get("task", {}).get("id") if b.meta else None,
                 "task_status": b.meta.get("task", {}).get("status") if b.meta else None,
+                "task_kind": b.meta.get("task", {}).get("kind") if b.meta else None,
+                "task_source": b.meta.get("task", {}).get("source") if b.meta else None,
                 "pinned": b.meta.get("task", {}).get("pinned") if b.meta else False,
                 "fixed": bool(b.meta.get("task", {}).get("fixed")) if b.meta else False,
             }
@@ -1056,116 +1232,14 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
 
 @router.post("/roadmap/generate")
 def generate_weekly_roadmap(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """B5, X5: Generate balanced academic & career tasks for the next 7 days."""
-    prof = _get_profile(db, user)
-    today = today_ist()
-    sp = _study_pref(db, user.id)
-    ctx = _dashboard_context(db, user)
-
-    # Clear pending non-pinned tasks for the upcoming 7 days before regenerating
-    week_dates = [(today + timedelta(days=i)).isoformat() for i in range(7)]
-    db.query(TaskItem).filter(
-        TaskItem.user_id == user.id,
-        TaskItem.scheduled_date.in_(week_dates),
-        TaskItem.status == "pending",
-        TaskItem.pinned == False,
-        ~TaskItem.title.like("Course:%"),  # sessions from "Add course to my plan" are kept when the week is regenerated
-    ).delete(synchronize_session=False)
-
-    subjects = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published").all()
-    states = {st.subject_id: st for st in db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()}
-
-    my_events = student_academic_events(db, user.id)
-    academic_pool = []
-    for sub in subjects:
-        st = states.get(sub.id)
-        done_ids = set(st.completed_module_ids if st else [])
-        mods = db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False).order_by(Module.module_number).all()
-        next_mod = next((m for m in mods if m.id not in done_ids), None)
-        if next_mod:
-            academic_pool.append({
-                "title": f"{sub.code}: {next_mod.title}",
-                "subject_id": sub.id,
-                "module_id": next_mod.id,
-                "duration": int(min(90, next_mod.estimated_hours * 20)),
-                "hard_deadline": next_date_for_subject(my_events, sub.code, today),
-                "priority": float(sub.priority),
-            })
-
-    drives = db.query(Drive).filter(Drive.is_deleted == False, Drive.status == "Published").all()
-    career_pool = [
-        {"title": f"Prep for {d.company_name}: {d.role} skills", "drive_id": d.id, "duration": 60, "hard_deadline": d.drive_date, "priority": 7.4}
-        for d in drives[:3]
-    ]
-    if not career_pool:
-        career_pool.append({"title": "Skill practice & diagnostic prep", "drive_id": None, "duration": 60, "hard_deadline": None, "priority": 6.5})
-
-    # Self-learning: courses/skills/projects the student chose to learn on their own
-    learning_pool = []
-    for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all():
-        done_min = sum(
-            (t.actual_minutes or t.duration_minutes)
-            for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.title == f"Learn: {tg.title}", TaskItem.status == "done").all()
-        )
-        remaining_min = max(0.0, tg.total_hours_needed * 60 - done_min)
-        if remaining_min <= 0:
-            continue
-        if tg.hard_deadline:
-            span = max(1, (date.fromisoformat(tg.hard_deadline) - today).days)
-        elif tg.mode == "hours_per_week":
-            span = max(1, int(round(tg.total_hours_needed / max(tg.value, 0.5) * 7)))
-        else:
-            span = max(1, int(tg.value))
-        daily = int(min(max(remaining_min / span, 30), sp.session_minutes * 2, remaining_min))
-        learning_pool.append({"title": f"Learn: {tg.title}", "minutes": max(25, daily), "deadline": tg.hard_deadline,
-                              "priority": 6.0 + min(tg.priority_rank, 5) * 0.3,
-                              "course_id": tg.ref_id if tg.target_type == "course" else None,
-                              "project_id": tg.ref_id if tg.target_type == "project" else None})
-
-    created = 0
-    for idx, d_str in enumerate(week_dates):
-        for lp in learning_pool:
-            if lp["deadline"] and d_str > lp["deadline"]:
-                continue
-            db.add(TaskItem(user_id=user.id, title=lp["title"], kind="learning", scheduled_date=d_str,
-                            duration_minutes=lp["minutes"], priority_score=lp["priority"], hard_deadline=lp["deadline"],
-                            course_id=lp["course_id"], project_id=lp["project_id"]))
-            created += 1
-        if academic_pool:
-            a = academic_pool[idx % len(academic_pool)]
-            db.add(
-                TaskItem(
-                    user_id=user.id,
-                    title=a["title"],
-                    kind="academic",
-                    scheduled_date=d_str,
-                    duration_minutes=min(sp.session_minutes, a["duration"]),
-                    priority_score=a["priority"],
-                    hard_deadline=a["hard_deadline"],
-                    subject_id=a["subject_id"],
-                    module_id=a["module_id"],
-                )
-            )
-            created += 1
-        c = career_pool[idx % len(career_pool)]
-        db.add(
-            TaskItem(
-                user_id=user.id,
-                title=c["title"],
-                kind="career",
-                scheduled_date=d_str,
-                duration_minutes=min(sp.session_minutes, c["duration"]),
-                priority_score=c["priority"],
-                hard_deadline=c["hard_deadline"],
-                drive_id=c["drive_id"],
-            )
-        )
-        created += 1
-    db.commit()
-    return {"generated_tasks": created, "balance": ctx["balance"]}
+    """Retired: Lakshya no longer fills the plan with ready-made tasks. The day plan holds only what the student adds."""
+    return {"generated_tasks": 0, "note": "Lakshya does not add tasks for you any more. Add your own from the Daily plan."}
 
 
-HARD_LAYERS = {"L3_travel": "travel", "L4_classes": "class", "L5_calendar": "a calendar event", "L6_life": "something you marked busy"}
+HARD_LAYERS = {
+    "L3_travel": "travel", "L4_classes": "class", "L5_calendar": "a calendar event", "L6_life": "something you marked busy",
+    "L1_sleep": "your sleep time", "L2_routine": "your daily routine (meals, bath, free time)", "L2_latenight": "your late-night wind-down",
+}
 
 
 def _hm(s: str) -> int:
@@ -1217,6 +1291,137 @@ def _ripple_note(task_id: int, before: tuple[dict[int, int], set[int]], after: t
     return " ".join(parts), {"later": later, "earlier": earlier, "no_longer_fit": out, "now_fit": back}
 
 
+SHIFT_BLOCKERS = set(HARD_LAYERS)  # a neighbouring task is never pushed onto these
+EXTEND_STOPS = set(HARD_LAYERS)  # a task being extended stops at sleep, meals, classes and everything else that is fixed
+
+
+def _task_span(tl: dict[str, Any], task_id: int) -> Optional[tuple[int, int, int, int]]:
+    """(first start, last end, number of chunks, minutes actually studied) of a not-done task as the timeline shows it."""
+    bs = [b for b in tl["blocks"] if b.get("task_id") == task_id and b.get("task_status") != "done"]
+    if not bs:
+        return None
+    return min(b["start_min"] for b in bs), max(b["end_min"] for b in bs), len(bs), sum(b["end_min"] - b["start_min"] for b in bs)
+
+
+def _reflow_fixed_peers(db: Session, user: User, t: TaskItem, old: tuple[int, int], new: tuple[int, int]) -> None:
+    """Other tasks the student has already put at an exact time move out of the way of t's new window.
+
+    1. Tasks that touched the edge that moved travel with it (pushed later when t grows, pulled earlier when it shrinks).
+    2. Anything still overlapping is pushed past t (if it came after) or before t (if it came earlier), skipping classes,
+       meals, sleep and each other. A task that finds no room goes back to automatic placement.
+    Tasks that are not at an exact time need nothing here: the planner flows them around the fixed ones.
+    """
+    old_s, old_e = old
+    s, e = new
+    peers = [
+        x for x in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date == t.scheduled_date, TaskItem.fixed == True).all()  # noqa: E712
+        if x.id != t.id and x.status not in ("done", "skipped") and x.start_time and x.end_time
+    ]
+    if not peers:
+        return
+    tl = get_day_timeline(t.scheduled_date, user=user, db=db)
+    blockers = sorted((b["start_min"], b["end_min"]) for b in tl["blocks"] if b["layer"] in SHIFT_BLOCKERS)
+    win = {x.id: (_hm(x.start_time), _hm(x.end_time)) for x in peers}
+    placed: list[tuple[int, int]] = [(s, e)]
+
+    def hit(a: int, b: int, ivs: list[tuple[int, int]]) -> Optional[tuple[int, int]]:
+        for u, v in ivs:
+            if a < v and u < b:
+                return (u, v)
+        return None
+
+    def put(x: TaskItem, a: int, b: int) -> None:
+        x.start_time, x.end_time, x.duration_minutes = _hhmm(a), _hhmm(b), b - a
+        win[x.id] = (a, b)
+
+    moved: set[int] = set()
+    # 1. neighbours that were touching the moved edge travel with it
+    if e != old_e:
+        delta, cur = e - old_e, old_e
+        for x in sorted((x for x in peers if win[x.id][0] >= old_e), key=lambda x: win[x.id][0]):
+            a, b = win[x.id]
+            if a - cur > 5:
+                break
+            na, nb = a + delta, b + delta
+            if na < e or nb > 1440 or hit(na, nb, blockers):
+                break
+            cur = b
+            put(x, na, nb)
+            placed.append((na, nb))
+            moved.add(x.id)
+    if s != old_s:
+        delta, cur = s - old_s, old_s
+        for x in sorted((x for x in peers if win[x.id][1] <= old_s), key=lambda x: -win[x.id][1]):
+            a, b = win[x.id]
+            if cur - b > 5:
+                break
+            na, nb = a + delta, b + delta
+            if nb > s or na < 0 or hit(na, nb, blockers):
+                break
+            cur = a
+            put(x, na, nb)
+            placed.append((na, nb))
+            moved.add(x.id)
+
+    # 2. whatever still overlaps is pushed to the side it came from
+    mid = (old_s + old_e) / 2
+    rest = [x for x in peers if x.id not in moved]
+    later = sorted((x for x in rest if (win[x.id][0] + win[x.id][1]) / 2 >= mid), key=lambda x: win[x.id][0])
+    earlier = sorted((x for x in rest if x not in later), key=lambda x: -win[x.id][1])
+    for x in later:
+        a, b = win[x.id]
+        d = b - a
+        if not hit(a, b, placed):
+            placed.append((a, b))
+            continue
+        cand, ok = a, False
+        for _ in range(60):
+            c = hit(cand, cand + d, placed + blockers)
+            if not c:
+                ok = cand + d <= 1440
+                break
+            cand = c[1]
+        if ok:
+            put(x, cand, cand + d)
+            placed.append((cand, cand + d))
+        else:
+            x.fixed, x.start_time, x.end_time = False, None, None
+    for x in earlier:
+        a, b = win[x.id]
+        d = b - a
+        if not hit(a, b, placed):
+            placed.append((a, b))
+            continue
+        cand, ok = b, False
+        for _ in range(60):
+            c = hit(cand - d, cand, placed + blockers)
+            if not c:
+                ok = cand - d >= 0
+                break
+            cand = c[0]
+        if ok:
+            put(x, cand - d, cand)
+            placed.append((cand - d, cand))
+        else:
+            x.fixed, x.start_time, x.end_time = False, None, None
+    db.flush()
+
+
+def _apply_window(db: Session, user: User, t: TaskItem, s_m: int, e_m: int, lead: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """Put t at s_m-e_m and make every other task follow: fixed ones are pushed or pulled, the rest flow by themselves."""
+    _check_window(db, user, t.scheduled_date, s_m, e_m, t.id)
+    tl0 = get_day_timeline(t.scheduled_date, user=user, db=db)
+    span = _task_span(tl0, t.id)
+    before = _plan_snapshot(user, db, t.scheduled_date)
+    prev = {"start_time": t.start_time if t.fixed else None, "end_time": t.end_time if t.fixed else None, "fixed": bool(t.fixed), "duration_minutes": t.duration_minutes}
+    old = (_hm(t.start_time), _hm(t.end_time)) if (t.fixed and t.start_time and t.end_time) else ((span[0], span[1]) if span else (s_m, e_m))
+    t.fixed, t.start_time, t.end_time, t.duration_minutes = True, _hhmm(s_m), _hhmm(e_m), e_m - s_m
+    db.flush()
+    _reflow_fixed_peers(db, user, t, old, (s_m, e_m))
+    note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, t.scheduled_date), lead)
+    return note, shifts, prev
+
+
 @router.post("/tasks")
 def create_task(req: CreateTaskReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     date_str = req.scheduled_date or today_ist().isoformat()
@@ -1244,10 +1449,57 @@ def create_task(req: CreateTaskReq, user: User = Depends(get_current_user), db: 
     note = "Task added."
     shifts: dict[str, Any] = {}
     if fixed:
+        _reflow_fixed_peers(db, user, t, (s_m, e_m), (s_m, e_m))
         note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, date_str), f"Added at {t.start_time}-{t.end_time}.")
     db.commit()
     db.refresh(t)
     return {"id": t.id, "title": t.title, "note": note, **shifts}
+
+
+@router.delete("/tasks")
+def clear_my_tasks(date_str: Optional[str] = None, include_done: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Remove every task (one day, or all days). Finished tasks stay as history unless include_done is set. The college timetable is never touched."""
+    q = db.query(TaskItem).filter(TaskItem.user_id == user.id)
+    if not include_done:
+        q = q.filter(TaskItem.status != "done")
+    if date_str:
+        q = q.filter(TaskItem.scheduled_date == date_str)
+    n = q.delete(synchronize_session=False)
+    db.commit()
+    return {"removed": n}
+
+
+@router.put("/tasks/{task_id}")
+def edit_task(task_id: int, req: EditTaskReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Rename a task or change what kind it is. A task the AI planner made becomes the student's own, so a re-plan keeps it."""
+    t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if req.title is not None:
+        title = req.title.strip()
+        if not title:
+            raise HTTPException(status_code=400, detail="A task needs a name")
+        t.title = title
+    if req.kind is not None:
+        t.kind = req.kind
+    t.source = "manual"
+    db.commit()
+    return {"id": t.id, "title": t.title, "kind": t.kind, "note": "Task updated."}
+
+
+@router.delete("/tasks/{task_id}")
+def delete_task(task_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Remove one task. Tasks that were pushed later because of it flow back earlier by themselves."""
+    t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Task not found")
+    date_str, title = t.scheduled_date, t.title
+    before = _plan_snapshot(user, db, date_str)
+    db.delete(t)
+    db.flush()
+    note, shifts = _ripple_note(task_id, before, _plan_snapshot(user, db, date_str), f"{title} removed.")
+    db.commit()
+    return {"removed": 1, "title": title, "note": note, **shifts}
 
 
 @router.put("/tasks/{task_id}/window")
@@ -1259,12 +1511,7 @@ def set_task_window(task_id: int, req: TaskWindowReq, user: User = Depends(get_c
     if t.status == "done":
         raise HTTPException(status_code=400, detail="This task is already done. Undo it first to move it.")
     s_m, e_m = _hm(req.start_time), _hm(req.end_time)
-    _check_window(db, user, t.scheduled_date, s_m, e_m, t.id)
-    before = _plan_snapshot(user, db, t.scheduled_date)
-    prev = {"start_time": t.start_time if t.fixed else None, "end_time": t.end_time if t.fixed else None, "fixed": bool(t.fixed), "duration_minutes": t.duration_minutes}
-    t.fixed, t.start_time, t.end_time, t.duration_minutes = True, _hhmm(s_m), _hhmm(e_m), e_m - s_m
-    db.flush()
-    note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, t.scheduled_date), f"{t.title} now {t.start_time}-{t.end_time}.")
+    note, shifts, prev = _apply_window(db, user, t, s_m, e_m, f"{t.title} now {_hhmm(s_m)}-{_hhmm(e_m)}.")
     db.commit()
     return {"id": t.id, "note": note, "previous": prev, **shifts}
 
@@ -1362,6 +1609,39 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
     if t.status == "done":
         raise HTTPException(status_code=400, detail="This task is already done. Undo it first to give it more time.")
 
+    tl_now = get_day_timeline(t.scheduled_date, user=user, db=db)
+    span = _task_span(tl_now, t.id)
+    if span and (t.fixed or req.side == "start"):
+        s0, e0, chunks, mins = span
+        x = req.extra_minutes
+        if chunks > 1 and not t.fixed:
+            # the planner had split this task around a meal: make it one piece of the same length first
+            e0 = s0 + mins
+        ns, ne = (s0 - x, e0) if req.side == "start" else (s0, e0 + x)
+        limit = ""
+        if x > 0:  # growing: stop only at things that cannot move (class, travel, calendar, busy) and sleep
+            for b in tl_now["blocks"]:
+                if b["layer"] not in EXTEND_STOPS or b.get("task_id") == t.id:
+                    continue
+                if req.side == "start" and b["end_min"] <= s0 and b["end_min"] > ns:
+                    ns, limit = b["end_min"], b["title"]
+                if req.side == "end" and b["start_min"] >= e0 and b["start_min"] < ne:
+                    ne, limit = b["start_min"], b["title"]
+        ns, ne = max(0, ns), min(1440, ne)
+        if ne - ns < 5:
+            ns, ne = (e0 - 5, e0) if req.side == "start" else (s0, s0 + 5)
+        if ne - ns > 480:
+            ns, ne = (ne - 480, ne) if req.side == "start" else (ns, ns + 480)
+        if (ns, ne) == (s0, e0) and not (chunks > 1 and not t.fixed):
+            return {"id": t.id, "duration_minutes": e0 - s0, "shifted": 0, "no_longer_fit": [], "note": f"No change: {'it already stops at ' + limit if limit else 'a task is between 5 minutes and 8 hours'}."}
+        what = "start" if req.side == "start" else "end"
+        lead = f"{t.title}: {what} moved to {_hhmm(ns) if what == 'start' else _hhmm(ne)} ({ne - ns} min now)."
+        if limit:
+            lead += f" It stops at {limit}."
+        note, shifts, _prev = _apply_window(db, user, t, ns, ne, lead)
+        db.commit()
+        return {"id": t.id, "duration_minutes": ne - ns, "shifted": len(shifts["later"]) + len(shifts["earlier"]), "no_longer_fit": shifts["no_longer_fit"], "note": note}
+
     def starts() -> tuple[dict[int, str], set[int]]:
         tl = get_day_timeline(t.scheduled_date, user=user, db=db)
         first: dict[int, str] = {}
@@ -1371,7 +1651,8 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
         return first, {u["id"] for u in tl["unplaced_tasks"] if u.get("id")}
 
     before, before_unplaced = starts()
-    t.duration_minutes = min(480, t.duration_minutes + req.extra_minutes)
+    old_dur = t.duration_minutes
+    t.duration_minutes = max(5, min(480, t.duration_minutes + req.extra_minutes))
     if t.fixed and t.start_time:
         t.end_time = _hhmm(min(1439, _hm(t.start_time) + t.duration_minutes))
     db.flush()
@@ -1379,7 +1660,13 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
     db.commit()
     shifted = sum(1 for k, v in after.items() if k != t.id and before.get(k) not in (None, v))
     newly_out = [u for u in after_unplaced - before_unplaced if u != t.id]
-    note = f"Added {req.extra_minutes} min."
+    change = t.duration_minutes - old_dur
+    if change == 0:
+        note = "No change: a task needs at least 5 minutes." if req.extra_minutes < 0 else "No change: a task can be at most 8 hours."
+    elif change > 0:
+        note = f"Added {change} min."
+    else:
+        note = f"Reduced by {-change} min."
     if shifted:
         note += f" {shifted} later task(s) moved."
     if newly_out:
@@ -1414,6 +1701,7 @@ def _life_event_dicts(db: Session, user_id: int) -> list[dict[str, Any]]:
     return [
         {"id": l.id, "title": l.title, "kind": l.kind, "start_date": l.start_date, "end_date": l.end_date, "start_time": l.start_time, "end_time": l.end_time}
         for l in db.query(LifeEvent).filter(LifeEvent.user_id == user_id).all()
+        if not _is_free_time_event(l.title)
     ]
 
 
@@ -1450,10 +1738,10 @@ def _build_reschedule_preview_for_user(
         routine = _routine_dict(db, user.id, kind)
         override = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == d.isoformat()).first()
         ov = override.overrides if override else None
-        after = build_day_layers(d, routine, classes, events, life_events, exceptions, ov, sp.commute_revision)
+        after = build_day_layers(d, routine, classes, events, life_events, exceptions, ov, sp.commute_revision, bare=not routine["saved"])
         builders[d.isoformat()] = after
         if new_life or extra_calendar_events or extra_exceptions:
-            before = build_day_layers(d, routine, classes, base_events, base_life, base_exc, ov, sp.commute_revision)
+            before = build_day_layers(d, routine, classes, base_events, base_life, base_exc, ov, sp.commute_revision, bare=not routine["saved"])
             if before["total_free_minutes"] != after["total_free_minutes"] or before["has_classes"] != after["has_classes"]:
                 day_impacts.append({
                     "date": d.isoformat(),
@@ -1593,7 +1881,8 @@ def list_targets_with_feasibility(user: User = Depends(get_current_user), db: Se
         for i in range(days):
             d = today + timedelta(days=i)
             kind = routine_kind_for(d, events)
-            dl = build_day_layers(d, _routine_dict(db, user.id, kind), classes, events, life_events)
+            rt = _routine_dict(db, user.id, kind)
+            dl = build_day_layers(d, rt, classes, events, life_events, bare=not rt["saved"])
             free_mins.append(dl["total_free_minutes"])
         feas = compute_time_budget_feasibility(
             hours_needed=tg.total_hours_needed,
@@ -1812,6 +2101,17 @@ async def planner_interpret(req: PlannerInterpretReq, user: User = Depends(get_c
     return {**res, "commands": commands, "label": AI_LABEL}
 
 
+class AddTaskTextReq(BaseModel):
+    text: str = Field(min_length=2, max_length=400)
+
+
+@router.post("/planner/add-task/parse")
+async def planner_add_task_parse(req: AddTaskTextReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Read ONE task from typed or spoken text (English, Hindi, Kannada, Tamil, Telugu, Malayalam). Nothing is saved:
+    the student checks and edits the result, then adds it with POST /tasks."""
+    return await parse_new_task(req.text, today_ist())
+
+
 @router.post("/planner/commands/apply")
 def planner_commands_apply(req: TaskCommandsApplyReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Carry out confirmed task commands. The day is rebuilt after each one, so later tasks move up or down."""
@@ -1903,6 +2203,276 @@ def planner_apply(req: PlannerApplyReq, user: User = Depends(get_current_user), 
 
 # --- Week strip / overview for the Daily Plan header ---
 
+# --- AI day planner: balances academics and skills around internals and exams ---
+
+def _my_subjects(db: Session, prof: StudentProfile) -> list[Subject]:
+    q = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published")  # noqa: E712
+    if prof.scheme_id:
+        q = q.filter(Subject.scheme_id == prof.scheme_id)
+    if prof.branch_id:
+        q = q.filter(Subject.branch_id == prof.branch_id)
+    if prof.semester:
+        q = q.filter(Subject.semester == prof.semester)
+    subjects = q.order_by(Subject.code).all()
+    if not subjects:
+        return []
+    electives = set(prof.elective_subject_ids or [])
+    return [x for x in subjects if not x.is_elective or x.id in electives]
+
+
+def _career_gap_skills(db: Session, prof: StudentProfile, user_id: int, covered_skill_ids: set[int], taken_text: str, done_by_title: dict[str, int], limit: int = 3) -> list[auto_planner.SkillIn]:
+    """Skill work taken from the student's own career goal(s): the skills the goal needs that the student has not yet passed.
+
+    A skill counts as known only after its quiz is passed (same rule as the Skills page). Skills already covered by a
+    course or project the student took are skipped, because that work is already in the plan. At most `limit` skills are
+    worked on at a time so the student concentrates on a few instead of everything at once."""
+    from ..services.graph_matching import KNOWN_LEVEL_THRESHOLD
+    from .student_career import _selected_goal_ids
+
+    gids = _selected_goal_ids(prof)
+    if not gids:
+        return []
+    verified = {r.skill_id: r.verified_level for r in db.query(StudentSkillState).filter(StudentSkillState.user_id == user_id).all() if r.verified_level is not None}
+    out: list[auto_planner.SkillIn] = []
+    seen: set[int] = set()
+    for gid in gids:
+        goal = db.get(CareerGoal, gid)
+        if not goal or goal.is_deleted:
+            continue
+        reqs = db.query(GoalSkillReq).filter(GoalSkillReq.goal_id == gid, GoalSkillReq.is_deleted == False).all()  # noqa: E712
+        for r in sorted(reqs, key=lambda x: (-int(x.required_level or 0), x.skill_id)):
+            if len(out) >= limit:
+                return out
+            if r.skill_id in seen or r.skill_id in covered_skill_ids or verified.get(r.skill_id, 0) >= KNOWN_LEVEL_THRESHOLD:
+                continue
+            sk = db.get(Skill, r.skill_id)
+            if not sk or sk.is_deleted or sk.status != "Published" or sk.name.lower() in taken_text:
+                continue
+            seen.add(r.skill_id)
+            title = f"Learn {sk.name} (for {goal.name})"[:200]
+            total = int(min(40.0, max(4.0, float(sk.estimated_hours_per_level or 6.0) * KNOWN_LEVEL_THRESHOLD)) * 60)
+            remaining = total - done_by_title.get(title, 0)
+            if remaining < auto_planner.MIN_SESSION:
+                continue
+            out.append(auto_planner.SkillIn(id=1_000_000 + r.skill_id, title=title, remaining_min=remaining, days_left=45, rank=6, why=f"Needed for {goal.name}: pass its quiz to close the gap"))
+    return out
+
+
+def _auto_plan(db: Session, user: User, horizon: int) -> dict[str, Any]:
+    """Work out the plan without saving anything. apply and preview both use this, so what you preview is what you get."""
+    prof = _get_profile(db, user)
+    sp = _study_pref(db, user.id)
+    cfg = _cfg()
+    today = today_ist()
+    now_ist = datetime.now(IST)
+    now_min = now_ist.hour * 60 + now_ist.minute
+    dates = [today + timedelta(days=i) for i in range(horizon)]
+    iso = [d.isoformat() for d in dates]
+
+    events = _all_calendar_events(db, user.id, prof)
+    classes = _all_class_slots(db, user.id, prof)
+    life_events = [
+        {"id": l.id, "title": l.title, "kind": l.kind, "start_date": l.start_date, "end_date": l.end_date, "start_time": l.start_time, "end_time": l.end_time}
+        for l in db.query(LifeEvent).filter(LifeEvent.user_id == user.id).all()
+    ]
+    excs = db.query(TimetableException).filter(TimetableException.user_id == user.id, TimetableException.date_str.in_(iso)).all()
+    overrides = {o.date_str: o.overrides for o in db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str.in_(iso)).all()}
+    tasks = db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date.in_(iso)).all()
+
+    # internal tests and exams (one entry per day of a multi-day exam)
+    tests: list[dict[str, Any]] = []
+    for ev in events:
+        if ev["event_type"] not in auto_planner.CRUNCH_TYPES:
+            continue
+        try:
+            d0 = date.fromisoformat(ev["start_date"])
+            d1 = min(date.fromisoformat(ev.get("end_date") or ev["start_date"]), d0 + timedelta(days=13))
+        except ValueError:
+            continue
+        for i in range((d1 - d0).days + 1):
+            tests.append({"date": (d0 + timedelta(days=i)).isoformat(), "title": ev["title"], "subject_code": ev.get("subject_code")})
+
+    # subjects, with the dates of their own tests
+    subs = _my_subjects(db, prof)
+    states = {st.subject_id: st for st in db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()}
+    mods: dict[int, list[Module]] = {}
+    if subs:
+        for m in db.query(Module).filter(Module.subject_id.in_([x.id for x in subs]), Module.is_deleted == False, Module.status == "Published").order_by(Module.module_number).all():  # noqa: E712
+            mods.setdefault(m.subject_id, []).append(m)
+    subject_in: list[auto_planner.SubjectIn] = []
+    for sub in subs:
+        st = states.get(sub.id)
+        code = (sub.code or "").strip().upper()
+        subject_in.append(auto_planner.SubjectIn(
+            id=sub.id, name=sub.name, code=sub.code, priority=int(sub.priority or 5),
+            difficulty=st.difficulty if st else "Medium", internal_marks=st.internal_marks if st else None,
+            weak_topics=len(st.weak_topics or []) if st else 0, quiz_accuracy=st.quiz_accuracy if st else None,
+            modules=[{"id": m.id, "number": m.module_number, "title": m.title, "minutes": max(30, int((m.estimated_hours or 4.0) * 60))} for m in mods.get(sub.id, [])],
+            done_module_ids=set(st.completed_module_ids or []) if st else set(),
+            test_dates=sorted({t["date"] for t in tests if (t.get("subject_code") or "").strip().upper() == code and code}),
+        ))
+
+    # skill goals: how much of each is still to do
+    done_by_title: dict[str, int] = {}
+    for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.kind == "learning", TaskItem.status == "done").all():
+        done_by_title[t.title] = done_by_title.get(t.title, 0) + int(t.actual_minutes or t.duration_minutes or 0)
+    skills: list[auto_planner.SkillIn] = []
+    for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).order_by(LearningTarget.priority_rank).all():
+        remaining = int(tg.total_hours_needed * 60) - done_by_title.get(tg.title, 0)
+        if remaining < auto_planner.MIN_SESSION:
+            continue
+        dl = days_until(tg.hard_deadline, today) if tg.hard_deadline else None
+        if dl is None:
+            dl = int(tg.value) if tg.mode == "finish_in_days" else int(-(-remaining // max(1, int(tg.value * 60 / 7))))
+        skills.append(auto_planner.SkillIn(id=tg.id, title=tg.title, remaining_min=remaining, days_left=max(1, min(dl, 90)), rank=int(tg.priority_rank or 5), why={"course": "Your course", "project": "Your project"}.get(tg.target_type)))
+    # then the student's career goal: what is still missing, apart from what a course or project they took already covers
+    covered: set[int] = set()
+    for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all():
+        if tg.target_type == "course" and tg.ref_id and (c := db.get(Course, tg.ref_id)) and c.skill_id:
+            covered.add(c.skill_id)
+        if tg.target_type == "project" and tg.ref_id and (pr := db.get(Project, tg.ref_id)):
+            covered.update(int(x) for x in (pr.skill_ids or []))
+    taken_text = " ".join(tg.title.lower() for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all())
+    skills.extend(_career_gap_skills(db, prof, user.id, covered, taken_text, done_by_title))
+
+    drives = db.query(Drive).filter(Drive.is_deleted == False, Drive.status == "Published").all()  # noqa: E712
+    regs = {r.drive_id for r in db.query(StudentDriveRegistration).filter(StudentDriveRegistration.user_id == user.id).all()}
+    drive_dates = [d.drive_date for d in drives if d.drive_date and (not regs or d.id in regs)]
+
+    # what each day can take
+    day_inputs: list[auto_planner.DayIn] = []
+    for d in dates:
+        ds = d.isoformat()
+        kind = routine_kind_for(d, events)
+        rt = _routine_dict(db, user.id, kind)
+        day_info = build_day_layers(
+            target_date=d, routine=rt, classes=classes, calendar_events=events, life_events=life_events,
+            timetable_exceptions=[{"date_str": x.date_str, "action": x.action, "start_time": x.start_time, "end_time": x.end_time, "label": x.label} for x in excs if x.date_str == ds],
+            per_day_override=overrides.get(ds), commute_revision=sp.commute_revision, bare=not rt["saved"],
+        )
+        cap_hours, _ = _day_load(day_info, events, d, sp.max_study_hours_per_day)
+        if (day_info["is_holiday"] or day_info["is_weekend"]) and sp.holidays_extra_study:
+            cap_hours = min(cap_hours * 1.25, 7.0)
+        cap_min = int(cap_hours * 60)
+        if sp.minimum_plan_mode:
+            cap_min = min(cap_min, 120)
+        free = usable_study_minutes(day_info, sp.best_study_time, cfg.min_study_block_minutes, after_min=now_min + 10 if ds == today.isoformat() else None)
+        kept = sum(int(t.duration_minutes or 0) for t in tasks if t.scheduled_date == ds and t.status != "skipped" and not (t.source == "ai" and t.status == "pending" and not t.fixed))
+        budget = int(min(cap_min - kept, free - sp.buffer_minutes - kept) * 0.85)
+        unwell = next((l for l in life_events if l["kind"] == "unwell" and l["start_date"] <= ds <= (l["end_date"] or l["start_date"])), None)
+        day_inputs.append(auto_planner.DayIn(
+            day=d, budget_min=max(0, budget),
+            skip_reason="You marked this day as unwell, so it is left free for rest." if unwell else None,
+        ))
+
+    plan = auto_planner.build_plan(day_inputs, subject_in, skills, tests, drive_dates, today, session_min=sp.session_minutes, cfg=cfg)
+    plan["horizon"] = horizon
+    plan["has_calendar"] = bool(tests)
+    saved_kinds = [k for k in ("college_day", "weekend", "holiday") if _routine_dict(db, user.id, k)["saved"]]
+    plan["routine_saved"] = bool(saved_kinds)
+    if not saved_kinds:
+        plan["notes"].insert(0, "I do not know your daily routine yet (wake-up, bath, meals, college travel, free time, sleep). Answer those questions under Settings, then plan again: sleep and meals are never touched, and study is planned only in the time that is really free.")
+    return plan
+
+
+def _auto_summary(plan: dict[str, Any]) -> str:
+    tot = plan["totals"]
+    if not tot["tasks"]:
+        return "Nothing needed to be added."
+    hrs = lambda m: f"{m // 60}h{f' {m % 60}m' if m % 60 else ''}" if m >= 60 else f"{m}m"  # noqa: E731
+    first = next((d for d in plan["days"] if d.get("test")), None)
+    lead = ""
+    if first and first["test"]["days"] <= 14:
+        t = first["test"]
+        lead = f"{t['title']} is in {t['days']} day{'s' if t['days'] != 1 else ''}, so academics lead. "
+    return f"{lead}Planned {tot['tasks']} task(s): {hrs(tot['academic_min'])} academics and {hrs(tot['skills_min'])} skills."
+
+
+@router.post("/planner/auto/preview")
+def auto_plan_preview(req: AutoPlanReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Show what the AI planner would do. Nothing is saved."""
+    plan = _auto_plan(db, user, req.days)
+    return {**plan, "applied": False, "summary": _auto_summary(plan)}
+
+
+@router.post("/planner/auto/apply")
+def auto_plan_apply(req: AutoPlanReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Save the AI plan. Tasks the planner made earlier (and are not done or placed by hand) are replaced; the student's own tasks stay."""
+    plan = _auto_plan(db, user, req.days)
+    today = today_ist()
+    iso = [(today + timedelta(days=i)).isoformat() for i in range(req.days)]
+    removed = (
+        db.query(TaskItem)
+        .filter(TaskItem.user_id == user.id, TaskItem.source == "ai", TaskItem.status == "pending", TaskItem.fixed == False, TaskItem.scheduled_date.in_(iso))  # noqa: E712
+        .delete(synchronize_session=False)
+    )
+    db.flush()
+    created: list[TaskItem] = []
+    for d in plan["days"]:
+        for tk in d["tasks"]:
+            t = TaskItem(
+                user_id=user.id, title=tk["title"], kind=tk["kind"], scheduled_date=d["date"], duration_minutes=tk["minutes"],
+                priority_score=tk["priority_score"], source="ai", subject_id=tk.get("subject_id"), module_id=tk.get("module_id"),
+            )
+            db.add(t)
+            created.append(t)
+    db.flush()
+
+    # A day that turned out tighter than expected (meals and sleep are fixed and never move). Skill work that does not fit
+    # moves to the next day and the student is told; study for subjects is shortened and reported, never silently lost.
+    ids = {t.id for t in created}
+    trimmed = dropped = 0
+    alerts: list[dict[str, Any]] = list(plan.get("alerts", []))
+    last_day = date.fromisoformat(iso[-1])
+    for ds in [(today + timedelta(days=i)).isoformat() for i in range(req.days + 1)]:
+        for u in get_day_timeline(ds, user=user, db=db)["unplaced_tasks"]:
+            t = db.get(TaskItem, u.get("id")) if u.get("id") in ids else None
+            if not t:
+                continue
+            new = int(t.duration_minutes) - int(u.get("duration_minutes", t.duration_minutes))
+            if t.kind in ("learning", "career") and date.fromisoformat(ds) <= last_day:
+                nxt = (date.fromisoformat(ds) + timedelta(days=1)).isoformat()
+                t.scheduled_date, t.start_time, t.end_time = nxt, None, None  # only skill work moves; the next pass of this loop re-checks that day
+                alerts.append({
+                    "type": "skill_moved", "from_date": ds, "through": ds, "to_date": nxt, "titles": [t.title], "minutes": int(t.duration_minutes),
+                    "reason": "there was not enough free time left that day",
+                    "message": f"{t.title} ({int(t.duration_minutes)} min) was moved from {ds} to {nxt} because there was not enough free time left that day.",
+                })
+                trimmed += 1
+            elif new >= auto_planner.MIN_SESSION:
+                t.duration_minutes = new // 5 * 5
+                trimmed += 1
+            else:
+                alerts.append({
+                    "type": "study_not_fit", "from_date": ds, "titles": [t.title], "minutes": int(t.duration_minutes),
+                    "message": f"{t.title} on {ds} did not fit around your routine. Free some time or plan again after the test.",
+                })
+                db.delete(t)
+                dropped += 1
+        db.flush()
+
+    moved_msgs = [a["message"] for a in alerts if a.get("message")]
+    if moved_msgs:
+        db.add(InAppNotice(user_id=user.id, title="Some skill time moved to the next day", message=" ".join(moved_msgs[:4])[:1800], kind="plan_moved"))
+    db.commit()
+
+    kept = len(created) - dropped
+    why = f"{_auto_summary(plan)} " + (f"{removed} older AI task(s) were replaced. " if removed else "") + (f"{trimmed + dropped} did not fit as planned and were moved, shortened or left out." if trimmed + dropped else "")
+    return {**plan, "alerts": alerts, "applied": True, "created": kept, "replaced": removed, "trimmed": trimmed, "dropped": dropped, "summary": _auto_summary(plan), "why_changed": why.strip()}
+
+
+@router.delete("/planner/auto")
+def auto_plan_clear(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Remove every task the AI planner made that is still waiting (today onwards). Done tasks and your own tasks stay."""
+    n = (
+        db.query(TaskItem)
+        .filter(TaskItem.user_id == user.id, TaskItem.source == "ai", TaskItem.status == "pending", TaskItem.fixed == False, TaskItem.scheduled_date >= today_ist().isoformat())  # noqa: E712
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    return {"removed": n}
+
+
 @router.get("/overview")
 def plan_overview(start: Optional[str] = None, days: int = 7, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     prof = _get_profile(db, user)
@@ -1919,7 +2489,8 @@ def plan_overview(start: Optional[str] = None, days: int = 7, user: User = Depen
     for d in dates:
         ds = d.isoformat()
         kind = routine_kind_for(d, events)
-        day = build_day_layers(d, _routine_dict(db, user.id, kind), classes, events, life, exc, None, sp.commute_revision)
+        rt = _routine_dict(db, user.id, kind)
+        day = build_day_layers(d, rt, classes, events, life, exc, None, sp.commute_revision, bare=not rt["saved"])
         todays = [t for t in tasks if t.scheduled_date == ds]
         marks = [ev["title"] for ev in events if ev["start_date"] <= ds <= (ev.get("end_date") or ev["start_date"]) and ev["event_type"] in ("holiday", "fest", "internal test", "theory exam", "practical exam", "lab exam", "submission", "project review")]
         out.append({

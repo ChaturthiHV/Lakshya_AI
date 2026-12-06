@@ -1211,3 +1211,18 @@ tr.hid td:not(:last-child) {
 .cal-scroll .rbc-calendar { min-width: 680px; }
 .pro .rbc-toolbar { flex-wrap: wrap; gap: 8px; }
 .pro .tabs, .pro .card { max-width: 100%; }
+
+
+/* ---- Daily plan: wheel and controls share the width, nothing stacks over anything ---- */
+.dp-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.dp-wheel { min-width: 0; width: 100%; max-width: 640px; margin: 0 auto; }
+.dp-side { display: grid; gap: 12px; min-width: 0; width: 100%; max-width: 760px; margin: 0 auto; align-content: start; }
+.dp-side > * { min-width: 0; }
+@media (min-width: 1024px) {
+  .dp-split { grid-template-columns: minmax(420px, 620px) minmax(0, 1fr); gap: 24px; }
+  .dp-wheel { position: sticky; top: 12px; margin: 0; max-width: none; }
+  .dp-side { max-width: none; margin: 0; }
+}
+@media (min-width: 1500px) {
+  .dp-split { grid-template-columns: minmax(520px, 680px) minmax(0, 1fr); }
+}

@@ -51,6 +51,12 @@ async def lifespan(_app: FastAPI):
                 conn.execute(text("ALTER TABLE daily_routine_profiles ADD COLUMN snacks_time VARCHAR(10) NOT NULL DEFAULT '17:30'"))
             if "snacks_mins" not in rcols:
                 conn.execute(text("ALTER TABLE daily_routine_profiles ADD COLUMN snacks_mins INTEGER NOT NULL DEFAULT 20"))
+            if "back_home_time" not in rcols:
+                conn.execute(text("ALTER TABLE daily_routine_profiles ADD COLUMN back_home_time VARCHAR(10)"))
+            if "free_time_start" not in rcols:
+                conn.execute(text("ALTER TABLE daily_routine_profiles ADD COLUMN free_time_start VARCHAR(10) NOT NULL DEFAULT '21:00'"))
+            if "free_time_mins" not in rcols:
+                conn.execute(text("ALTER TABLE daily_routine_profiles ADD COLUMN free_time_mins INTEGER NOT NULL DEFAULT 30"))
     if "drives" in insp.get_table_names():
         dcols = {c["name"] for c in insp.get_columns("drives")}
         with engine.begin() as conn:
@@ -65,6 +71,9 @@ async def lifespan(_app: FastAPI):
         if "fixed" not in tcols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE task_items ADD COLUMN fixed BOOLEAN NOT NULL DEFAULT 0"))
+        if "source" not in tcols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE task_items ADD COLUMN source VARCHAR(10) NOT NULL DEFAULT 'manual'"))
     if "subject_resources" in insp.get_table_names():
         rcols = {c["name"] for c in insp.get_columns("subject_resources")}
         if "url" not in rcols:
@@ -107,6 +116,19 @@ async def lifespan(_app: FastAPI):
             if old:
                 db.delete(old)
         db.query(AICache).filter(AICache.model_used.in_(["offline-fallback", "limit-fallback"])).delete(synchronize_session=False)
+        db.commit()
+        # Remove the ready-made tasks the old "Plan my week" filled the plan with (pending ones only: anything the student
+        # placed on the wheel, pinned, finished or added themselves stays, and so do tasks of the AI planner).
+        from sqlalchemy import or_ as _or
+        from .models import TaskItem as _Task
+        db.query(_Task).filter(
+            _Task.status == "pending", _Task.fixed == False, _Task.pinned == False, _Task.source != "ai",  # noqa: E712
+            _or(_Task.module_id.isnot(None), _Task.drive_id.isnot(None), _Task.title.like("Learn: %"), _Task.title == "Skill practice & diagnostic prep"),
+        ).delete(synchronize_session=False)
+        db.commit()
+        # "Life event: Free time" blocks (made by the old "add free time" button) are removed for good.
+        from .models import LifeEvent as _Life
+        db.query(_Life).filter(_Life.title.ilike("free time%")).delete(synchronize_session=False)
         db.commit()
         from .services.roster_loader import load_roster
         load_roster(db)

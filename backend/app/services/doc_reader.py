@@ -167,8 +167,22 @@ def _read_pdf(data: bytes) -> DocContent:
 
 # ---------------------------------------------------------------- Word
 
+BOLD_MARK = " [BOLD]"  # appended after a bold date so the calendar reader can treat it as a holiday
+_DATEISH = re.compile(
+    r"\d{1,4}[./-]\d{1,2}[./-]\d{1,4}|\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}|[A-Za-z]{3,9}\.?\s+\d{1,2}", re.I
+)
+
+
 def _cell_text(cell) -> str:
-    return re.sub(r"\s*\n\s*", " / ", (cell.text or "").strip())
+    txt = re.sub(r"\s*\n\s*", " / ", (cell.text or "").strip())
+    if txt and _DATEISH.search(txt):
+        try:
+            runs = [r for p in cell.paragraphs for r in p.runs if r.text.strip()]
+            if runs and all(r.bold or (r.style is not None and r.style.font.bold) for r in runs):
+                txt += BOLD_MARK
+        except Exception:
+            pass
+    return txt
 
 
 def _read_docx(data: bytes) -> DocContent:
@@ -261,7 +275,15 @@ def sheet_rows(data: bytes, filename: str) -> list[tuple[str, list[list[str]]]]:
         for ws in wb.worksheets:
             if ws.sheet_state != "visible":
                 continue
-            grid = [[_fmt_cell(c) for c in row] for row in ws.iter_rows(values_only=True)]
+            grid = []
+            for row in ws.iter_rows():
+                out_row = []
+                for c in row:
+                    txt = _fmt_cell(c.value)
+                    if txt and _DATEISH.search(txt) and getattr(c.font, "b", False):
+                        txt += BOLD_MARK
+                    out_row.append(txt)
+                grid.append(out_row)
             # a merged lab block (e.g. 2 periods wide) should read the same in every cell it covers
             for rng in ws.merged_cells.ranges:
                 try:

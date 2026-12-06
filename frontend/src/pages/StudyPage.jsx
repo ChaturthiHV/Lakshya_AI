@@ -271,14 +271,6 @@ export function StudyPage() {
     }
   }
 
-  const bookmarkSubject = async (s) => {
-    await api('/api/student/academic/bookmarks', {
-      method: 'POST',
-      body: { item_type: 'subject', item_id: s.id, title: `${s.code}: ${s.name}` },
-    })
-    toast('Bookmarked!')
-  }
-
   if (!user) return <Empty t="Study" d="Sign in to view your subjects, AI notes tutor, 30-question chapter quizzes, and flashcards." />
   if (!subjects.length) return <Empty t="No subjects loaded" d="Ask your admin to publish subjects for your scheme and semester." />
 
@@ -1162,9 +1154,6 @@ export function StudyPage() {
               <div className="flex gap-2">
                 <button type="button" className="btn s" onClick={() => openSubject(s.id)}>
                   Open Study Workspace →
-                </button>
-                <button type="button" className="btn s g" onClick={() => bookmarkSubject(s)}>
-                  Bookmark
                 </button>
               </div>
             </div>

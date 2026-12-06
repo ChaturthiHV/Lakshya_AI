@@ -15,10 +15,11 @@ const QUESTIONS = [
   ['When is lunch?', 'lunch_time', 'lunch_mins'],
   ['When are evening snacks?', 'snacks_time', 'snacks_mins'],
   ['When is dinner?', 'dinner_time', 'dinner_mins'],
+  ['When is your free time (rest, phone, friends)? Nothing is planned in it.', 'free_time_start', 'free_time_mins'],
   ['What time do you go to sleep? (after midnight is fine)', 'sleep_time', null],
 ]
 
-const NUMBER_FIELDS = ['bath_get_ready_mins', 'breakfast_mins', 'lunch_mins', 'snacks_mins', 'dinner_mins', 'travel_to_mins', 'travel_from_mins']
+const NUMBER_FIELDS = ['bath_get_ready_mins', 'breakfast_mins', 'lunch_mins', 'snacks_mins', 'dinner_mins', 'free_time_mins', 'travel_to_mins', 'travel_from_mins']
 
 const errText = (err) => {
   const d = err?.payload?.detail
@@ -40,6 +41,7 @@ export function RoutineEditor({ profiles, toast, onSaved }) {
   const payload = (k) => {
     const { saved, ...rest } = forms[k]
     NUMBER_FIELDS.forEach((n) => (rest[n] = Number(rest[n]) || 0))
+    rest.back_home_time = rest.back_home_time || null
     return { ...rest, profile_kind: k }
   }
 
@@ -67,6 +69,7 @@ export function RoutineEditor({ profiles, toast, onSaved }) {
         ))}
       </div>
       <small className="mut">
+        Sleep, meals, bath and free time are never moved. Study and skills are planned only in the time left.{' '}
         {kind === 'college_day' && 'Days with classes. Your class timetable is added on top of this.'}
         {kind === 'weekend' && 'Saturday and Sunday.'}
         {kind === 'holiday' && 'Days marked as a holiday or fest in your calendar, with lunch and meals at home.'}
@@ -75,8 +78,8 @@ export function RoutineEditor({ profiles, toast, onSaved }) {
 
       <div className="grid gap-2">
         {QUESTIONS.map(([label, tf, mf]) => (
-          <div key={tf} className="grid grid-cols-[1fr_auto_auto] items-center gap-2 text-sm">
-            <span className="font-semibold">{label}</span>
+          <div key={tf} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <span className="font-semibold" style={{ flex: '1 1 220px', minWidth: 0 }}>{label}</span>
             <input type="time" value={f[tf]} onChange={(e) => patch(tf, e.target.value)} style={{ width: 120 }} />
             {mf ? (
               <label className="flex items-center gap-1 text-xs mut">
@@ -84,15 +87,23 @@ export function RoutineEditor({ profiles, toast, onSaved }) {
                 min
               </label>
             ) : (
-              <span />
+              <span className="hidden" />
             )}
           </div>
         ))}
         {kind === 'college_day' && (
-          <div className="grid grid-cols-2 gap-2 text-sm">
+          <div className="grid sm:grid-cols-2 gap-2 text-sm">
+            <label className="font-semibold">
+              Leave home for college at
+              <input type="time" value={f.leave_home_time || ''} onChange={(e) => patch('leave_home_time', e.target.value)} />
+            </label>
             <label className="font-semibold">
               Travel to college (min)
               <input type="number" min="0" value={f.travel_to_mins} onChange={(e) => patch('travel_to_mins', e.target.value)} />
+            </label>
+            <label className="font-semibold">
+              Back home at (leave empty if it changes)
+              <input type="time" value={f.back_home_time || ''} onChange={(e) => patch('back_home_time', e.target.value)} />
             </label>
             <label className="font-semibold">
               Travel back home (min)

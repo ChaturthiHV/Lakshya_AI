@@ -94,12 +94,6 @@ export function HomePage() {
     load()
   }
 
-  const regen = async () => {
-    const res = await api('/api/student/planning/roadmap/generate', { method: 'POST' })
-    toast(`Added ${res.generated_tasks} tasks for this week`)
-    load()
-  }
-
   return (
     <div className="grid gap-6">
       {bal.clash_warning && (
@@ -147,13 +141,13 @@ export function HomePage() {
         <div className="card grid gap-3 content-start">
           <div className="flex justify-between items-center gap-2 flex-wrap">
             <h3 className="mb-0">Today&apos;s tasks</h3>
-            <button type="button" className="btn s g" onClick={regen}>
-              Plan my week
-            </button>
+            <Link to="/day" className="btn s g">
+              Open daily plan
+            </Link>
           </div>
 
           {!dash.today_tasks.length && (
-            <p className="mut text-sm mb-0">Nothing planned for today. Add a task below or tap &quot;Plan my week&quot;.</p>
+            <p className="mut text-sm mb-0">Nothing planned for today. Add a task below or in the daily plan.</p>
           )}
           {dash.today_tasks.map((t) => (
             <div key={t.id} className={`clean-row ${t.status === 'done' ? 'opacity-60' : ''}`}>

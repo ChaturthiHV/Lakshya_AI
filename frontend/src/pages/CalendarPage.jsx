@@ -273,8 +273,8 @@ export function CalendarPage() {
             <div>
               <h3 className="mb-1">Upload your academic calendar</h3>
               <p className="mut text-sm mb-0">
-                We start from the commencement of classes (the row marked with *), pick up every holiday, CIE and submission, and stop at
-                the last working day.
+                We start from the commencement of classes, pick up every holiday, CIE and submission, and stop at the last working day.
+                A date marked with * or printed in bold is read as a holiday.
               </p>
             </div>
             <label className="btn cursor-pointer">

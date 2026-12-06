@@ -87,6 +87,14 @@ The **Profile** link in the sidebar (and the Profile button at the top) opens a 
 - **Not offered:** CSE sem 5 has no Unix System Programming (BCS515C) or Distributed Systems (BCS515D). They are hidden for CSE and never re-imported (ISE still has them). Add more `(branch, sem, code)` entries to `EXCLUDED_SUBJECTS` for other cases.
 - **Priority 1-10 for every department** (CSE, ISE, AIML, CSD, CSBS, ECE): core subjects such as DSA, DBMS, OS, ADA and CN rank highest; research, environmental, UHV, IKS and NSS/Yoga rank lowest. Students see it on Home and Study; admins see it in Content (sorted by semester, then priority) and can change it. A priority an admin edited is never overwritten.
 
+### Routine-aware AI planner (student)
+- **Routine questions** (Settings → My daily routine): wake-up, bath & get ready, breakfast, leave home for college, travel time, lunch, evening snacks, back home, dinner, free time and sleep, separately for college days, weekends and holidays.
+  Once they are saved, sleep, meals, bath, travel, classes and free time are **fixed**: the planner never plans over them and a task cannot be dragged onto them.
+- **Skills come from the student's career goal**, plus the courses and projects they took. Skills the goal needs that are not yet quiz-verified (at most three at a time) are added as `Learn <skill> (for <goal>)`; skills already covered by a course or project are not repeated.
+- **The week before an internal or exam is subjects only.** From 7 days before until the test, 100% of study time goes to subjects (the subject with the test first); skills return afterwards.
+- **Only skill work ever moves to another day.** If a test week or a full day pushes skill time out, it moves to the next day and the student gets an alert (in the plan preview, after saving, as an in-app notice and as a browser notification if allowed). Meals and sleep are never moved.
+- Run `alembic upgrade head` (or delete the dev database) so the new routine columns (`back_home_time`, `free_time_start`, `free_time_mins`) exist.
+
 ### Daily planner (student)
 Daily plan shows the full 0-24h day: sleep, meals (incl. evening snacks), classes, study tasks and free time.
 - **Routine:** Settings → My daily routine (wake, bath, breakfast, lunch, snacks, dinner, sleep; separate for college days, weekends and holidays). Bedtime after midnight (00:00-03:59) is supported.

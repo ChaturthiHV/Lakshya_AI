@@ -533,6 +533,9 @@ class DailyRoutineProfile(Base):
     snacks_mins: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     dinner_time: Mapped[str] = mapped_column(String(10), default="19:30", nullable=False)
     dinner_mins: Mapped[int] = mapped_column(Integer, default=45, nullable=False)
+    back_home_time: Mapped[str | None] = mapped_column(String(10), nullable=True)  # reaches home (college days); empty = worked out from the last class
+    free_time_start: Mapped[str] = mapped_column(String(10), default="21:00", nullable=False, server_default="21:00")
+    free_time_mins: Mapped[int] = mapped_column(Integer, default=30, nullable=False, server_default="30")
 
 
 class PerDayOverride(Base):
@@ -590,6 +593,7 @@ class TaskItem(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)  # pending | done | partial | missed | skipped
     pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     fixed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)  # student placed it at start_time-end_time on the wheel; the rest flows around it
+    source: Mapped[str] = mapped_column(String(10), default="manual", nullable=False, server_default="manual")  # manual (student's own) | ai (made by the AI planner; a re-plan may replace it)
     priority_score: Mapped[float] = mapped_column(Float, default=5.0, nullable=False)
     hard_deadline: Mapped[str | None] = mapped_column(String(20), nullable=True)
     subject_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id"), nullable=True)

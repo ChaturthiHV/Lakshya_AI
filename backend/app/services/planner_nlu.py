@@ -343,3 +343,104 @@ def split_task_commands(
         else:
             rest.append(p)
     return commands, ". ".join(rest)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Adding ONE task by text or voice (English, Hindi, Kannada, Tamil, Telugu, Malayalam). Nothing is saved here: the
+# student sees the result, can edit it, and only then does it become a task.
+# ---------------------------------------------------------------------------------------------------------------
+
+_NATIVE_DIGITS = {
+    **{ord(c): str(i) for i, c in enumerate("०१२३४५६७८९")},   # Devanagari (Hindi)
+    **{ord(c): str(i) for i, c in enumerate("೦೧೨೩೪೫೬೭೮೯")},   # Kannada
+    **{ord(c): str(i) for i, c in enumerate("௦௧௨௩௪௫௬௭௮௯")},   # Tamil
+    **{ord(c): str(i) for i, c in enumerate("౦౧౨౩౪౫౬౭౮౯")},   # Telugu
+    **{ord(c): str(i) for i, c in enumerate("൦൧൨൩൪൫൬൭൮൯")},   # Malayalam
+}
+_TASK_KIND_WORDS = {
+    "career": r"\b(interview|resume|aptitude|placement|coding round|leetcode|hackathon|internship)\b",
+    "learning": r"\b(course|tutorial|learn|learning|youtube|skill|project)\b",
+}
+
+
+def _task_kind(text: str) -> str:
+    s = text.lower()
+    for kind, pat in _TASK_KIND_WORDS.items():
+        if re.search(pat, s):
+            return kind
+    return "academic"
+
+
+def _valid_hhmm(v: Any) -> Optional[str]:
+    if isinstance(v, str) and re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", v.strip()):
+        h, m = v.strip().split(":")
+        return f"{int(h):02d}:{m}"
+    if v == "24:00":
+        return "24:00"
+    return None
+
+
+def rules_parse_task(text: str, today: date) -> dict[str, Any]:
+    """Offline fallback. Understands English words and numerals in any script; other languages keep their words as the title."""
+    clean = re.sub(r"\s+", " ", text.translate(_NATIVE_DIGITS)).strip()
+    start, end = parse_times(clean)
+    d, _ = parse_dates(clean, today)
+    dur = _duration_minutes(clean.lower())
+    title = clean
+    for pat in (
+        r"\b(?:from|at|after|till|until)?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*(?:to|-|–|till|until)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b",
+        r"\b(?:at|from)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b",
+        r"\bfor\s+\d+(?:\.\d+)?\s*(?:hours?|hrs?|minutes?|mins?)\b",
+        r"\b(?:day after tomorrow|tomorrow|tmrw|today|tonight)\b",
+        r"^\s*(?:add|create|schedule|plan|put)\s+(?:a\s+)?(?:task\s+)?(?:to\s+)?",
+    ):
+        title = re.sub(pat, " ", title, flags=re.I)
+    title = re.sub(r"\s+", " ", title).strip(" ,.-") or clean[:80]
+    if start and not end:
+        end = min_to_hhmm(min(1440, hhmm_to_min(start) + (dur or 60))) if hhmm_to_min(start) + (dur or 60) < 1440 else "24:00"
+    return {
+        "title": title[:220], "kind": _task_kind(clean), "date": d.isoformat(),
+        "start_time": start, "end_time": end, "duration_minutes": dur or 60, "source": "rules",
+    }
+
+
+async def parse_new_task(text: str, today: date) -> dict[str, Any]:
+    from .ai_service import _call_llm_rest, _strip_json_fences  # lazy: keeps this module light for tests
+
+    names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    prompt = (
+        f"Today is {today.isoformat()} ({names[today.weekday()]}) in India (IST). A college student wants to ADD ONE TASK to "
+        "their day plan by typing or speaking. The message may be in English, Hindi, Kannada, Tamil, Telugu or Malayalam "
+        "(native script or written in English letters), loose, or with speech-recognition mistakes.\n"
+        "Return ONLY JSON: {\"title\": \"short task name, in the student's own words or English\", "
+        "\"kind\": \"academic|career|learning\", \"date\": \"YYYY-MM-DD\", \"start_time\": \"HH:MM or null\", "
+        "\"end_time\": \"HH:MM or null\", \"duration_minutes\": number or null}\n"
+        "Rules: 24-hour HH:MM. Resolve today/tomorrow/weekday names (never in the past). Daytime hours like '2 to 6' mean 14:00-18:00. "
+        "If the student gave only a start time and a length, compute end_time. Leave a time null if the student did not say it; "
+        "never invent one. academic = college subjects, assignments, exams; career = placements, interviews, coding practice; "
+        "learning = courses, self-study, projects. Do not add anything the student did not ask for.\n"
+        f"Student message: \"\"\"{text[:400]}\"\"\""
+    )
+    try:
+        raw, _ = await _call_llm_rest(prompt, json_mode=True, temperature=0.1, max_output_tokens=400)
+        parsed = json.loads(_strip_json_fences(raw)) if raw else None
+    except Exception:
+        parsed = None
+    base = rules_parse_task(text, today)
+    if not isinstance(parsed, dict) or not str(parsed.get("title") or "").strip():
+        return base
+    try:
+        d = date.fromisoformat(str(parsed.get("date")))
+    except Exception:
+        d = date.fromisoformat(base["date"])
+    if d < today:
+        d = today
+    start, end = _valid_hhmm(parsed.get("start_time")), _valid_hhmm(parsed.get("end_time"))
+    dur = parsed.get("duration_minutes")
+    dur = int(dur) if isinstance(dur, (int, float)) and 5 <= dur <= 720 else (base["duration_minutes"] if not (start and end) else None)
+    if start and end and hhmm_to_min(end) <= hhmm_to_min(start):
+        end = None
+    if start and end:
+        dur = hhmm_to_min(end) - hhmm_to_min(start)
+    kind = parsed.get("kind") if parsed.get("kind") in ("academic", "career", "learning") else base["kind"]
+    return {"title": str(parsed["title"]).strip()[:220], "kind": kind, "date": d.isoformat(), "start_time": start, "end_time": end, "duration_minutes": dur or 60, "source": "ai"}

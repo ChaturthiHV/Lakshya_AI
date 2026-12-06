@@ -235,24 +235,33 @@ def build_day_layers(
     timetable_exceptions: list[dict[str, Any]] | None = None,
     per_day_override: dict[str, Any] | None = None,
     commute_revision: bool = True,
+    bare: bool = False,
 ) -> dict[str, Any]:
-    """Build all 7 layers of a day deterministically in IST (PDF A7)."""
+    """Build all 7 layers of a day deterministically in IST (PDF A7).
+
+    bare=True is the student's own wheel: no sleep, wake-up, bath, meals, travel or holiday block is invented. Only the
+    college timetable (classes), exams and events the student entered are fixed; the whole 0-24h day is otherwise open.
+    """
     r = {**routine, **(per_day_override or {})}
     wake_m = hhmm_to_min(r.get("wake_time", "06:30"))
     sleep_m = hhmm_to_min(r.get("sleep_time", "22:30"))
+    if bare:
+        wake_m, sleep_m = 0, 1440
     # Bedtime after midnight (00:00-03:59): the evening stays open until 24:00, and the small hours of this date are
     # the tail of last night: still awake until bedtime, then asleep until wake-up.
-    late_bedtime = sleep_m < 240 and sleep_m < wake_m
+    late_bedtime = (not bare) and sleep_m < 240 and sleep_m < wake_m
     if late_bedtime:
         late_end, sleep_m = sleep_m, 1440
-    elif sleep_m <= wake_m:
+    elif sleep_m <= wake_m and not bare:
         sleep_m = 1350  # 22:30 fallback for day view
 
     blocks: list[TimeBlock] = []
     fixed_intervals: list[tuple[int, int]] = []
 
     # Layer 1: Sleep (crosses midnight: [0, wake_m) and [sleep_m, 1440))
-    if late_bedtime:
+    if bare:
+        pass
+    elif late_bedtime:
         if late_end > 0:
             blocks.append(TimeBlock(0, late_end, "Still awake (late night)", "L2_latenight"))
         blocks.append(TimeBlock(late_end, wake_m, "Sleep (night)", "L1_sleep"))
@@ -274,8 +283,10 @@ def build_day_layers(
     din_s = hhmm_to_min(r.get("dinner_time", "19:30"))
     din_e = din_s + int(r.get("dinner_mins", 45))
 
-    routine_saved = bool(routine.get("saved", True))
+    routine_saved = True if bare else bool(routine.get("saved", True))
     meal_ends: list[int] = []
+    ft_s = hhmm_to_min(r.get("free_time_start") or "21:00")
+    ft_e = ft_s + int(r.get("free_time_mins") or 0)  # 0 (the default) = the student has not asked for a free-time block
     routine_items = [
         (wake_m, min(wake_m + 10, bath_s), "Wake up"),
         (bath_s, bath_e, "Bath & get ready"),
@@ -283,9 +294,10 @@ def build_day_layers(
         (lunch_s, lunch_e, "Lunch"),
         (snk_s, snk_e, "Evening snacks"),
         (din_s, din_e, "Dinner"),
+        (ft_s, min(ft_e, sleep_m), "Free time"),
     ]
     # Until the student tells us their routine, nothing is invented: no meals, bath or commute blocks.
-    for s, e, title in (routine_items if routine_saved else []):
+    for s, e, title in (routine_items if (routine_saved and not bare) else []):
         if e > s:
             blocks.append(TimeBlock(s, e, title, "L2_routine"))
             fixed_intervals.append((s, e))
@@ -301,7 +313,8 @@ def build_day_layers(
             etype = ev.get("event_type", "other")
             if etype in ("holiday", "fest"):
                 is_holiday = True
-                blocks.append(TimeBlock(wake_m, sleep_m, f"Holiday: {ev['title']}", "L5_calendar", {"non_blocking": True}))
+                if not bare:
+                    blocks.append(TimeBlock(wake_m, sleep_m, f"Holiday: {ev['title']}", "L5_calendar", {"non_blocking": True}))
             elif etype in ("theory exam", "practical exam", "lab exam", "internal test"):
                 blocks.append(TimeBlock(540, 720, f"{etype.title()}: {ev['title']}", "L5_calendar"))
                 fixed_intervals.append((540, 720))
@@ -332,10 +345,15 @@ def build_day_layers(
     if active_classes:
         first_class = min(c[0] for c in active_classes)
         last_class = max(c[1] for c in active_classes)
-        t_to = int(r.get("travel_to_mins", 45)) if routine_saved else 0
-        t_from = int(r.get("travel_from_mins", 45)) if routine_saved else 0
+        t_to = int(r.get("travel_to_mins", 45)) if (routine_saved and not bare) else 0
+        t_from = int(r.get("travel_from_mins", 45)) if (routine_saved and not bare) else 0
         if t_to > 0:
             ts = max(wake_m, first_class - t_to - 15)
+            leave_s = r.get("leave_home_time")
+            if leave_s and routine_saved and not bare:
+                lh = hhmm_to_min(leave_s)
+                if wake_m <= lh and lh + t_to <= first_class:  # the student's own leaving time, when it still gets them there before class
+                    ts = lh
             blocks.append(TimeBlock(ts, ts + t_to, "Travel to college", "L3_travel"))
             fixed_intervals.append((ts, ts + t_to))
         for cs, ce, label in active_classes:
@@ -343,7 +361,12 @@ def build_day_layers(
             fixed_intervals.append((cs, ce))
         if t_from > 0:
             tf_s = last_class + 15
-            lbl = "Travel home · light flashcard revision" if commute_revision else "Travel home"
+            home_s = r.get("back_home_time")
+            if home_s and routine_saved and not bare:
+                bh = hhmm_to_min(home_s)
+                if bh - t_from >= last_class:  # the student's own arrival time, when it leaves time to travel after the last class
+                    tf_s = bh - t_from
+            lbl = "Travel home"
             blocks.append(TimeBlock(tf_s, tf_s + t_from, lbl, "L3_travel"))
             fixed_intervals.append((tf_s, tf_s + t_from))
 
@@ -361,7 +384,9 @@ def build_day_layers(
                 fixed_intervals.append((ls, le_m))
 
     # Layer 7: Free slots between wake_m and sleep_m (Health guard: never touches sleep, meals, or get-ready)
-    free_slots = subtract_intervals((wake_m, sleep_m), fixed_intervals)
+    # On the student's own wheel nothing is drawn for sleep or meals, but a task that has no time yet is still put in
+    # a sensible daytime window (06:00-22:00). A time the student chooses is never limited to it.
+    free_slots = subtract_intervals((360, 1320) if bare else (wake_m, sleep_m), fixed_intervals)
     total_free_mins = sum(e - s for s, e in free_slots)
 
     return {
@@ -369,6 +394,7 @@ def build_day_layers(
         "wake_min": wake_m,
         "sleep_min": sleep_m,
         "routine_saved": routine_saved,
+        "bare": bare,
         "meal_ends": meal_ends,
         "is_holiday": is_holiday,
         "is_weekend": is_weekend,
@@ -378,7 +404,7 @@ def build_day_layers(
         "fixed_blocks": sorted(blocks, key=lambda b: (b.start_min, b.end_min)),
         "free_slots": free_slots,
         "total_free_minutes": total_free_mins,
-        "health_warning": total_free_mins < 60,
+        "health_warning": total_free_mins < 60 and not bare,
     }
 
 
@@ -432,6 +458,21 @@ def prefer_study_slots(
         return (-(overlap * 2 + min(sl[1] - sl[0], 120)), sl[0])
 
     return sorted(out, key=score)
+
+
+def _bed_for(day_info: dict[str, Any]) -> int:
+    """Bedtime used for the wind-down rule. On the student's own wheel there is no bedtime, so nothing is trimmed."""
+    return 10_000 if day_info.get("bare") else int(day_info.get("sleep_min", 1350))
+
+
+def usable_study_minutes(day_info: dict[str, Any], best_time: str, min_block: int = 25, after_min: Optional[int] = None) -> int:
+    """Minutes of a day that real study can use: free time minus the rest after meals and the wind-down before bed,
+    without slivers too short to start a task. after_min (today only) leaves out what has already passed."""
+    slots = list(day_info["free_slots"])
+    if after_min is not None:
+        slots = _subtract_from_slots(slots, [(0, after_min)])
+    usable = prefer_study_slots(slots, best_time, day_info.get("meal_ends", []), _bed_for(day_info), min_block)
+    return sum(b - a for a, b in usable)
 
 
 def _tid(task: dict[str, Any]) -> Any:
@@ -565,7 +606,7 @@ def fill_free_slots_with_tasks(
     full_slots = _subtract_from_slots(list(day_info["free_slots"]), done_iv)
     slots = full_slots
     if best_time:
-        slots = prefer_study_slots(full_slots, best_time, day_info.get("meal_ends", []), int(day_info.get("sleep_min", 1350)), min_block_minutes)
+        slots = prefer_study_slots(full_slots, best_time, day_info.get("meal_ends", []), _bed_for(day_info), min_block_minutes)
 
     def budget(sl: list[tuple[int, int]], already_used: int) -> tuple[int, int]:
         total = sum(b - a for a, b in sl)
@@ -600,9 +641,7 @@ def fill_free_slots_with_tasks(
     if reserved_buffer > 0 and full_slots:
         taken = [(x.start_min, x.end_min) for x in final_blocks] + ([(0, now_min)] if now_min is not None else [])
         left = [g for g in _subtract_from_slots(sorted(full_slots), sorted(taken)) if g[1] - g[0] >= 15]
-        if left:
-            g_s, g_e = left[-1]
-            blocks.append(TimeBlock(g_s, min(g_e, g_s + reserved_buffer), "Buffer (overrun / recovery)", "L7_buffer"))
+        # (the spare time stays reserved in the budget but is no longer drawn as a block: the wheel shows only what the student added)
 
     overload_warning = len(final_unplaced) > 0 and day_info["total_free_minutes"] < cap_mins
     return {

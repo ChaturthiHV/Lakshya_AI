@@ -30,6 +30,7 @@ from ..models import (
     StudentSavedJD,
     StudentSkillState,
     StudentSubjectState,
+    Subject,
     SubjectSkillMap,
     TaskItem,
     User,
@@ -185,6 +186,48 @@ class MockAnswerReq(BaseModel):
     prompt: str
     skills: list[str]
     answer: str
+
+
+def _subject_skill_map(db: Session, prof: StudentProfile, skill_rows: list[dict]) -> list[dict]:
+    """Subject -> skill mapping for the student's own subjects (scheme, branch, semester, chosen electives)."""
+    q = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published")
+    if prof.scheme_id:
+        q = q.filter(Subject.scheme_id == prof.scheme_id)
+    if prof.branch_id:
+        q = q.filter(Subject.branch_id == prof.branch_id)
+    if prof.semester:
+        q = q.filter(Subject.semester == prof.semester)
+    subjects = q.order_by(Subject.code).all()
+    electives = set(prof.elective_subject_ids or [])
+    subjects = [s for s in subjects if not s.is_elective or s.id in electives]
+    if not subjects:
+        return []
+    by_skill = {r["id"]: r for r in skill_rows}
+    maps = db.query(SubjectSkillMap).filter(
+        SubjectSkillMap.subject_id.in_([s.id for s in subjects]), SubjectSkillMap.is_deleted == False
+    ).all()
+    per_subject: dict[int, list[dict]] = {}
+    for m in maps:
+        sk = by_skill.get(m.skill_id)
+        if not sk:
+            continue
+        per_subject.setdefault(m.subject_id, []).append({
+            "skill_id": sk["id"],
+            "skill_name": sk["name"],
+            "suggested_level": m.suggested_level,
+            "status": sk["status"],
+            "is_verified": sk["is_verified"],
+        })
+    return [
+        {
+            "subject_id": s.id,
+            "code": s.code,
+            "name": s.name,
+            "semester": s.semester,
+            "skills": sorted(per_subject.get(s.id, []), key=lambda x: x["skill_name"]),
+        }
+        for s in subjects
+    ]
 
 
 @router.get("/skills")
@@ -344,6 +387,14 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
         extra_topics_by_skill=extra_topics_by_skill,
     )
 
+    subject_map = _subject_skill_map(db, prof, skill_rows)
+    subjects_by_skill: dict[int, list[str]] = {}
+    for sm in subject_map:
+        for sk in sm["skills"]:
+            subjects_by_skill.setdefault(sk["skill_id"], []).append(f"{sm['code']}: {sm['name']}")
+    for r in skill_rows:
+        r["subjects"] = subjects_by_skill.get(r["id"], [])
+
     pending_skills = [
         {"id": s.id, "name": s.name, "category": s.category, "status": s.status}
         for s in db.query(Skill).filter(Skill.is_deleted == False, Skill.status == "Draft").all()
@@ -357,6 +408,7 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
         "levels": SKILL_LEVELS,
         "selected_goal_ids": selected_goal_ids,
         "skills": skill_rows,
+        "subject_skill_map": subject_map,
         "goal_gap": goal_gap,
         "goal_gaps": goal_gaps,
         "pending_requests": {"skills": pending_skills, "goals": pending_goals},

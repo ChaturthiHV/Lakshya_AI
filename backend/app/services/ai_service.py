@@ -1013,10 +1013,13 @@ async def extract_calendar_events_with_ai(
         return []
     prompt = (
         "Extract academic calendar events from this document/image. Return JSON: "
-        "{\"events\": [{\"title\": \"...\", \"event_type\": \"holiday|submission|internal test|theory exam|practical exam|lab exam|semester start or end|project review|fest|special working day|other\", \"start_date\": \"YYYY-MM-DD\", \"end_date\": \"YYYY-MM-DD\", \"subject_code\": null, \"starred\": false, \"confidence\": \"high|low\"}]}.\n"
-        "IMPORTANT: this calendar marks the commencement of classes with an asterisk (*). Start from that row "
+        "{\"events\": [{\"title\": \"...\", \"event_type\": \"holiday|submission|internal test|theory exam|practical exam|lab exam|semester start or end|project review|fest|special working day|other\", \"start_date\": \"YYYY-MM-DD\", \"end_date\": \"YYYY-MM-DD\", \"subject_code\": null, \"starred\": false, \"holiday_marked\": false, \"confidence\": \"high|low\"}]}.\n"
+        "IMPORTANT: find the row for the commencement of classes. Start from that row "
         "(set starred=true on it, title 'Commencement of classes') and list everything after it up to the LAST WORKING DAY: "
         "holidays (each date or range), CIE / internal tests, assignment submissions, project reviews, fests, special working days. "
+        "HOLIDAY RULE: any row whose date carries an asterisk (*), is printed in bold, or is followed by the tag [BOLD] is a HOLIDAY. "
+        "For those rows set event_type='holiday' and holiday_marked=true (except the commencement and last-working-day rows, which keep their own type). "
+        "Remove the * and the [BOLD] tag from the title. "
         "Always include a row titled 'Last working day'. Exam rows after the last working day may be included. "
         "Do NOT include anything dated before the commencement of classes. Use real dates from the document; never invent any.\n"
         f"{_SCAN_HINT}\n"
