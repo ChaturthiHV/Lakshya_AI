@@ -83,6 +83,38 @@ export function CalendarPage() {
   const [uploading, setUploading] = useState(false)
   const [editing, setEditing] = useState(null) // saved event being edited
   const [showAll, setShowAll] = useState(false)
+  const [advisor, setAdvisor] = useState(null)
+  const [advisorBusy, setAdvisorBusy] = useState(false)
+  const [applyingId, setApplyingId] = useState('')
+
+  const loadAdvisor = async (force = false) => {
+    setAdvisorBusy(true)
+    try {
+      const res = await api('/api/student/planning/calendar/ai-suggestions', { method: force ? 'POST' : 'GET' })
+      setAdvisor(res)
+    } catch {
+      /* optional advisor */
+    } finally {
+      setAdvisorBusy(false)
+    }
+  }
+
+  const applySuggestion = async (s) => {
+    if (!s.action_type) return
+    setApplyingId(s.id)
+    try {
+      const res = await api('/api/student/planning/calendar/ai-suggestions/apply', {
+        method: 'POST',
+        body: { action_type: s.action_type, action_payload: s.action_payload || {} },
+      })
+      toast(res.note || 'Suggestion applied!')
+      await Promise.all([load(), loadAdvisor(false)])
+    } catch (err) {
+      toast(err.message)
+    } finally {
+      setApplyingId('')
+    }
+  }
 
   const load = async () => {
     if (!user) return
@@ -91,6 +123,7 @@ export function CalendarPage() {
 
   useEffect(() => {
     load()
+    if (user) loadAdvisor(false)
   }, [user])
 
   const events = useMemo(() => {
@@ -357,6 +390,53 @@ export function CalendarPage() {
         </div>
 
         <div className="grid gap-6">
+          <div className="card grid gap-3" style={{ borderLeft: '6px solid var(--ac)' }}>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="mb-0">AI Calendar Advisor</h3>
+                <small className="mut">Analyzes your exams, weak subjects, drives, sleep, commute & overload</small>
+              </div>
+              <button type="button" className="btn s g" disabled={advisorBusy} onClick={() => loadAdvisor(true)}>
+                {advisorBusy ? 'Checking...' : 'Refresh'}
+              </button>
+            </div>
+            {!advisor ? (
+              <small className="mut">{advisorBusy ? 'Scanning your calendar and workload...' : 'Tap Refresh to get personalized calendar suggestions.'}</small>
+            ) : (
+              <>
+                <p className="text-sm mb-0">{advisor.summary}</p>
+                {(advisor.problems || []).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {advisor.problems.map((p) => (
+                      <span key={p.id} className={`clean-chip ${p.severity === 'high' ? 'bad' : p.severity === 'medium' ? 'warn' : ''}`} title={p.detail}>
+                        {p.title}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="grid gap-2">
+                  {(advisor.suggestions || []).map((s) => (
+                    <div key={s.id} className="p-2.5 rounded-xl border-2 border-[var(--ln)] bg-[var(--pa)] grid gap-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <b className="text-sm">{s.title}</b>
+                        <span className={`clean-chip ${s.severity === 'high' ? 'bad' : s.severity === 'medium' ? 'warn' : 'ok'}`}>{s.category}</span>
+                      </div>
+                      <small className="mut">{s.reason}</small>
+                      {s.action_type && (
+                        <div>
+                          <button type="button" className="btn s" disabled={applyingId === s.id} onClick={() => applySuggestion(s)}>
+                            {applyingId === s.id ? 'Applying...' : s.action_label || 'Apply suggestion'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <small className="mut">{advisor.label}</small>
+              </>
+            )}
+          </div>
+
           <div className="card grid gap-2">
             <h3 className="mb-0">Coming up</h3>
             {!upcoming.length && (

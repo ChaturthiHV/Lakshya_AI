@@ -52,7 +52,7 @@ def parse_times(sentence: str) -> tuple[Optional[str], Optional[str]]:
         if mer2 and not mer1:
             mer1 = mer2 if h1 <= h2 or h2 == 12 else ("am" if mer2 == "pm" else "pm")
         a, b = _to_24h(h1, m1, mer1), _to_24h(h2, m2, mer2)
-        if b <= a:
+        if b <= a and not (a >= 18 * 60 and 0 < b < 240):
             b = a + 60
         return min_to_hhmm(a), min_to_hhmm(b)
     m = re.search(rf"(?:till|until|upto|up to|ends? at|ending at|extended to)\s*{_TIME}", s)
@@ -438,9 +438,13 @@ async def parse_new_task(text: str, today: date) -> dict[str, Any]:
     start, end = _valid_hhmm(parsed.get("start_time")), _valid_hhmm(parsed.get("end_time"))
     dur = parsed.get("duration_minutes")
     dur = int(dur) if isinstance(dur, (int, float)) and 5 <= dur <= 720 else (base["duration_minutes"] if not (start and end) else None)
-    if start and end and hhmm_to_min(end) <= hhmm_to_min(start):
-        end = None
     if start and end:
-        dur = hhmm_to_min(end) - hhmm_to_min(start)
+        sm, em = hhmm_to_min(start), hhmm_to_min(end)
+        if 0 < em < 240 and sm >= 18 * 60:
+            dur = (1440 - sm) + em
+        elif em <= sm:
+            end = None
+        else:
+            dur = em - sm
     kind = parsed.get("kind") if parsed.get("kind") in ("academic", "career", "learning") else base["kind"]
     return {"title": str(parsed["title"]).strip()[:220], "kind": kind, "date": d.isoformat(), "start_time": start, "end_time": end, "duration_minutes": dur or 60, "source": "ai"}

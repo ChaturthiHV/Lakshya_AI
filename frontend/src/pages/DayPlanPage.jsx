@@ -21,7 +21,16 @@ const toMin = (t) => {
   const [h, m] = String(t || '0:0').split(':')
   return Number(h) * 60 + Number(m || 0)
 }
-const hhmmOf = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+const hhmmOf = (m) => {
+  const n = ((Math.round(m) % 1440) + 1440) % 1440
+  return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`
+}
+const isValidWindow = (fromStr, toStr) => {
+  if (!fromStr || !toStr) return false
+  const f = toMin(fromStr)
+  const t = toMin(toStr)
+  return t > f || (f >= 18 * 60 && t > 0 && t < 240)
+}
 const fmtMin = (m) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}` : `${m}m`)
 const longDate = (s) => fromISO(s).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
 const shortDay = (s) => fromISO(s).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
@@ -99,6 +108,83 @@ export function DayPlanPage() {
   const [sel, setSel] = useState(null) // { kind: 'task', id } | { kind: 'free', start, end } | { kind: 'add' } | { kind: 'info', block }
   const [lastMove, setLastMove] = useState(null)
   const [rowTip, setRowTip] = useState(null) // hover card for the plan list
+  // Interactive "Which tasks?" adaptive rescheduler modal & Tell Lakshya per-task overrides
+  const [adaptivePrompt, setAdaptivePrompt] = useState(null)
+  const [taskChoices, setTaskChoices] = useState({})
+  const [previewChoices, setPreviewChoices] = useState({ keep: [], move: [], skip: [] })
+
+  const openAdaptiveModal = (promptData) => {
+    if (!promptData?.tasks?.length) return
+    const init = {}
+    promptData.tasks.forEach((t) => {
+      init[t.id] = {
+        action: t.recommended_action || (t.fits_today ? 'keep' : 'move_best_day'),
+        to_date: t.suggested_date || addDays(promptData.date_str, 1),
+        duration_minutes: Math.max(15, Math.floor((t.duration_minutes || 60) / 2 / 5) * 5),
+      }
+    })
+    setTaskChoices(init)
+    setAdaptivePrompt(promptData)
+  }
+
+  const askWhichTasks = async () => {
+    try {
+      const res = await api(`/api/student/planning/planner/adaptive-prompt/${dateStr}`)
+      if (res?.needed && res.tasks?.length) {
+        openAdaptiveModal(res)
+        return
+      }
+      // Even if day isn't overflowing, let the student choose which tasks to keep, move, shorten, or skip!
+      if (!dayTasks.length) {
+        toast('Add at least one task on this day first.')
+        return
+      }
+      openAdaptiveModal({
+        needed: true,
+        date_str: dateStr,
+        reason: `Choose which tasks to keep on ${relDay(dateStr, today)}, move to another day, shorten, or skip.`,
+        tasks: dayTasks.map((t) => ({
+          id: t.id,
+          title: t.title,
+          kind: t.kind,
+          duration_minutes: t.minutes,
+          fits_today: true,
+          current_slot: `${t.startH}-${t.endH}`,
+          recommended_action: 'keep',
+          suggested_date: addDays(dateStr, 1),
+        })),
+      })
+    } catch (ex) {
+      toast(ex.message)
+    }
+  }
+
+  const applyAdaptiveChoices = async () => {
+    if (!adaptivePrompt) return
+    setBusy('adaptive')
+    try {
+      const decisions = adaptivePrompt.tasks.map((t) => {
+        const c = taskChoices[t.id] || { action: 'keep' }
+        return {
+          task_id: t.id,
+          action: c.action,
+          to_date: c.action === 'move_date' ? c.to_date : undefined,
+          duration_minutes: c.action === 'shorten' ? Number(c.duration_minutes || 30) : undefined,
+        }
+      })
+      const res = await api('/api/student/planning/planner/adaptive-reschedule', {
+        method: 'POST',
+        body: { date_str: adaptivePrompt.date_str, decisions, horizon_days: 7 },
+      })
+      toast(res.why_changed)
+      setAdaptivePrompt(null)
+      load()
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setBusy('')
+    }
+  }
 
   const load = async () => {
     if (!user) return
@@ -237,10 +323,20 @@ export function DayPlanPage() {
     setPreview(null)
   }
 
-  const runPreview = async () => {
+  const runPreview = async (overrideChoices = previewChoices) => {
     setBusy('preview')
     try {
-      setPreview(await api('/api/student/planning/planner/preview', { method: 'POST', body: { changes } }))
+      setPreview(
+        await api('/api/student/planning/planner/preview', {
+          method: 'POST',
+          body: {
+            changes,
+            keep_task_ids: overrideChoices.keep,
+            move_task_ids: overrideChoices.move,
+            skip_task_ids: overrideChoices.skip,
+          },
+        }),
+      )
     } catch (ex) {
       toast(ex.message)
     } finally {
@@ -248,13 +344,35 @@ export function DayPlanPage() {
     }
   }
 
+  const setPreviewTaskRole = (taskId, role) => {
+    const next = {
+      keep: previewChoices.keep.filter((x) => x !== taskId),
+      move: previewChoices.move.filter((x) => x !== taskId),
+      skip: previewChoices.skip.filter((x) => x !== taskId),
+    }
+    if (role === 'keep') next.keep.push(taskId)
+    else if (role === 'move') next.move.push(taskId)
+    else if (role === 'skip') next.skip.push(taskId)
+    setPreviewChoices(next)
+    runPreview(next)
+  }
+
   const apply = async () => {
     setBusy('apply')
     try {
-      const res = await api('/api/student/planning/planner/apply', { method: 'POST', body: { changes } })
+      const res = await api('/api/student/planning/planner/apply', {
+        method: 'POST',
+        body: {
+          changes,
+          keep_task_ids: previewChoices.keep,
+          move_task_ids: previewChoices.move,
+          skip_task_ids: previewChoices.skip,
+        },
+      })
       toast(res.why_changed)
       setChanges(null)
       setPreview(null)
+      setPreviewChoices({ keep: [], move: [], skip: [] })
       setSay('')
       if (res.first_date) setDateStr(res.first_date)
       else load()
@@ -287,6 +405,7 @@ export function DayPlanPage() {
     try {
       const res = await api(`/api/student/planning/tasks/${taskId}/extend`, { method: 'POST', body: { extra_minutes: minutes, side } })
       toast(res.note)
+      if (res.adaptive_prompt?.needed) openAdaptiveModal(res.adaptive_prompt)
     } catch (ex) {
       toast(ex.message)
     }
@@ -321,6 +440,7 @@ export function DayPlanPage() {
       setLastMove({ id: taskId, previous: res.previous })
       setSel({ kind: 'task', id: taskId })
       toast(res.note)
+      if (res.adaptive_prompt?.needed) openAdaptiveModal(res.adaptive_prompt)
     } catch (ex) {
       toast(ex.message)
     }
@@ -330,8 +450,9 @@ export function DayPlanPage() {
   // Panel under the wheel: rename / change the kind of a task, or delete it (the rest flows into the gap)
   const editTask = async (taskId, patch) => {
     try {
-      await api(`/api/student/planning/tasks/${taskId}`, { method: 'PUT', body: patch })
+      const res = await api(`/api/student/planning/tasks/${taskId}`, { method: 'PUT', body: patch })
       toast('Task updated')
+      if (res.adaptive_prompt?.needed) openAdaptiveModal(res.adaptive_prompt)
     } catch (ex) {
       toast(ex.message)
     }
@@ -426,6 +547,7 @@ export function DayPlanPage() {
       if (day !== dateStr) setDateStr(day)
       setSel({ kind: 'task', id: res.id })
       toast(res.note)
+      if (res.adaptive_prompt?.needed) openAdaptiveModal(res.adaptive_prompt)
     } catch (ex) {
       toast(ex.message)
     }
@@ -569,10 +691,23 @@ export function DayPlanPage() {
   const dayTasks = [...taskMap.values()].sort((a, b) => a.start - b.start)
   const otherBlocks = timeline.blocks.filter((b) => ['L3_travel', 'L4_classes', 'L5_calendar', 'L6_life'].includes(b.layer))
   const nowM = timeline.now_minutes
-  const freeRuns = timeline.blocks
-    .filter((b) => b.layer === 'L0_free' && (nowM == null || b.end_min > nowM))
-    .map((b) => ({ start: nowM != null ? Math.max(b.start_min, ceil5(nowM)) : b.start_min, end: b.end_min }))
-    .filter((r) => r.end - r.start >= 5)
+  const freeRuns = (() => {
+    const occ = timeline.blocks
+      .filter((b) => b.layer !== 'L0_free' && b.layer !== 'L2_latenight' && !b.non_blocking)
+      .map((b) => [b.start_min, b.end_min])
+      .sort((a, b) => a[0] - b[0])
+    const startB = nowM != null ? ceil5(nowM) : 360
+    const endB = timeline.routine_saved ? 1440 : 1320
+    const gaps = []
+    let cur = startB
+    for (const [os, oe] of occ) {
+      if (oe <= cur) continue
+      if (os > cur) gaps.push({ start: cur, end: os })
+      cur = Math.max(cur, ceil5(oe))
+    }
+    if (endB > cur) gaps.push({ start: cur, end: endB })
+    return gaps.filter((r) => r.end - r.start >= 5)
+  })()
   const maxFree = freeRuns.reduce((m, r) => Math.max(m, r.end - r.start), 0)
   const pullable = dateStr === today && !timeline.unplaced_tasks.length && maxFree >= 20 ? tomorrowTasks.filter((t) => t.minutes <= maxFree).slice(0, 2) : []
   const unfinishedPast = dateStr < today ? dayTasks.filter((t) => t.status !== 'done').map((t) => t.id) : []
@@ -615,7 +750,7 @@ export function DayPlanPage() {
       {/* Wheel first, controls beside it */}
       <div className="dp-split">
         <div className="dp-wheel">
-          <DayWheel timeline={timeline} selected={sel} onSelect={setSel} onMove={moveTaskOnWheel} onRoutineResize={resizeRoutine} onEmptyClick={(m) => setSel({ kind: 'free', start: m, end: Math.min(1440, m + 60) })} nowMin={timeline.now_minutes} />
+          <DayWheel timeline={timeline} selected={sel} onSelect={setSel} onMove={moveTaskOnWheel} onExtend={extendTask} onRoutineResize={resizeRoutine} onEmptyClick={(m) => setSel({ kind: 'free', start: m, end: Math.min(1440, m + 60) })} nowMin={timeline.now_minutes} />
         </div>
 
         <div className="dp-side">
@@ -630,7 +765,14 @@ export function DayPlanPage() {
             </div>
           )}
 
-          {timeline.overload_warning && <div className="alert text-sm font-semibold">This day is tight. Move something to tomorrow, or tell Lakshya what is going on.</div>}
+          {timeline.overload_warning && (
+            <div className="alert flex flex-wrap items-center justify-between gap-2 text-sm font-semibold">
+              <span>This day is tight. Choose which tasks to keep or move.</span>
+              <button type="button" className="btn s" onClick={askWhichTasks}>
+                Choose tasks
+              </button>
+            </div>
+          )}
 
           {routineData && (
             <details className="card" open={!Object.values(routineData.profiles || {}).some((x) => x.saved)}>
@@ -686,6 +828,11 @@ export function DayPlanPage() {
             <div className="flex items-center justify-between gap-2">
               <b className="text-sm">{dateStr === today ? "Today's plan" : `Plan for ${relDay(dateStr, today)}`}</b>
               <span className="flex flex-wrap gap-1.5">
+                {dayTasks.length > 0 && (
+                  <button type="button" className="btn s g" onClick={askWhichTasks} title="Choose which tasks to keep today, move, shorten, or skip">
+                    Reschedule
+                  </button>
+                )}
                 <button type="button" className="btn s g" onClick={() => clearTasks(false)} disabled={!dayTasks.length}>
                   Clear day
                 </button>
@@ -735,6 +882,8 @@ export function DayPlanPage() {
                       <small className="mut">
                         {t.startH} – {t.endH} · {fmtMin(t.minutes)}
                         {live ? ' · now' : ''}
+                        {t.blk?.continued_from_prev_day ? ' · continued from yesterday' : ''}
+                        {t.blk?.continues_past_midnight && t.blk?.continues_until_hhmm ? ` · continues till ${t.blk.continues_until_hhmm}` : ''}
                         {t.source === 'ai_break' ? ' · class break' : t.source === 'ai' ? ' · AI' : ''}
                       </small>
                     </div>
@@ -917,6 +1066,26 @@ export function DayPlanPage() {
                       </div>
                     )}
 
+                    {(preview.candidate_tasks || []).length > 0 && (
+                      <div className="grid gap-1.5 pt-2 border-t border-dashed border-[var(--ln)]">
+                        <small className="font-bold uppercase tracking-wide mut">Which tasks should stay or move?</small>
+                        {preview.candidate_tasks.slice(0, 8).map((ct) => {
+                          const role = previewChoices.keep.includes(ct.id) ? 'keep' : previewChoices.move.includes(ct.id) ? 'move' : previewChoices.skip.includes(ct.id) ? 'skip' : 'auto'
+                          return (
+                            <div key={ct.id} className="flex items-center justify-between gap-2 text-xs">
+                              <span className="truncate font-semibold">{ct.title} ({shortDay(ct.scheduled_date)})</span>
+                              <select className="w-auto text-xs" value={role} onChange={(e) => setPreviewTaskRole(ct.id, e.target.value)} aria-label={`Action for ${ct.title}`}>
+                                <option value="auto">Auto</option>
+                                <option value="keep">Keep on {shortDay(ct.scheduled_date)}</option>
+                                <option value="move">Move to another day</option>
+                                <option value="skip">Skip</option>
+                              </select>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+
                     {!preview.day_impacts.length && !preview.moved_tasks.some((m) => m.moved) && (
                       <small className="mut">Nothing in your plan is affected.</small>
                     )}
@@ -1040,6 +1209,67 @@ export function DayPlanPage() {
         )}
       </Modal>
 
+      <Modal open={!!adaptivePrompt} onClose={() => setAdaptivePrompt(null)} title="Which tasks should we keep or reschedule?">
+        {adaptivePrompt && (
+          <div className="grid gap-3">
+            <div className="p-2.5 rounded-xl border-2 border-[var(--bd)] bg-[var(--bg)] text-sm">
+              <b>{adaptivePrompt.reason}</b>
+              <small className="block mut mt-1">Pick what to do with each task, then apply. You can always undo.</small>
+            </div>
+            <div className="grid gap-2 max-h-[52vh] overflow-auto pr-1">
+              {adaptivePrompt.tasks.map((t) => {
+                const c = taskChoices[t.id] || { action: 'keep', to_date: addDays(adaptivePrompt.date_str, 1), duration_minutes: 30 }
+                const patchChoice = (patch) => setTaskChoices((prev) => ({ ...prev, [t.id]: { ...c, ...patch } }))
+                return (
+                  <div key={t.id} className="p-2.5 rounded-xl border-2 border-[var(--ln)] bg-[var(--pa)] grid gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <b className="text-sm block truncate">{t.title}</b>
+                        <small className="mut">
+                          {fmtMin(t.duration_minutes)}
+                          {t.current_slot ? ` · ${t.current_slot}` : ' · does not fit today'}
+                          {t.hard_deadline ? ` · due ${shortDay(t.hard_deadline)}` : ''}
+                          {t.is_newly_changed ? ' · just changed' : ''}
+                        </small>
+                      </div>
+                      <span className={`clean-chip ${t.fits_today ? 'ok' : 'bad'}`}>
+                        {t.fits_today ? 'Fits today' : 'Needs space'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <select className="w-auto text-xs" value={c.action} onChange={(e) => patchChoice({ action: e.target.value })} aria-label={`Decision for ${t.title}`}>
+                        <option value="keep">Keep on {relDay(adaptivePrompt.date_str, today)}</option>
+                        <option value="move_best_day">Move to best free day ({t.suggested_date ? shortDay(t.suggested_date) : 'auto'})</option>
+                        <option value="move_date">Move to specific day</option>
+                        <option value="shorten">Shorten duration</option>
+                        <option value="skip">Skip task</option>
+                      </select>
+                      {c.action === 'move_date' && (
+                        <input type="date" value={c.to_date || addDays(adaptivePrompt.date_str, 1)} min={today} onChange={(e) => patchChoice({ to_date: e.target.value })} style={{ width: 140 }} />
+                      )}
+                      {c.action === 'shorten' && (
+                        <label className="flex items-center gap-1">
+                          New min:
+                          <input type="number" min="15" max={t.duration_minutes} step="5" value={c.duration_minutes || 30} onChange={(e) => patchChoice({ duration_minutes: e.target.value })} style={{ width: 68 }} />
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" className="btn s g" onClick={() => setAdaptivePrompt(null)}>
+                Leave as is
+              </button>
+              <button type="button" className="btn s" disabled={busy === 'adaptive'} onClick={applyAdaptiveChoices}>
+                {busy === 'adaptive' ? 'Rescheduling...' : 'Apply choices & reschedule'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
     </div>
   )
 }
@@ -1126,12 +1356,19 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
   // first free stretch after this task that is long enough for all of it
   const laterSlot = (() => {
     if (!task) return null
-    for (const b of timeline.blocks) {
-      if (b.layer !== 'L0_free' || b.end_min <= task.end) continue
-      if (nowM != null && b.end_min <= nowM) continue
-      const s = ceil5(Math.max(b.start_min, task.end, nowM ?? 0))
-      if (b.end_min - s >= task.minutes) return { s, e: s + task.minutes }
+    const occupied = timeline.blocks
+      .filter((b) => b.layer !== 'L0_free' && b.layer !== 'L2_latenight' && !b.non_blocking)
+      .map((b) => [b.start_min, b.end_min])
+      .sort((a, b) => a[0] - b[0])
+    const startBound = Math.max(task.end, nowM ?? 0)
+    const endBound = timeline.routine_saved ? 1440 : 1320
+    let cur = ceil5(startBound)
+    for (const [os, oe] of occupied) {
+      if (oe <= cur) continue
+      if (os - cur >= task.minutes) return { s: cur, e: cur + task.minutes }
+      cur = Math.max(cur, ceil5(oe))
     }
+    if (endBound - cur >= task.minutes) return { s: cur, e: cur + task.minutes }
     return null
   })()
 
@@ -1255,7 +1492,10 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
         <input type="date" value={taskDate} onChange={(e) => setTaskDate(e.target.value)} />
       </label>
       {timeRow}
-      <button type="button" className="btn" disabled={!title.trim() || !from || !to || toMin(to) <= toMin(from)} onClick={() => { onAdd({ title: title.trim(), kind, start: toMin(from), end: toMin(to), date: taskDate }); setSay(''); setHeard('') }}>
+      {from && to && toMin(to) <= toMin(from) && isValidWindow(from, to) && (
+        <small className="mut">Crosses midnight: continues 00:00 – {to} tomorrow (up to bedtime).</small>
+      )}
+      <button type="button" className="btn" disabled={!title.trim() || !isValidWindow(from, to)} onClick={() => { onAdd({ title: title.trim(), kind, start: toMin(from), end: toMin(to), date: taskDate }); setSay(''); setHeard('') }}>
         Add, {from || '--:--'} to {to || '--:--'}
       </button>
       <small className="mut">Other tasks move around it: later if they were in the way, earlier if there is room.</small>
@@ -1279,6 +1519,8 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
             <small className="mut">
               {block.start_hhmm} – {task.endH} · {fmtMin(task.minutes)}
               {task.fixed ? ' · set by you' : ' · timed by Lakshya'}
+              {block.continued_from_prev_day ? ' · continued from yesterday' : ''}
+              {block.continues_past_midnight && block.continues_until_hhmm ? ` · continues till ${block.continues_until_hhmm} tomorrow` : ''}
               {block.task_source === 'ai_break' ? ' · skill in your class break' : block.task_source === 'ai' ? ' · planned by AI' : ''}
             </small>
           </div>
@@ -1437,7 +1679,7 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
               <div className="grid gap-2 mt-2">
                 {timeRow}
                 <div className="flex flex-wrap gap-1.5">
-                  <button type="button" className="btn s" disabled={!from || !to || toMin(to) <= toMin(from)} onClick={() => onMove(task.id, toMin(from), toMin(to))}>
+                  <button type="button" className="btn s" disabled={!isValidWindow(from, to)} onClick={() => onMove(task.id, toMin(from), toMin(to))}>
                     Set this time
                   </button>
                   {task.fixed && (
@@ -1599,6 +1841,67 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
           </button>
         </div>
       )}
+      <Modal open={!!adaptivePrompt} onClose={() => setAdaptivePrompt(null)} title="Which tasks should we keep or reschedule?">
+        {adaptivePrompt && (
+          <div className="grid gap-3">
+            <div className="p-2.5 rounded-xl border-2 border-[var(--bd)] bg-[var(--bg)] text-sm">
+              <b>{adaptivePrompt.reason}</b>
+              <small className="block mut mt-1">Pick what to do with each task, then apply. You can always undo.</small>
+            </div>
+            <div className="grid gap-2 max-h-[52vh] overflow-auto pr-1">
+              {adaptivePrompt.tasks.map((t) => {
+                const c = taskChoices[t.id] || { action: 'keep', to_date: addDays(adaptivePrompt.date_str, 1), duration_minutes: 30 }
+                const patchChoice = (patch) => setTaskChoices((prev) => ({ ...prev, [t.id]: { ...c, ...patch } }))
+                return (
+                  <div key={t.id} className="p-2.5 rounded-xl border-2 border-[var(--ln)] bg-[var(--pa)] grid gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <b className="text-sm block truncate">{t.title}</b>
+                        <small className="mut">
+                          {fmtMin(t.duration_minutes)}
+                          {t.current_slot ? ` · ${t.current_slot}` : ' · does not fit today'}
+                          {t.hard_deadline ? ` · due ${shortDay(t.hard_deadline)}` : ''}
+                          {t.is_newly_changed ? ' · just changed' : ''}
+                        </small>
+                      </div>
+                      <span className={`clean-chip ${t.fits_today ? 'ok' : 'bad'}`}>
+                        {t.fits_today ? 'Fits today' : 'Needs space'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <select className="w-auto text-xs" value={c.action} onChange={(e) => patchChoice({ action: e.target.value })} aria-label={`Decision for ${t.title}`}>
+                        <option value="keep">Keep on {relDay(adaptivePrompt.date_str, today)}</option>
+                        <option value="move_best_day">Move to best free day ({t.suggested_date ? shortDay(t.suggested_date) : 'auto'})</option>
+                        <option value="move_date">Move to specific day</option>
+                        <option value="shorten">Shorten duration</option>
+                        <option value="skip">Skip task</option>
+                      </select>
+                      {c.action === 'move_date' && (
+                        <input type="date" value={c.to_date || addDays(adaptivePrompt.date_str, 1)} min={today} onChange={(e) => patchChoice({ to_date: e.target.value })} style={{ width: 140 }} />
+                      )}
+                      {c.action === 'shorten' && (
+                        <label className="flex items-center gap-1">
+                          New min:
+                          <input type="number" min="15" max={t.duration_minutes} step="5" value={c.duration_minutes || 30} onChange={(e) => patchChoice({ duration_minutes: e.target.value })} style={{ width: 68 }} />
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" className="btn s g" onClick={() => setAdaptivePrompt(null)}>
+                Leave as is
+              </button>
+              <button type="button" className="btn s" disabled={busy === 'adaptive'} onClick={applyAdaptiveChoices}>
+                {busy === 'adaptive' ? 'Rescheduling...' : 'Apply choices & reschedule'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
     </div>
   )
 }

@@ -322,8 +322,10 @@ def build_day_layers(
                 if not bare:
                     blocks.append(TimeBlock(wake_m, sleep_m, f"Holiday: {ev['title']}", "L5_calendar", {"non_blocking": True, "event_id": ev.get("id"), "event_scope": ev.get("scope")}))
             elif etype in ("theory exam", "practical exam", "lab exam", "internal test"):
-                blocks.append(TimeBlock(540, 720, f"{etype.title()}: {ev['title']}", "L5_calendar", {"event_id": ev.get("id"), "event_scope": ev.get("scope")}))
-                fixed_intervals.append((540, 720))
+                is_window = (ev.get("end_date") or ev["start_date"]) > ev["start_date"]
+                if not (is_window and target_date.weekday() == 6):
+                    blocks.append(TimeBlock(540, 720, f"{etype.title()}: {ev['title']}", "L5_calendar", {"event_id": ev.get("id"), "event_scope": ev.get("scope")}))
+                    fixed_intervals.append((540, 720))
 
     # Layer 3 & 4: Travel and Classes (only if not holiday and not weekend, unless special working day)
     special_working = any(
@@ -394,7 +396,12 @@ def build_day_layers(
     # Layer 7: Free slots between wake_m and sleep_m (Health guard: never touches sleep, meals, or get-ready)
     # On the student's own wheel nothing is drawn for sleep or meals, but a task that has no time yet is still put in
     # a sensible daytime window (06:00-22:00). A time the student chooses is never limited to it.
-    free_slots = subtract_intervals((360, 1320) if bare else (wake_m, sleep_m), fixed_intervals)
+    if bare:
+        free_slots = subtract_intervals((360, 1320), fixed_intervals)
+    elif late_bedtime and late_end > 0 and "Still awake (late night)" not in hidden:
+        free_slots = _subtract_from_slots([(0, late_end), (wake_m, sleep_m)], fixed_intervals)
+    else:
+        free_slots = subtract_intervals((wake_m, sleep_m), fixed_intervals)
     total_free_mins = sum(e - s for s, e in free_slots)
 
     return {
@@ -679,18 +686,58 @@ def preview_reschedule(
     existing_tasks: list[dict[str, Any]],
     max_study_hours: float = 4.5,
     buffer_minutes: int = 30,
+    best_time: Optional[str] = None,
+    session_minutes: int = 60,
+    break_minutes: int = 15,
+    minimum_plan_mode: bool = False,
+    today_str: Optional[str] = None,
+    now_min_today: Optional[int] = None,
+    keep_task_ids: Optional[set[int]] = None,
+    move_task_ids: Optional[set[int]] = None,
+    skip_task_ids: Optional[set[int]] = None,
 ) -> dict[str, Any]:
-    """Deterministic rescheduler preview (Rules 1-7 from PDF page 8)."""
+    """Adaptive deterministic rescheduler preview (Rules 1-7 from PDF page 8 + user task preferences)."""
     horizon_dates = [(start_date + timedelta(days=i)).isoformat() for i in range(days_horizon)]
+    keep_ids = keep_task_ids or set()
+    move_ids = move_task_ids or set()
+    skip_ids = skip_task_ids or set()
 
     kept_done_or_pinned: list[dict[str, Any]] = []
     displaced_pool: list[dict[str, Any]] = []
 
+    def _overlaps_fixed_blocks(task: dict[str, Any], d_info: Optional[dict[str, Any]]) -> bool:
+        if not d_info or not task.get("start_time") or not task.get("end_time"):
+            return True
+        ts, te = hhmm_to_min(task["start_time"]), hhmm_to_min(task["end_time"])
+        if te <= ts:
+            return True
+        for b in d_info.get("fixed_blocks", []):
+            if (b.meta or {}).get("non_blocking"):
+                continue
+            if ts < b.end_min and b.start_min < te:
+                return True
+        return False
+
     for task in existing_tasks:
-        if task.get("status") == "done" or task.get("pinned"):
+        tid = task.get("id")
+        if task.get("status") == "skipped" or (tid is not None and tid in skip_ids):
+            continue
+        if task.get("status") == "done":
             kept_done_or_pinned.append(task)
-        else:
-            displaced_pool.append(task)
+            continue
+        if tid is not None and tid in move_ids:
+            displaced_pool.append({**task, "pinned": False, "fixed": False, "start_time": None, "end_time": None})
+            continue
+        if task.get("pinned") or (tid is not None and tid in keep_ids):
+            kept_done_or_pinned.append({**task, "pinned": True})
+            continue
+        # If student fixed a time on the wheel and it doesn't collide with new blockers, keep it fixed in place!
+        if task.get("fixed") and task.get("start_time") and task.get("end_time"):
+            d_info = day_builders.get(task.get("scheduled_date") or "")
+            if not _overlaps_fixed_blocks(task, d_info):
+                kept_done_or_pinned.append(task)
+                continue
+        displaced_pool.append({**task, "fixed": False, "start_time": None, "end_time": None})
 
     # Sort displaced tasks by priority score descending + nearest hard deadline
     displaced_pool.sort(
@@ -709,18 +756,25 @@ def preview_reschedule(
         if not day_info or not remaining:
             continue
         pinned_today = [t for t in kept_done_or_pinned if t.get("scheduled_date") == d_str]
-        # Respect hard deadlines: do not place a task on a day past its hard_deadline
+        # Respect hard deadlines & explicit move_ids (don't put move_ids back on their original date)
         eligible_today = [
             t for t in remaining
-            if not t.get("hard_deadline") or d_str <= t["hard_deadline"]
+            if (not t.get("hard_deadline") or d_str <= t["hard_deadline"])
+            and not (t.get("id") in move_ids and d_str == t.get("scheduled_date"))
         ]
+        now_m = now_min_today if (today_str and d_str == today_str) else None
         result = fill_free_slots_with_tasks(
             day_info,
             pinned_today + eligible_today,
             max_study_hours=max_study_hours,
             buffer_minutes=buffer_minutes,
+            session_minutes=session_minutes,
+            break_minutes=break_minutes,
+            minimum_plan_mode=minimum_plan_mode,
+            now_min=now_m,
+            best_time=best_time,
         )
-        placed_ids = {t.get("id") or t["title"] for t in result["placed_tasks"] if not t.get("pinned") and t.get("status") != "done"}
+        placed_ids = {t.get("id") or t["title"] for t in result["placed_tasks"] if not t.get("pinned") and not t.get("fixed") and t.get("status") != "done"}
         for pt in result["placed_tasks"]:
             key = pt.get("id") or pt["title"]
             if key in placed_ids:

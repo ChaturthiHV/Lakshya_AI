@@ -35,8 +35,38 @@ const MODE = {
 export function AiPlanner({ today, toast, onChanged }) {
   const [days, setDays] = useState(7)
   const [plan, setPlan] = useState(null)
+  const [advice, setAdvice] = useState(null)
   const [busy, setBusy] = useState('')
   const [moved, setMoved] = useState([]) // alerts from the last saved plan: skill time that moved to another day
+
+  const loadAdvice = async () => {
+    setBusy('advice')
+    try {
+      setAdvice(await api('/api/student/planning/calendar/ai-suggestions', { method: 'POST' }))
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const applyAdvice = async (s) => {
+    if (!s.action_type) return
+    setBusy(s.id)
+    try {
+      const res = await api('/api/student/planning/calendar/ai-suggestions/apply', {
+        method: 'POST',
+        body: { action_type: s.action_type, action_payload: s.action_payload || {} },
+      })
+      toast(res.note || 'Suggestion applied')
+      onChanged?.()
+      loadAdvice()
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setBusy('')
+    }
+  }
 
   // a phone / desktop notification as well, when the student allowed them
   const notify = (alerts) => {
@@ -240,10 +270,36 @@ export function AiPlanner({ today, toast, onChanged }) {
         <button type="button" className="btn s" disabled={!!busy} onClick={fillBreaks} title="Puts a skill into every empty gap of 25 minutes or more between two classes">
           {busy === 'breaks' ? 'Filling...' : 'Fill my class breaks with skills'}
         </button>
+        <button type="button" className="btn s g" disabled={!!busy} onClick={loadAdvice}>
+          {busy === 'advice' ? 'Analyzing...' : advice ? 'Refresh problem advice' : 'Suggest better calendar'}
+        </button>
         <button type="button" className="btn s g" disabled={!!busy} onClick={clearAi}>
           Remove AI-planned tasks
         </button>
       </div>
+
+      {advice && (
+        <div className="grid gap-2 pt-2 border-t border-dashed border-[var(--ln)]">
+          <div className="flex items-center justify-between gap-2">
+            <b className="text-sm">Calendar advice for all your problems</b>
+            <button type="button" className="text-xs underline" onClick={() => setAdvice(null)}>Hide</button>
+          </div>
+          <small>{advice.summary}</small>
+          {(advice.suggestions || []).slice(0, 4).map((s) => (
+            <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--ln)] p-2 bg-[var(--pa)] text-xs">
+              <div className="min-w-0 flex-1">
+                <b className="block">{s.title}</b>
+                <span className="mut">{s.reason}</span>
+              </div>
+              {s.action_type && (
+                <button type="button" className="btn s shrink-0" disabled={!!busy} onClick={() => applyAdvice(s)}>
+                  {s.action_label || 'Apply'}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
