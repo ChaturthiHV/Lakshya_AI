@@ -917,196 +917,196 @@ export function DayPlanPage() {
           <details className="card">
             <summary className="font-bold cursor-pointer text-sm">Tell Lakshya what changed</summary>
             <div className="grid gap-3 mt-3">
-          <div className="grid gap-3">
-            <small className="mut">Busy, holiday, class extended, unwell... type it or say it, with timings. Lakshya will reschedule around it.</small>
+              <div className="grid gap-3">
+                <small className="mut">Busy, holiday, class extended, unwell... type it or say it, with timings. Lakshya will reschedule around it.</small>
 
-            <div className="grid gap-2">
-              <textarea rows={3} value={say} onChange={(e) => setSay(e.target.value)} placeholder='e.g. "I am busy tomorrow 2 to 6, and DBMS class got extended till 5 pm today"' />
-              <div className="flex flex-wrap gap-2 items-center">
-                <button
-                  type="button"
-                  className={`btn s ${listening ? '' : 'g'}`}
-                  onClick={startListening}
-                  title={SR ? 'Speak' : 'Voice is not supported in this browser'}
-                >
-                  {listening ? '● Listening... tap to stop' : <><Icon name="mic" /> Speak</>}
-                </button>
-                <select className="w-auto text-sm" value={lang} onChange={(e) => setLang(e.target.value)} disabled={listening} aria-label="Speaking language">
-                  {LANGS.map(([code, name]) => (
-                    <option key={code} value={code}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-                <button type="button" className="btn s ml-auto" disabled={busy === 'interpret' || say.trim().length < 3} onClick={() => understand()}>
-                  {busy === 'interpret' ? 'Understanding...' : 'Understand'}
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {EXAMPLES.map((ex) => (
-                  <button key={ex} type="button" className="clean-chip cursor-pointer" onClick={() => setSay(ex)}>
-                    {ex}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {commands && (
-              <div className="grid gap-2 pt-3 border-t border-dashed border-[var(--ln)]">
-                <b className="text-sm">Tasks I will update</b>
-                {commands.map((c, i) => (
-                  <div key={`${c.task_id}-${c.action}`} className="flex items-center justify-between gap-2 rounded-xl border-2 border-[var(--ln)] p-2.5 bg-[var(--bg)] text-sm">
-                    <span>{commandLabel(c)}</span>
-                    <button type="button" className="btn s g" aria-label="Remove" onClick={() => setCommands(commands.length > 1 ? commands.filter((_, k) => k !== i) : null)}>
-                      <Icon name="x" size={14} />
+                <div className="grid gap-2">
+                  <textarea rows={3} value={say} onChange={(e) => setSay(e.target.value)} placeholder='e.g. "I am busy tomorrow 2 to 6, and DBMS class got extended till 5 pm today"' />
+                  <div className="flex flex-wrap gap-2 items-center">
+                    <button
+                      type="button"
+                      className={`btn s ${listening ? '' : 'g'}`}
+                      onClick={startListening}
+                      title={SR ? 'Speak' : 'Voice is not supported in this browser'}
+                    >
+                      {listening ? '● Listening... tap to stop' : <><Icon name="mic" /> Speak</>}
+                    </button>
+                    <select className="w-auto text-sm" value={lang} onChange={(e) => setLang(e.target.value)} disabled={listening} aria-label="Speaking language">
+                      {LANGS.map(([code, name]) => (
+                        <option key={code} value={code}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                    <button type="button" className="btn s ml-auto" disabled={busy === 'interpret' || say.trim().length < 3} onClick={() => understand()}>
+                      {busy === 'interpret' ? 'Understanding...' : 'Understand'}
                     </button>
                   </div>
-                ))}
-                <button type="button" className="btn s" disabled={busy === 'cmd'} onClick={applyCommands}>
-                  {busy === 'cmd' ? 'Updating...' : 'Do this'}
-                </button>
-              </div>
-            )}
-
-            {changes && (
-              <div className="grid gap-3 pt-3 border-t border-dashed border-[var(--ln)]">
-                <div className="flex items-center justify-between">
-                  <b className="text-sm">Here is what I understood</b>
-                  <small className="mut">{source === 'ai' ? 'AI-read' : 'Quick-read'} · edit if needed</small>
-                </div>
-
-                {changes.map((c, i) => (
-                  <div key={i} className="grid gap-2 rounded-xl border-2 border-[var(--ln)] p-3 bg-[var(--bg)]">
-                    <div className="grid grid-cols-[1fr_auto] gap-2">
-                      <select value={c.type} onChange={(e) => editChange(i, { type: e.target.value })}>
-                        {TYPES.map(([v, l]) => (
-                          <option key={v} value={v}>
-                            {l}
-                          </option>
-                        ))}
-                      </select>
-                      <button type="button" className="btn s g" onClick={() => { setChanges(changes.filter((_, k) => k !== i)); setPreview(null) }} aria-label="Remove">
-                        <Icon name="x" size={14} />
+                  <div className="flex flex-wrap gap-1.5">
+                    {EXAMPLES.map((ex) => (
+                      <button key={ex} type="button" className="clean-chip cursor-pointer" onClick={() => setSay(ex)}>
+                        {ex}
                       </button>
-                    </div>
-                    <input type="text" value={c.title} onChange={(e) => editChange(i, { title: e.target.value })} />
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="text-xs font-semibold">
-                        From
-                        <input type="date" value={c.start_date} onChange={(e) => editChange(i, { start_date: e.target.value, end_date: e.target.value > c.end_date ? e.target.value : c.end_date })} />
-                      </label>
-                      <label className="text-xs font-semibold">
-                        To
-                        <input type="date" min={c.start_date} value={c.end_date} onChange={(e) => editChange(i, { end_date: e.target.value })} />
-                      </label>
-                    </div>
-                    {c.type !== 'holiday' && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <label className="text-xs font-semibold">
-                          {c.type === 'class_extended' ? 'Normally ends' : 'Start'}
-                          <input type="time" value={c.start_time || ''} onChange={(e) => editChange(i, { start_time: e.target.value || null })} />
-                        </label>
-                        <label className="text-xs font-semibold">
-                          {c.type === 'class_extended' ? 'Now ends' : 'End'}
-                          <input type="time" value={c.end_time || ''} onChange={(e) => editChange(i, { end_time: e.target.value || null })} />
-                        </label>
-                      </div>
-                    )}
+                    ))}
                   </div>
-                ))}
-
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" className="btn s g" onClick={addManual}>
-                    + Add another
-                  </button>
-                  <button type="button" className="btn s ml-auto" disabled={!changes.length || busy === 'preview'} onClick={runPreview}>
-                    {busy === 'preview' ? 'Checking...' : 'See what changes'}
-                  </button>
                 </div>
 
-                {preview && (
-                  <div className="grid gap-3 rounded-xl border-2 border-[var(--bd)] p-3 bg-[var(--pa)]">
-                    <b className="text-sm">{preview.why_changed}</b>
-
-                    {preview.day_impacts.length > 0 && (
-                      <div className="grid gap-1">
-                        <small className="font-bold uppercase tracking-wide mut">Free time</small>
-                        {preview.day_impacts.map((d) => (
-                          <div key={d.date} className="flex justify-between text-sm gap-2">
-                            <span>{shortDay(d.date)}</span>
-                            <span>
-                              {fmtMin(d.free_before)} → <b>{fmtMin(d.free_after)}</b>
-                              {d.classes_before && !d.classes_after ? ' · no classes' : ''}
-                            </span>
-                          </div>
-                        ))}
+                {commands && (
+                  <div className="grid gap-2 pt-3 border-t border-dashed border-[var(--ln)]">
+                    <b className="text-sm">Tasks I will update</b>
+                    {commands.map((c, i) => (
+                      <div key={`${c.task_id}-${c.action}`} className="flex items-center justify-between gap-2 rounded-xl border-2 border-[var(--ln)] p-2.5 bg-[var(--bg)] text-sm">
+                        <span>{commandLabel(c)}</span>
+                        <button type="button" className="btn s g" aria-label="Remove" onClick={() => setCommands(commands.length > 1 ? commands.filter((_, k) => k !== i) : null)}>
+                          <Icon name="x" size={14} />
+                        </button>
                       </div>
-                    )}
-
-                    {preview.moved_tasks.filter((m) => m.moved).length > 0 && (
-                      <div className="grid gap-1">
-                        <small className="font-bold uppercase tracking-wide mut">Study tasks moved</small>
-                        {preview.moved_tasks
-                          .filter((m) => m.moved)
-                          .slice(0, 8)
-                          .map((m, i) => (
-                            <div key={i} className="flex justify-between text-sm gap-2">
-                              <span className="truncate">{m.title}</span>
-                              <span className="shrink-0 mut">
-                                {shortDay(m.from_date)} → <b>{shortDay(m.to_date)}</b> {m.start_time}
-                              </span>
-                            </div>
-                          ))}
-                      </div>
-                    )}
-
-                    {preview.unfit_tasks.length > 0 && (
-                      <div className="text-sm" style={{ color: 'var(--bad)' }}>
-                        {preview.unfit_tasks.length} task(s) cannot fit before their deadline: {preview.unfit_tasks.map((t) => t.title).join(', ')}
-                      </div>
-                    )}
-
-                    {(preview.candidate_tasks || []).length > 0 && (
-                      <div className="grid gap-1.5 pt-2 border-t border-dashed border-[var(--ln)]">
-                        <small className="font-bold uppercase tracking-wide mut">Which tasks should stay or move?</small>
-                        {preview.candidate_tasks.slice(0, 8).map((ct) => {
-                          const role = previewChoices.keep.includes(ct.id) ? 'keep' : previewChoices.move.includes(ct.id) ? 'move' : previewChoices.skip.includes(ct.id) ? 'skip' : 'auto'
-                          return (
-                            <div key={ct.id} className="flex items-center justify-between gap-2 text-xs">
-                              <span className="truncate font-semibold">{ct.title} ({shortDay(ct.scheduled_date)})</span>
-                              <select className="w-auto text-xs" value={role} onChange={(e) => setPreviewTaskRole(ct.id, e.target.value)} aria-label={`Action for ${ct.title}`}>
-                                <option value="auto">Auto</option>
-                                <option value="keep">Keep on {shortDay(ct.scheduled_date)}</option>
-                                <option value="move">Move to another day</option>
-                                <option value="skip">Skip</option>
-                              </select>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    )}
-
-                    {!preview.day_impacts.length && !preview.moved_tasks.some((m) => m.moved) && (
-                      <small className="mut">Nothing in your plan is affected.</small>
-                    )}
-
-                    <div className="flex gap-2 justify-end">
-                      <button type="button" className="btn s g" onClick={() => setPreview(null)}>
-                        Back
-                      </button>
-                      <button type="button" className="btn s" disabled={busy === 'apply'} onClick={apply}>
-                        {busy === 'apply' ? 'Applying...' : 'Apply and reschedule'}
-                      </button>
-                    </div>
+                    ))}
+                    <button type="button" className="btn s" disabled={busy === 'cmd'} onClick={applyCommands}>
+                      {busy === 'cmd' ? 'Updating...' : 'Do this'}
+                    </button>
                   </div>
                 )}
-              </div>
-            )}
 
-            <button type="button" className="text-xs font-bold underline justify-self-start" onClick={undoLast}>
-              Undo last change
-            </button>
-          </div>
+                {changes && (
+                  <div className="grid gap-3 pt-3 border-t border-dashed border-[var(--ln)]">
+                    <div className="flex items-center justify-between">
+                      <b className="text-sm">Here is what I understood</b>
+                      <small className="mut">{source === 'ai' ? 'AI-read' : 'Quick-read'} · edit if needed</small>
+                    </div>
+
+                    {changes.map((c, i) => (
+                      <div key={i} className="grid gap-2 rounded-xl border-2 border-[var(--ln)] p-3 bg-[var(--bg)]">
+                        <div className="grid grid-cols-[1fr_auto] gap-2">
+                          <select value={c.type} onChange={(e) => editChange(i, { type: e.target.value })}>
+                            {TYPES.map(([v, l]) => (
+                              <option key={v} value={v}>
+                                {l}
+                              </option>
+                            ))}
+                          </select>
+                          <button type="button" className="btn s g" onClick={() => { setChanges(changes.filter((_, k) => k !== i)); setPreview(null) }} aria-label="Remove">
+                            <Icon name="x" size={14} />
+                          </button>
+                        </div>
+                        <input type="text" value={c.title} onChange={(e) => editChange(i, { title: e.target.value })} />
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="text-xs font-semibold">
+                            From
+                            <input type="date" value={c.start_date} onChange={(e) => editChange(i, { start_date: e.target.value, end_date: e.target.value > c.end_date ? e.target.value : c.end_date })} />
+                          </label>
+                          <label className="text-xs font-semibold">
+                            To
+                            <input type="date" min={c.start_date} value={c.end_date} onChange={(e) => editChange(i, { end_date: e.target.value })} />
+                          </label>
+                        </div>
+                        {c.type !== 'holiday' && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="text-xs font-semibold">
+                              {c.type === 'class_extended' ? 'Normally ends' : 'Start'}
+                              <input type="time" value={c.start_time || ''} onChange={(e) => editChange(i, { start_time: e.target.value || null })} />
+                            </label>
+                            <label className="text-xs font-semibold">
+                              {c.type === 'class_extended' ? 'Now ends' : 'End'}
+                              <input type="time" value={c.end_time || ''} onChange={(e) => editChange(i, { end_time: e.target.value || null })} />
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className="btn s g" onClick={addManual}>
+                        + Add another
+                      </button>
+                      <button type="button" className="btn s ml-auto" disabled={!changes.length || busy === 'preview'} onClick={runPreview}>
+                        {busy === 'preview' ? 'Checking...' : 'See what changes'}
+                      </button>
+                    </div>
+
+                    {preview && (
+                      <div className="grid gap-3 rounded-xl border-2 border-[var(--bd)] p-3 bg-[var(--pa)]">
+                        <b className="text-sm">{preview.why_changed}</b>
+
+                        {preview.day_impacts.length > 0 && (
+                          <div className="grid gap-1">
+                            <small className="font-bold uppercase tracking-wide mut">Free time</small>
+                            {preview.day_impacts.map((d) => (
+                              <div key={d.date} className="flex justify-between text-sm gap-2">
+                                <span>{shortDay(d.date)}</span>
+                                <span>
+                                  {fmtMin(d.free_before)} → <b>{fmtMin(d.free_after)}</b>
+                                  {d.classes_before && !d.classes_after ? ' · no classes' : ''}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {preview.moved_tasks.filter((m) => m.moved).length > 0 && (
+                          <div className="grid gap-1">
+                            <small className="font-bold uppercase tracking-wide mut">Study tasks moved</small>
+                            {preview.moved_tasks
+                              .filter((m) => m.moved)
+                              .slice(0, 8)
+                              .map((m, i) => (
+                                <div key={i} className="flex justify-between text-sm gap-2">
+                                  <span className="truncate">{m.title}</span>
+                                  <span className="shrink-0 mut">
+                                    {shortDay(m.from_date)} → <b>{shortDay(m.to_date)}</b> {m.start_time}
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        )}
+
+                        {preview.unfit_tasks.length > 0 && (
+                          <div className="text-sm" style={{ color: 'var(--bad)' }}>
+                            {preview.unfit_tasks.length} task(s) cannot fit before their deadline: {preview.unfit_tasks.map((t) => t.title).join(', ')}
+                          </div>
+                        )}
+
+                        {(preview.candidate_tasks || []).length > 0 && (
+                          <div className="grid gap-1.5 pt-2 border-t border-dashed border-[var(--ln)]">
+                            <small className="font-bold uppercase tracking-wide mut">Which tasks should stay or move?</small>
+                            {preview.candidate_tasks.slice(0, 8).map((ct) => {
+                              const role = previewChoices.keep.includes(ct.id) ? 'keep' : previewChoices.move.includes(ct.id) ? 'move' : previewChoices.skip.includes(ct.id) ? 'skip' : 'auto'
+                              return (
+                                <div key={ct.id} className="flex items-center justify-between gap-2 text-xs">
+                                  <span className="truncate font-semibold">{ct.title} ({shortDay(ct.scheduled_date)})</span>
+                                  <select className="w-auto text-xs" value={role} onChange={(e) => setPreviewTaskRole(ct.id, e.target.value)} aria-label={`Action for ${ct.title}`}>
+                                    <option value="auto">Auto</option>
+                                    <option value="keep">Keep on {shortDay(ct.scheduled_date)}</option>
+                                    <option value="move">Move to another day</option>
+                                    <option value="skip">Skip</option>
+                                  </select>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+
+                        {!preview.day_impacts.length && !preview.moved_tasks.some((m) => m.moved) && (
+                          <small className="mut">Nothing in your plan is affected.</small>
+                        )}
+
+                        <div className="flex gap-2 justify-end">
+                          <button type="button" className="btn s g" onClick={() => setPreview(null)}>
+                            Back
+                          </button>
+                          <button type="button" className="btn s" disabled={busy === 'apply'} onClick={apply}>
+                            {busy === 'apply' ? 'Applying...' : 'Apply and reschedule'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <button type="button" className="text-xs font-bold underline justify-self-start" onClick={undoLast}>
+                  Undo last change
+                </button>
+              </div>
 
 
             </div>
@@ -1115,36 +1115,36 @@ export function DayPlanPage() {
           <details className="card">
             <summary className="font-bold cursor-pointer text-sm">My courses ({targets.length})</summary>
             <div className="grid gap-3 mt-3">
-          <div className="grid gap-3">
-            <small className="mut">Add a course or skill and its hours. Lakshya picks the timings and fits them into your free time.</small>
-            {!targets.length && <p className="mut text-sm mb-0">Nothing yet. Add a course from Opportunities, or a skill below.</p>}
-            {targets.map((tg) => (
-              <div key={tg.id} className="clean-row">
-                <div className="flex-1 min-w-[120px]">
-                  <b className="text-sm block">{tg.title}</b>
-                  <small className="mut">{tg.feasibility.summary}</small>
-                </div>
-                <span className={`clean-chip ${tg.feasibility.status === 'Feasible' ? 'ok' : tg.feasibility.status === 'Tight' ? 'warn' : 'bad'}`}>{tg.feasibility.status}</span>
-                <button type="button" className="btn s g" onClick={() => removeTarget(tg.id)} aria-label={`Remove ${tg.title}`}>
-                  <Icon name="x" size={14} />
-                </button>
+              <div className="grid gap-3">
+                <small className="mut">Add a course or skill and its hours. Lakshya picks the timings and fits them into your free time.</small>
+                {!targets.length && <p className="mut text-sm mb-0">Nothing yet. Add a course from Opportunities, or a skill below.</p>}
+                {targets.map((tg) => (
+                  <div key={tg.id} className="clean-row">
+                    <div className="flex-1 min-w-[120px]">
+                      <b className="text-sm block">{tg.title}</b>
+                      <small className="mut">{tg.feasibility.summary}</small>
+                    </div>
+                    <span className={`clean-chip ${tg.feasibility.status === 'Feasible' ? 'ok' : tg.feasibility.status === 'Tight' ? 'warn' : 'bad'}`}>{tg.feasibility.status}</span>
+                    <button type="button" className="btn s g" onClick={() => removeTarget(tg.id)} aria-label={`Remove ${tg.title}`}>
+                      <Icon name="x" size={14} />
+                    </button>
+                  </div>
+                ))}
+                <form className="grid gap-2 pt-3 border-t border-dashed border-[var(--ln)]" onSubmit={addTarget}>
+                  <input type="text" required placeholder="Skill or course (e.g. Power BI)" value={targetForm.title} onChange={(e) => setTargetForm({ ...targetForm, title: e.target.value })} />
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="text-xs font-semibold">
+                      Hours needed
+                      <input type="number" min="1" required value={targetForm.total_hours_needed} onChange={(e) => setTargetForm({ ...targetForm, total_hours_needed: e.target.value })} />
+                    </label>
+                    <label className="text-xs font-semibold">
+                      Finish in (days)
+                      <input type="number" min="1" required value={targetForm.value} onChange={(e) => setTargetForm({ ...targetForm, value: e.target.value })} />
+                    </label>
+                  </div>
+                  <button className="btn s">Add to my timetable</button>
+                </form>
               </div>
-            ))}
-            <form className="grid gap-2 pt-3 border-t border-dashed border-[var(--ln)]" onSubmit={addTarget}>
-              <input type="text" required placeholder="Skill or course (e.g. Power BI)" value={targetForm.title} onChange={(e) => setTargetForm({ ...targetForm, title: e.target.value })} />
-              <div className="grid grid-cols-2 gap-2">
-                <label className="text-xs font-semibold">
-                  Hours needed
-                  <input type="number" min="1" required value={targetForm.total_hours_needed} onChange={(e) => setTargetForm({ ...targetForm, total_hours_needed: e.target.value })} />
-                </label>
-                <label className="text-xs font-semibold">
-                  Finish in (days)
-                  <input type="number" min="1" required value={targetForm.value} onChange={(e) => setTargetForm({ ...targetForm, value: e.target.value })} />
-                </label>
-              </div>
-              <button className="btn s">Add to my timetable</button>
-            </form>
-          </div>
 
             </div>
           </details>
@@ -1841,67 +1841,6 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
           </button>
         </div>
       )}
-      <Modal open={!!adaptivePrompt} onClose={() => setAdaptivePrompt(null)} title="Which tasks should we keep or reschedule?">
-        {adaptivePrompt && (
-          <div className="grid gap-3">
-            <div className="p-2.5 rounded-xl border-2 border-[var(--bd)] bg-[var(--bg)] text-sm">
-              <b>{adaptivePrompt.reason}</b>
-              <small className="block mut mt-1">Pick what to do with each task, then apply. You can always undo.</small>
-            </div>
-            <div className="grid gap-2 max-h-[52vh] overflow-auto pr-1">
-              {adaptivePrompt.tasks.map((t) => {
-                const c = taskChoices[t.id] || { action: 'keep', to_date: addDays(adaptivePrompt.date_str, 1), duration_minutes: 30 }
-                const patchChoice = (patch) => setTaskChoices((prev) => ({ ...prev, [t.id]: { ...c, ...patch } }))
-                return (
-                  <div key={t.id} className="p-2.5 rounded-xl border-2 border-[var(--ln)] bg-[var(--pa)] grid gap-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <b className="text-sm block truncate">{t.title}</b>
-                        <small className="mut">
-                          {fmtMin(t.duration_minutes)}
-                          {t.current_slot ? ` · ${t.current_slot}` : ' · does not fit today'}
-                          {t.hard_deadline ? ` · due ${shortDay(t.hard_deadline)}` : ''}
-                          {t.is_newly_changed ? ' · just changed' : ''}
-                        </small>
-                      </div>
-                      <span className={`clean-chip ${t.fits_today ? 'ok' : 'bad'}`}>
-                        {t.fits_today ? 'Fits today' : 'Needs space'}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <select className="w-auto text-xs" value={c.action} onChange={(e) => patchChoice({ action: e.target.value })} aria-label={`Decision for ${t.title}`}>
-                        <option value="keep">Keep on {relDay(adaptivePrompt.date_str, today)}</option>
-                        <option value="move_best_day">Move to best free day ({t.suggested_date ? shortDay(t.suggested_date) : 'auto'})</option>
-                        <option value="move_date">Move to specific day</option>
-                        <option value="shorten">Shorten duration</option>
-                        <option value="skip">Skip task</option>
-                      </select>
-                      {c.action === 'move_date' && (
-                        <input type="date" value={c.to_date || addDays(adaptivePrompt.date_str, 1)} min={today} onChange={(e) => patchChoice({ to_date: e.target.value })} style={{ width: 140 }} />
-                      )}
-                      {c.action === 'shorten' && (
-                        <label className="flex items-center gap-1">
-                          New min:
-                          <input type="number" min="15" max={t.duration_minutes} step="5" value={c.duration_minutes || 30} onChange={(e) => patchChoice({ duration_minutes: e.target.value })} style={{ width: 68 }} />
-                        </label>
-                      )}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-            <div className="flex flex-wrap justify-end gap-2">
-              <button type="button" className="btn s g" onClick={() => setAdaptivePrompt(null)}>
-                Leave as is
-              </button>
-              <button type="button" className="btn s" disabled={busy === 'adaptive'} onClick={applyAdaptiveChoices}>
-                {busy === 'adaptive' ? 'Rescheduling...' : 'Apply choices & reschedule'}
-              </button>
-            </div>
-          </div>
-        )}
-      </Modal>
-
     </div>
   )
 }

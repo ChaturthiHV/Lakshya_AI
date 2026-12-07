@@ -40,6 +40,18 @@ def capture_otp_emails(monkeypatch):
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def no_live_job_apis(monkeypatch):
+    """The free job/internship APIs are public: never reach them from tests (CI has internet, so they would return real postings).
+    Tests that need postings replace job_apis.fetch_postings themselves."""
+    from app.services import job_apis
+
+    async def _none(kind, goals, today_iso, limit=80):
+        return []
+
+    monkeypatch.setattr(job_apis, "fetch_postings", _none)
+
+
 @pytest.fixture()
 def db_and_client(tmp_path):
     db_file = tmp_path / "test_lakshya.db"

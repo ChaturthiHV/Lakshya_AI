@@ -6,9 +6,21 @@ from test_history_stars import _login
 P = "/api/student/planning"
 
 
+# seed.py plants holidays/exams within ~4 weeks of today, so these tests use dates beyond that window; otherwise the
+# result depended on the weekday the suite ran on (a Friday holiday or a Sunday has no saved college_day routine).
+_SAFE_OFFSET = 40
+
+
 def _friday():
-    d = date.today() + timedelta(days=7)
+    d = date.today() + timedelta(days=_SAFE_OFFSET)
     return d + timedelta(days=(4 - d.weekday()) % 7)
+
+
+def _safe_weekday():
+    d = date.today() + timedelta(days=_SAFE_OFFSET)
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return d
 
 
 def _save_college_routine(client, h, sleep="00:30", wake="06:30", travel=0, free_mins=0):
@@ -89,7 +101,7 @@ def test_adaptive_reschedule_asks_which_tasks_and_undo(db_and_client):
     client, _ = db_and_client
     h = _login(client)
     _save_college_routine(client, h, sleep="22:30")
-    d0 = date.today() + timedelta(days=10)
+    d0 = _safe_weekday()
     ds = d0.isoformat()
 
     # Fill day beyond cap (default max 4.5h = 270m) -> triggers adaptive_prompt asking which tasks
