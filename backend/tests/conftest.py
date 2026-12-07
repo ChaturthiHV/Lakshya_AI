@@ -17,6 +17,27 @@ if str(BACKEND_DIR) not in sys.path:
 from app.core.database import Base, get_db  # noqa: E402
 from app.main import create_app  # noqa: E402
 from seed import seed_all  # noqa: E402
+from tests.otp_helpers import OTP_OUTBOX  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def capture_otp_emails(monkeypatch):
+    """Never call Brevo in tests: keep the last code 'sent' to each address."""
+    from app.api.deps import limiter
+
+    OTP_OUTBOX.clear()
+    limiter.reset()  # the in-memory rate limiter is process-wide; keep tests independent
+
+    def fake_send(to_email, to_name, code, minutes):
+        OTP_OUTBOX[to_email.lower()] = code
+
+    monkeypatch.setattr("app.services.email_service.send_otp_email", fake_send)
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("OTP_RESEND_SECONDS", "0")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture()

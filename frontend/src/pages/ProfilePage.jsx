@@ -117,7 +117,7 @@ export function ProfilePage() {
   }
 
   const deleteAccount = async () => {
-    if (!confirm('Delete your account and all student data permanently?')) return
+    if (!confirm('Delete your account and study data? Your name, USN and contact details stay in the college list, so you can register again later with a new password.')) return
     try {
       await api('/api/auth/account', { method: 'DELETE' })
       logout()

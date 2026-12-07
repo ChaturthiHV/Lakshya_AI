@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     adzuna_monthly_limit: int = 1000
 
     youtube_api_key: str = ""
+
+    # Brevo (transactional email) - used to send registration OTPs
+    brevo_api_key: str = ""
+    brevo_sender_email: str = ""
+    brevo_sender_name: str = "Lakshya AI"
+    otp_expiry_minutes: int = 10
+    otp_resend_seconds: int = 60
+    otp_max_attempts: int = 5
     cron_secret: str = "dev-cron-secret"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 

@@ -9,3 +9,4 @@
 backend/app/services/notes_loader.py reads import_by_branch.csv on startup (idempotent) and creates subjects, 5 modules each,
 module notes (viewer + download) and "More resources" (question banks, papers, textbooks, lab files, folders).
 Manual run: cd backend && python -m app.services.notes_loader
+- 2026-12: merged VTU_All_Module_Links_Merged.xlsx (549 branch rows: sem 3-6 missed modules, complete notes, QBs, PYQ folders). Sem 6 CSE/ISE/CSD/ECE subjects (BCS601, BCS602, BCG601, BIS601, BIS602, BEC601, BEC602) are created by the loader.

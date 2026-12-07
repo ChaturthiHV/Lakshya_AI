@@ -6,6 +6,7 @@ import csv
 from app.models import Branch, Subject
 from app.services.notes_loader import CSV_PATH, load_notes_catalog
 from app.services.roster_loader import load_roster
+from tests.otp_helpers import admin_otp, student_otp
 from app.services.subject_policy import (
     SUBJECT_PRIORITY,
     apply_subject_policy,
@@ -71,7 +72,7 @@ def test_policy_keeps_admin_priority(db_and_client):
 
 
 def _admin_token(client):
-    r = client.post("/api/auth/admin/register", json={**ADMIN, "password": "Admin#1234", "confirm_password": "Admin#1234"})
+    r = client.post("/api/auth/admin/register", json={**ADMIN, "otp": admin_otp(client), "password": "Admin#1234", "confirm_password": "Admin#1234"})
     assert r.status_code == 201, r.text
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
@@ -98,7 +99,7 @@ def test_student_profile_edit_and_roster_sync(db_and_client):
     load_roster(db)
     db.close()
     hit = client.get("/api/auth/roster/search", params={"semester": 7, "branch": "CSE", "q": "4CB23CS001"}).json()[0]
-    reg = client.post("/api/auth/student/register", json={"roster_id": hit["id"], "password": "Passw0rd!", "confirm_password": "Passw0rd!"})
+    reg = client.post("/api/auth/student/register", json={"roster_id": hit["id"], "otp": student_otp(client, hit["id"]), "password": "Passw0rd!", "confirm_password": "Passw0rd!"})
     h = {"Authorization": f"Bearer {reg.json()['access_token']}"}
 
     r = client.put("/api/auth/account", headers=h, json={"name": "  Ankitha   K ", "phone": "9000000001"})

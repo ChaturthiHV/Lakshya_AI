@@ -113,3 +113,22 @@ Academic calendars and class timetables can be uploaded as PDF, Word (.docx), Ex
 
 ## Daily plan wheel
 The Daily plan page shows the day as a 24-hour spin wheel (0/24 on the top line, one wedge per hour). Tap a task to select it, drag it to move it, or pull either white dot to stretch or shrink it. The task stays exactly where you put it (`task_items.fixed`) and every other task is pushed later or pulled earlier around it (`PUT /tasks/{id}/window`). Tap a free slice or "Add task" to put a new task at an exact time (`POST /tasks` with `start_time`/`end_time`); "Let Lakshya place it" (`PUT /tasks/{id}/unfix`) hands it back to the planner. Moves that overlap classes, travel, calendar events or busy time are refused.
+
+
+## Email verification (OTP) on registration
+
+Students and the admin must verify their email before an account is created. A 6-digit code is emailed through
+[Brevo](https://app.brevo.com) (valid 10 min, max 5 wrong tries, 60 s resend cooldown, stored hashed).
+
+Set these in `backend/.env` (and in your host's environment variables on Render/Vercel/etc.):
+
+```
+BREVO_API_KEY=xkeysib-...
+BREVO_SENDER_EMAIL=you@yourdomain.com   # must be a verified sender in Brevo
+BREVO_SENDER_NAME=Lakshya AI
+ENVIRONMENT=production
+```
+
+With `ENVIRONMENT=development` and no key, the code is printed in the backend console instead of emailed.
+In any other environment, a missing key makes the OTP endpoints return 503.
+New table `email_otps` is created automatically (or run `alembic upgrade head`).

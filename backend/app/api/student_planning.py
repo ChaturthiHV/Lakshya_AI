@@ -282,8 +282,10 @@ def _dashboard_context(db: Session, user: User) -> dict[str, Any]:
     subject_cards.sort(key=lambda x: (-x["priority"], x["code"]))
 
     # Real progress numbers (counts the student actually did; nothing estimated)
+    # Only the student's own semester + branch (+ chosen electives) count, not every subject in the database.
+    my_subs = _my_subjects(db, prof)
     chapters_total = chapters_done = 0
-    for sub in subjects:
+    for sub in my_subs:
         mod_ids = {m.id for m in db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False, Module.status == "Published").all()}  # noqa: E712
         st = states.get(sub.id)
         chapters_total += len(mod_ids)
@@ -295,6 +297,8 @@ def _dashboard_context(db: Session, user: User) -> dict[str, Any]:
         "progress": {
             "chapters_done": chapters_done,
             "chapters_total": chapters_total,
+            "semester": prof.semester,
+            "subjects_count": len(my_subs),
             "week_tasks_done": sum(1 for t in week_tasks if t.status == "done"),
             "week_tasks_total": len(week_tasks),
         },

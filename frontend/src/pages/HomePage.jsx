@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
-import { AIBox, Bar, Empty } from '../ui'
+import { Bar, Empty } from '../ui'
 
 const TYPE_LABEL = {
   'internal test': 'CIE',
@@ -36,7 +36,6 @@ function Tile({ label, value, sub, pct, to, toLabel }) {
 export function HomePage() {
   const { user, toast } = useApp()
   const [dash, setDash] = useState(null)
-  const [fit, setFit] = useState(null)
   const [error, setError] = useState('')
   const [newTask, setNewTask] = useState('')
   const [newKind, setNewKind] = useState('academic')
@@ -44,12 +43,8 @@ export function HomePage() {
   const load = async () => {
     if (!user) return
     try {
-      const [d, dr] = await Promise.all([
-        api('/api/student/planning/dashboard'),
-        api('/api/student/career/drives').catch(() => null),
-      ])
+      const d = await api('/api/student/planning/dashboard')
       setDash(d)
-      setFit(dr?.campus_fit || null)
       setError('')
     } catch (ex) {
       setError(ex.message || 'Could not load your dashboard.')
@@ -110,10 +105,14 @@ export function HomePage() {
       {/* 1. Three real numbers */}
       <div className="grid g3">
         <Tile
-          label="Chapters completed"
+          label={pr.semester ? `Sem ${pr.semester} chapters completed` : 'Chapters completed'}
           value={chapterPct == null ? '—' : `${chapterPct}%`}
           pct={chapterPct}
-          sub={pr.chapters_total ? `${pr.chapters_done} of ${pr.chapters_total} chapters` : 'No chapters published yet'}
+          sub={
+            pr.chapters_total
+              ? `${pr.chapters_done} of ${pr.chapters_total} chapters${pr.subjects_count ? ` · ${pr.subjects_count} subjects` : ''}`
+              : 'No chapters published yet'
+          }
           to="/study"
           toLabel="Open Study"
         />
@@ -261,27 +260,6 @@ export function HomePage() {
           )}
         </div>
       </div>
-
-      {fit && fit.total_drives > 0 && (
-        <div className="card grid gap-3">
-          <h3 className="mb-0">Campus fit</h3>
-          <div className="grid g3">
-            <div>
-              <div className="big">{fit.total_drives}</div>
-              <span className="mut text-sm">drives at your college</span>
-            </div>
-            <div>
-              <div className="big">{fit.goal_matches}</div>
-              <span className="mut text-sm">match your goal</span>
-            </div>
-            <div>
-              <div className="big">{fit.package_matches}</div>
-              <span className="mut text-sm">meet target package</span>
-            </div>
-          </div>
-          <AIBox text={fit.summary} label={fit.label} targetType="ai_answer" />
-        </div>
-      )}
     </div>
   )
 }

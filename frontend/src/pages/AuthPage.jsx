@@ -50,6 +50,104 @@ function PasswordFields({ password, setPassword, confirm, setConfirm }) {
   )
 }
 
+function OtpBox({ sendPath, verifyPath, sendBody, otp, setOtp, verified, setVerified, resetKey }) {
+  const [verifying, setVerifying] = useState(false)
+  const [sent, setSent] = useState(null) // { email_hint, expires_in_minutes }
+  const [sending, setSending] = useState(false)
+  const [cooldown, setCooldown] = useState(0)
+  const [msg, setMsg] = useState('')
+
+  // picking a different student starts the verification over
+  useEffect(() => {
+    setSent(null)
+    setOtp('')
+    setVerified(false)
+    setMsg('')
+    setCooldown(0)
+  }, [resetKey])
+
+  useEffect(() => {
+    if (cooldown <= 0) return undefined
+    const t = setTimeout(() => setCooldown((c) => c - 1), 1000)
+    return () => clearTimeout(t)
+  }, [cooldown])
+
+  const send = async () => {
+    setSending(true)
+    setMsg('')
+    try {
+      const res = await api(sendPath, { method: 'POST', body: sendBody })
+      setSent(res)
+      setOtp('')
+      setVerified(false)
+      setCooldown(60)
+    } catch (ex) {
+      setMsg(ex.message)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const verify = async () => {
+    if (otp.length !== 6) return setMsg('Enter the 6-digit OTP')
+    setVerifying(true)
+    setMsg('')
+    try {
+      await api(verifyPath, { method: 'POST', body: { ...sendBody, otp } })
+      setVerified(true)
+    } catch (ex) {
+      setMsg(ex.message)
+    } finally {
+      setVerifying(false)
+    }
+  }
+
+  return (
+    <div className="grid gap-2 p-3 rounded-lg border-2 border-[var(--bd)] bg-[var(--bg)]">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <span className="text-sm font-semibold">Verify your email</span>
+        <button type="button" className="btn g s" disabled={sending || cooldown > 0} onClick={send}>
+          {sending ? 'Sending...' : sent ? (cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend OTP') : 'Send OTP'}
+        </button>
+      </div>
+      {msg && <div className="text-xs font-semibold" style={{ color: 'var(--bad)' }}>{msg}</div>}
+      {sent && (
+        <>
+          <div className="text-xs mut">
+            We sent a 6-digit code to <b>{sent.email_hint}</b>. It is valid for {sent.expires_in_minutes} minutes.
+            Check Spam if you do not see it.
+          </div>
+          <input
+            readOnly={verified}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !verified) {
+                e.preventDefault()
+                verify()
+              }
+            }}
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            required
+            value={otp}
+            onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            placeholder="Enter 6-digit OTP"
+            style={{ letterSpacing: '0.4em', fontWeight: 700 }}
+          />
+          {verified ? (
+            <div className="text-sm font-semibold">✓ Email verified. Now create your password.</div>
+          ) : (
+            <button type="button" className="btn" disabled={verifying || otp.length !== 6} onClick={verify}>
+              {verifying ? 'Verifying...' : 'Verify OTP'}
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
 function LoginForm({ portal, onGoRegister }) {
   const { login, toast } = useApp()
   const [email, setEmail] = useState('')
@@ -128,6 +226,8 @@ function StudentRegisterForm({ rosterMeta, onSwitchLogin }) {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [consent, setConsent] = useState(true)
+  const [otp, setOtp] = useState('')
+  const [verified, setVerified] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
 
@@ -175,12 +275,14 @@ function StudentRegisterForm({ rosterMeta, onSwitchLogin }) {
   const submit = async (e) => {
     e.preventDefault()
     if (!picked) return setErr('Select your USN from the list first')
+    if (!verified) return setErr('Verify your email with the OTP first')
     if (password !== confirm) return setErr('Passwords do not match')
     setBusy(true)
     setErr('')
     try {
       await registerStudent({
         roster_id: picked.id,
+        otp,
         password,
         confirm_password: confirm,
         consent_accepted: consent,
@@ -327,15 +429,29 @@ function StudentRegisterForm({ rosterMeta, onSwitchLogin }) {
 
       {picked && (
         <>
-          <PasswordFields password={password} setPassword={setPassword} confirm={confirm} setConfirm={setConfirm} />
-          <div className="ai text-xs mt-0">{meta.consent_text}</div>
-          <label className="flex items-center gap-2 text-sm font-semibold">
-            <input type="checkbox" className="w-4 h-4" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-            I understand the consent note
-          </label>
-          <button className="btn" disabled={busy}>
-            {busy ? 'Creating...' : 'Create student account'}
-          </button>
+          <OtpBox
+            sendPath="/api/auth/student/send-otp"
+            verifyPath="/api/auth/student/verify-otp"
+            verified={verified}
+            setVerified={setVerified}
+            sendBody={{ roster_id: picked.id }}
+            otp={otp}
+            setOtp={setOtp}
+            resetKey={picked.id}
+          />
+          {verified && (
+            <>
+              <PasswordFields password={password} setPassword={setPassword} confirm={confirm} setConfirm={setConfirm} />
+              <div className="ai text-xs mt-0">{meta.consent_text}</div>
+              <label className="flex items-center gap-2 text-sm font-semibold">
+                <input type="checkbox" className="w-4 h-4" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+                I understand the consent note
+              </label>
+              <button className="btn" disabled={busy}>
+                {busy ? 'Creating...' : 'Create student account'}
+              </button>
+            </>
+          )}
         </>
       )}
 
@@ -352,6 +468,8 @@ function StudentRegisterForm({ rosterMeta, onSwitchLogin }) {
 function AdminRegisterForm({ onRegistered }) {
   const { registerAdmin, toast } = useApp()
   const [info, setInfo] = useState(null)
+  const [otp, setOtp] = useState('')
+  const [verified, setVerified] = useState(false)
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [busy, setBusy] = useState(false)
@@ -365,11 +483,13 @@ function AdminRegisterForm({ onRegistered }) {
 
   const submit = async (e) => {
     e.preventDefault()
+    if (!verified) return setErr('Verify the email with the OTP first')
     if (password !== confirm) return setErr('Passwords do not match')
     setBusy(true)
     setErr('')
     try {
       await registerAdmin({
+        otp,
         name: info.name,
         email: info.email,
         phone: info.phone,
@@ -413,10 +533,24 @@ function AdminRegisterForm({ onRegistered }) {
         Phone number
         <input type="text" readOnly value={info.phone} />
       </label>
-      <PasswordFields password={password} setPassword={setPassword} confirm={confirm} setConfirm={setConfirm} />
-      <button className="btn" disabled={busy}>
-        {busy ? 'Creating...' : 'Create admin account'}
-      </button>
+      <OtpBox
+        sendPath="/api/auth/admin/send-otp"
+        verifyPath="/api/auth/admin/verify-otp"
+        sendBody={{}}
+        otp={otp}
+        setOtp={setOtp}
+        verified={verified}
+        setVerified={setVerified}
+        resetKey="admin"
+      />
+      {verified && (
+        <>
+          <PasswordFields password={password} setPassword={setPassword} confirm={confirm} setConfirm={setConfirm} />
+          <button className="btn" disabled={busy}>
+            {busy ? 'Creating...' : 'Create admin account'}
+          </button>
+        </>
+      )}
 
       <div className="mt-2 pt-3 border-t-2 border-dashed border-[var(--ln)] flex items-center justify-between gap-2 flex-wrap">
         <span className="text-sm mut">Already registered?</span>
@@ -437,7 +571,7 @@ export function AuthPage() {
   useEffect(() => {
     api('/api/auth/roster/options')
       .then(setRosterMeta)
-      .catch(() => {})
+      .catch(() => { })
   }, [])
 
   const selectPortal = (next) => {

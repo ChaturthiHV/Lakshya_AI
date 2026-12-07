@@ -62,6 +62,21 @@ class User(Base):
     )
 
 
+class EmailOTP(Base):
+    """One-time code emailed during registration (students and admin). Only a hash of the code is stored."""
+
+    __tablename__ = "email_otps"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    purpose: Mapped[str] = mapped_column(String(30), nullable=False)  # student_register | admin_register
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    consumed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class StudentRoster(Base):
     """College-provided list of students (from the Student Contacts sheet). Registration picks a row from here."""
 

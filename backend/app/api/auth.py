@@ -10,7 +10,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..core.config import SUPPORTED_LANGUAGES
-from ..core.database import get_db
+from ..core.database import Base, get_db
 from ..core.security import (
     create_access_token,
     generate_pseudonym_id,
@@ -28,6 +28,7 @@ from ..models import (
     StudyPreference,
     User,
 )
+from ..services.email_service import check_otp, issue_otp, mask_email
 from ..services.graph_matching import match_goal_by_text
 from .deps import limiter
 
@@ -44,16 +45,31 @@ CONSENT_TEXT = (
 
 class StudentRegisterReq(BaseModel):
     roster_id: int
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
     password: str = Field(min_length=8, max_length=128)
     confirm_password: str = Field(min_length=8, max_length=128)
     consent_accepted: bool = True
     ai_enabled: bool = True
 
 
+class StudentOtpReq(BaseModel):
+    roster_id: int
+
+
+class StudentVerifyOtpReq(BaseModel):
+    roster_id: int
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class AdminVerifyOtpReq(BaseModel):
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
 class AdminRegisterReq(BaseModel):
     name: str
     email: str
     phone: str
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
     password: str = Field(min_length=8, max_length=128)
     confirm_password: str = Field(min_length=8, max_length=128)
 
@@ -258,6 +274,30 @@ def roster_detail(request: Request, roster_id: int, db: Session = Depends(get_db
     }
 
 
+@router.post("/student/send-otp")
+@limiter.limit("6/minute")
+def student_send_otp(request: Request, req: StudentOtpReq = Body(...), db: Session = Depends(get_db)):
+    """Email a 6-digit verification code to the address on the college list for this student."""
+    r = db.get(StudentRoster, req.roster_id)
+    if not r:
+        raise HTTPException(status_code=404, detail="Student not found in the college list")
+    if r.registered_user_id is not None or db.query(User).filter(User.email == r.email).first():
+        raise HTTPException(status_code=400, detail="This student is already registered. Please sign in.")
+    mins = issue_otp(db, r.email, r.name, "student_register")
+    return {"sent": True, "email_hint": mask_email(r.email), "expires_in_minutes": mins}
+
+
+@router.post("/student/verify-otp")
+@limiter.limit("12/minute")
+def student_verify_otp(request: Request, req: StudentVerifyOtpReq = Body(...), db: Session = Depends(get_db)):
+    """Check the code before the student sets a password. It is consumed only on registration."""
+    r = db.get(StudentRoster, req.roster_id)
+    if not r:
+        raise HTTPException(status_code=404, detail="Student not found in the college list")
+    check_otp(db, r.email, "student_register", req.otp)
+    return {"verified": True}
+
+
 @router.post("/student/register", status_code=status.HTTP_201_CREATED)
 @limiter.limit("12/minute")
 def register_student(request: Request, req: StudentRegisterReq = Body(...), db: Session = Depends(get_db)):
@@ -269,6 +309,7 @@ def register_student(request: Request, req: StudentRegisterReq = Body(...), db: 
         raise HTTPException(status_code=404, detail="Student not found in the college list")
     if r.registered_user_id is not None or db.query(User).filter(User.email == r.email).first():
         raise HTTPException(status_code=400, detail="This student is already registered. Please sign in.")
+    otp_row = check_otp(db, r.email, "student_register", req.otp)
 
     default_college = db.query(College).filter(College.is_deleted == False).first()
     college_id = default_college.id if default_college else None
@@ -297,6 +338,7 @@ def register_student(request: Request, req: StudentRegisterReq = Body(...), db: 
     db.add(user)
     db.flush()
     r.registered_user_id = user.id
+    otp_row.consumed = True
 
     db.add(StudentProfile(
         user_id=user.id,
@@ -323,6 +365,24 @@ def admin_prefill(db: Session = Depends(get_db)):
     return {**ALLOWED_ADMIN, "registered": exists}
 
 
+@router.post("/admin/send-otp")
+@limiter.limit("6/minute")
+def admin_send_otp(request: Request, db: Session = Depends(get_db)):
+    """Email a verification code to the approved admin's address."""
+    if db.query(User).filter(User.email == ALLOWED_ADMIN["email"]).first():
+        raise HTTPException(status_code=400, detail="Admin is already registered. Please sign in.")
+    mins = issue_otp(db, ALLOWED_ADMIN["email"], ALLOWED_ADMIN["name"], "admin_register")
+    return {"sent": True, "email_hint": mask_email(ALLOWED_ADMIN["email"]), "expires_in_minutes": mins}
+
+
+@router.post("/admin/verify-otp")
+@limiter.limit("12/minute")
+def admin_verify_otp(request: Request, req: AdminVerifyOtpReq = Body(...), db: Session = Depends(get_db)):
+    """Check the admin's code before she sets a password. It is consumed only on registration."""
+    check_otp(db, ALLOWED_ADMIN["email"], "admin_register", req.otp)
+    return {"verified": True}
+
+
 @router.post("/admin/register", status_code=status.HTTP_201_CREATED)
 @limiter.limit("6/minute")
 def register_admin(request: Request, req: AdminRegisterReq = Body(...), db: Session = Depends(get_db)):
@@ -337,8 +397,10 @@ def register_admin(request: Request, req: AdminRegisterReq = Body(...), db: Sess
         raise HTTPException(status_code=400, detail="Passwords do not match")
     if db.query(User).filter(User.email == ALLOWED_ADMIN["email"]).first():
         raise HTTPException(status_code=400, detail="Admin is already registered. Please sign in.")
+    otp_row = check_otp(db, ALLOWED_ADMIN["email"], "admin_register", req.otp)
 
     default_college = db.query(College).filter(College.is_deleted == False).first()
+    otp_row.consumed = True
     user = User(
         email=ALLOWED_ADMIN["email"],
         name=ALLOWED_ADMIN["name"],
@@ -477,10 +539,20 @@ def update_profile(req: ProfileUpdateReq, user: User = Depends(get_current_user)
 
 @router.delete("/account")
 def delete_my_account(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Student 'delete my account and data' control (PDF A8)."""
+    """Student 'delete my account and data' control (PDF A8).
+
+    Removes the login, profile and all study data. The admin-added college-list entry (name, USN, phone,
+    email) is kept and freed, so the student can register again later with a new password."""
     if user.role != "student":
         raise HTTPException(status_code=403, detail="Only student accounts can self-delete")
     db.query(StudentRoster).filter(StudentRoster.registered_user_id == user.id).update({"registered_user_id": None})
+    uid = user.id
+    # Remove every row that belongs to this student (profile, plans, progress...). Done explicitly so nothing is
+    # left behind even on databases that do not enforce ON DELETE CASCADE (SQLite), which would otherwise clash
+    # with the next account that gets the same id.
+    for table in reversed(Base.metadata.sorted_tables):
+        if "user_id" in table.c and table.name != "users":
+            db.execute(table.delete().where(table.c.user_id == uid))
     db.delete(user)
     db.commit()
     return {"deleted": True}
