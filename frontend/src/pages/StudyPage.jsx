@@ -901,38 +901,6 @@ export function StudyPage() {
                   </div>
                 </div>
 
-                <form className="flex flex-wrap gap-2" onSubmit={runDoubt}>
-                  <input
-                    type="text"
-                    className="flex-1 min-w-[200px]"
-                    placeholder={`Ask any doubt about Chapter ${activeMod.module_number}... (e.g. solve x^2-5x+6=0, or draw a DFA for strings ending in 01)`}
-                    value={doubtQ}
-                    onChange={(e) => setDoubtQ(e.target.value)}
-                  />
-                  <button className="btn s g" disabled={aiBusy}>
-                    Ask Doubt
-                  </button>
-                </form>
-
-                {aiOut && aiOut.type === 'ai_answer' && aiOut.topic && (
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <small className="mut">Your doubt: {aiOut.topic}</small>
-                    <StarButton
-                      type="doubt"
-                      text={aiOut.topic}
-                      title={aiOut.topic}
-                      subjectId={detail.id}
-                      moduleId={activeMod.id}
-                      payload={{
-                        question: aiOut.topic,
-                        answer: aiOut.answer || aiOut.text,
-                        sections: aiOut.sections || null,
-                        source: aiOut.source,
-                        ai_used: aiOut.ai_used,
-                      }}
-                    />
-                  </div>
-                )}
 
                 {aiOut &&
                   (aiOut.sections ? (
@@ -1638,7 +1606,7 @@ export function StudyPage() {
         {subjects.map((s) => {
           const pct = s.modules_total ? Math.round((s.modules_done / s.modules_total) * 100) : 0
           return (
-            <div key={s.id} className="card lift">
+            <div key={s.id} className="card lift min-w-0 overflow-hidden">
               <div className="flex justify-between items-start gap-2">
                 <div>
                   <h3 className="mb-0">{s.name}</h3>
@@ -1651,7 +1619,7 @@ export function StudyPage() {
                 </span>
               </div>
 
-              <div className="grid gap-2 my-3">
+              <div className="grid grid-cols-1 min-w-0 gap-2 my-3">
                 <div className="flex justify-between text-xs mut">
                   <span>Priority (set by admin)</span>
                   <span>{s.priority}/10</span>
@@ -1668,12 +1636,12 @@ export function StudyPage() {
                     <Bar pct={pct} color="var(--ok)" />
                   </>
                 ) : (
-                  <div className="grid gap-1">
+                  <div className="grid grid-cols-1 min-w-0 gap-1">
                     {s.is_project_subject && s.connected_project ? (
-                      <div className="p-2 rounded-lg border border-[var(--ok)] bg-[var(--pa)] text-xs">
-                        <b className="block truncate">Selected project: {s.connected_project.title}</b>
+                      <div className="p-2 rounded-lg border border-[var(--ok)] bg-[var(--pa)] text-xs min-w-0 max-w-full overflow-hidden">
+                        <b className="block break-words">Selected project: {s.connected_project.title}</b>
                         {s.connected_project.skills?.length > 0 && (
-                          <span className="mut block truncate">{s.connected_project.skills.slice(0, 4).join(' · ')}</span>
+                          <span className="mut block break-words">{s.connected_project.skills.slice(0, 4).join(' · ')}</span>
                         )}
                       </div>
                     ) : (
