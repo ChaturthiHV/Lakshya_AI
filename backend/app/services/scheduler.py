@@ -818,6 +818,11 @@ def compute_time_budget_feasibility(
     if mode == "hours_per_week" and target_value > 0:
         weeks_needed = hours_needed / target_value
         estimated_days = max(1, int(round(weeks_needed * 7)))
+    elif mode == "hours_per_day" and target_value > 0:
+        estimated_days = max(1, int(-(-hours_needed // target_value)))
+        planned_at_daily_pace = round(days_count * target_value, 1)
+        if planned_at_daily_pace + 0.1 < hours_needed and status == "Feasible":
+            status = "Tight"
     else:
         estimated_days = days_count
 
@@ -825,18 +830,24 @@ def compute_time_budget_feasibility(
     if status != "Feasible":
         options = [
             "Extend the deadline (for soft targets)",
-            "Add study hours or use holidays and weekends",
+            "Increase hours per day or use holidays and weekends",
             "Reduce scope using minimum plan mode",
             "Drop a lower-priority target",
         ]
 
+    summary = (
+        f"Needs {hours_needed} h ({round(target_value, 1)} h/day across {days_count}d), you have {usable_hours} h available."
+        if mode == "hours_per_day" and target_value > 0
+        else f"Needs {hours_needed} h, you have {usable_hours} h available."
+    )
     return {
         "status": status,
         "hours_needed": hours_needed,
         "hours_available": usable_hours,
         "hours_per_day_needed": hours_per_day_needed,
+        "daily_hours": round(target_value, 2) if mode == "hours_per_day" else None,
         "estimated_days": estimated_days,
-        "summary": f"Needs {hours_needed} h, you have {usable_hours} h available.",
+        "summary": summary,
         "options": options,
     }
 

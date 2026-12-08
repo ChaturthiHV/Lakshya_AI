@@ -1,5 +1,6 @@
 import { TimetableUpload } from '../components/TimetableUpload'
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
 import { Empty, Icon, Modal } from '../ui'
@@ -91,7 +92,14 @@ export function DayPlanPage() {
   const [targets, setTargets] = useState([])
   const [slotForm, setSlotForm] = useState({ day_of_week: 0, start_time: '09:00', end_time: '10:00', label: '' })
   const [routineModal, setRoutineModal] = useState(false)
-  const [targetForm, setTargetForm] = useState({ title: '', target_type: 'skill', mode: 'finish_in_days', value: 14, total_hours_needed: 18, hard_deadline: '' })
+  const [targetForm, setTargetForm] = useState({
+    title: '',
+    target_type: 'course',
+    hours_per_day: 1.5,
+    total_hours_needed: 18,
+    hard_deadline: addDays(today, 14),
+    deadline_time: '21:00',
+  })
 
   // "Tell Lakshya" state
   const [say, setSay] = useState('')
@@ -735,16 +743,55 @@ export function DayPlanPage() {
     }
   }
 
-  /* ---------- Settings ---------- */
+  /* ---------- Courses, Projects & Targets ---------- */
   const addTarget = async (e) => {
     e.preventDefault()
-    await api('/api/student/planning/targets', {
-      method: 'POST',
-      body: { ...targetForm, value: Number(targetForm.value), total_hours_needed: Number(targetForm.total_hours_needed), hard_deadline: targetForm.hard_deadline || null },
-    })
-    setTargetForm({ title: '', target_type: 'skill', mode: 'finish_in_days', value: 14, total_hours_needed: 18, hard_deadline: '' })
-    toast('Added. Tap "Plan my week" on Home to schedule it.')
-    load()
+    setBusy('target')
+    try {
+      const hPerDay = Math.max(0.5, Number(targetForm.hours_per_day || 1))
+      const res = await api('/api/student/planning/targets', {
+        method: 'POST',
+        body: {
+          title: targetForm.title,
+          target_type: targetForm.target_type || 'course',
+          mode: 'hours_per_day',
+          value: hPerDay,
+          hours_per_day: hPerDay,
+          total_hours_needed: Number(targetForm.total_hours_needed || 0),
+          hard_deadline: targetForm.hard_deadline || null,
+          deadline_time: targetForm.deadline_time || null,
+          prepare_plan: true,
+        },
+      })
+      setTargetForm({
+        title: '',
+        target_type: 'course',
+        hours_per_day: 1.5,
+        total_hours_needed: 18,
+        hard_deadline: addDays(today, 14),
+        deadline_time: '21:00',
+      })
+      toast(res.plan?.why_changed || 'Added and prepared your daily plan!')
+      if (res.adaptive_prompt?.needed) openAdaptiveModal(res.adaptive_prompt)
+      load()
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const preparePlanFromTargets = async () => {
+    setBusy('prepare')
+    try {
+      const res = await api('/api/student/planning/planner/auto/apply', { method: 'POST', body: { days: 7 } })
+      toast(res.why_changed || 'Daily plan prepared!')
+      load()
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setBusy('')
+    }
   }
 
   const removeTarget = async (id) => {
@@ -1246,16 +1293,34 @@ export function DayPlanPage() {
           </details>
 
           <details className="card">
-            <summary className="font-bold cursor-pointer text-sm">My courses ({targets.length})</summary>
+            <summary className="font-bold cursor-pointer text-sm">My courses &amp; projects ({targets.length})</summary>
             <div className="grid gap-3 mt-3">
               <div className="grid gap-3">
-                <small className="mut">Add a course or skill and its hours. Lakshya picks the timings and fits them into your free time.</small>
-                {!targets.length && <p className="mut text-sm mb-0">Nothing yet. Add a course from Opportunities, or a skill below.</p>}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <small className="mut">Connect courses &amp; projects with a finish-by deadline and daily hours, then prepare your daily plan.</small>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Link className="btn s g" to="/courses">Browse courses ↗</Link>
+                    <Link className="btn s g" to="/projects">Browse projects ↗</Link>
+                    {targets.length > 0 && (
+                      <button type="button" className="btn s" disabled={busy === 'prepare'} onClick={preparePlanFromTargets}>
+                        {busy === 'prepare' ? 'Preparing...' : 'Prepare daily plan'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {!targets.length && <p className="mut text-sm mb-0">Nothing connected yet. Pick a course or project above, or add one below.</p>}
                 {targets.map((tg) => (
                   <div key={tg.id} className="clean-row">
-                    <div className="flex-1 min-w-[120px]">
-                      <b className="text-sm block">{tg.title}</b>
-                      <small className="mut">{tg.feasibility.summary}</small>
+                    <div className="flex-1 min-w-[140px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="clean-chip">{tg.target_type === 'project' ? 'Project' : tg.target_type === 'course' ? 'Course' : 'Skill'}</span>
+                        <b className="text-sm">{tg.title}</b>
+                      </div>
+                      <small className="mut block mt-0.5">
+                        {tg.hours_per_day ? `${tg.hours_per_day} h/day · ` : ''}
+                        {tg.hard_deadline ? `Finish by ${shortDay(tg.hard_deadline)}${tg.deadline_time ? ` ${tg.deadline_time}` : ''} · ` : ''}
+                        {tg.feasibility.summary}
+                      </small>
                     </div>
                     <span className={`clean-chip ${tg.feasibility.status === 'Feasible' ? 'ok' : tg.feasibility.status === 'Tight' ? 'warn' : 'bad'}`}>{tg.feasibility.status}</span>
                     <button type="button" className="btn s g" onClick={() => removeTarget(tg.id)} aria-label={`Remove ${tg.title}`}>
@@ -1264,18 +1329,35 @@ export function DayPlanPage() {
                   </div>
                 ))}
                 <form className="grid gap-2 pt-3 border-t border-dashed border-[var(--ln)]" onSubmit={addTarget}>
-                  <input type="text" required placeholder="Skill or course (e.g. Power BI)" value={targetForm.title} onChange={(e) => setTargetForm({ ...targetForm, title: e.target.value })} />
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid sm:grid-cols-[120px_1fr] gap-2">
+                    <select value={targetForm.target_type} onChange={(e) => setTargetForm({ ...targetForm, target_type: e.target.value })} aria-label="Type">
+                      <option value="course">Course</option>
+                      <option value="project">Project</option>
+                      <option value="skill">Skill</option>
+                    </select>
+                    <input type="text" required placeholder="Course or project title (e.g. FastAPI Backend Project)" value={targetForm.title} onChange={(e) => setTargetForm({ ...targetForm, title: e.target.value })} />
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-2">
                     <label className="text-xs font-semibold">
-                      Hours needed
-                      <input type="number" min="1" required value={targetForm.total_hours_needed} onChange={(e) => setTargetForm({ ...targetForm, total_hours_needed: e.target.value })} />
+                      By what date will you finish it?
+                      <input type="date" min={today} required value={targetForm.hard_deadline} onChange={(e) => setTargetForm({ ...targetForm, hard_deadline: e.target.value })} />
                     </label>
                     <label className="text-xs font-semibold">
-                      Finish in (days)
-                      <input type="number" min="1" required value={targetForm.value} onChange={(e) => setTargetForm({ ...targetForm, value: e.target.value })} />
+                      By what time? (optional)
+                      <input type="time" value={targetForm.deadline_time} onChange={(e) => setTargetForm({ ...targetForm, deadline_time: e.target.value })} />
                     </label>
                   </div>
-                  <button className="btn s">Add to my timetable</button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="text-xs font-semibold">
+                      Hours per day
+                      <input type="number" min="0.5" max="10" step="0.5" required value={targetForm.hours_per_day} onChange={(e) => setTargetForm({ ...targetForm, hours_per_day: e.target.value })} />
+                    </label>
+                    <label className="text-xs font-semibold">
+                      Total hours needed
+                      <input type="number" min="1" required value={targetForm.total_hours_needed} onChange={(e) => setTargetForm({ ...targetForm, total_hours_needed: e.target.value })} />
+                    </label>
+                  </div>
+                  <button className="btn s" disabled={busy === 'target'}>{busy === 'target' ? 'Preparing daily plan...' : 'Add & prepare daily plan'}</button>
                 </form>
               </div>
 

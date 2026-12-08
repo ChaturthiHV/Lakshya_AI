@@ -161,3 +161,85 @@ def test_ai_calendar_advisor_considers_all_problems_and_applies(db_and_client):
     ap2 = client.post(f"{P}/calendar/ai-suggestions/apply", headers=h, json={"action_type": "enable_commute_revision", "action_payload": {}})
     assert ap2.status_code == 200
     assert client.get(f"{P}/routine", headers=h).json()["study_preferences"]["commute_revision"] is True
+
+
+def test_connect_course_and_project_with_deadline_daily_hours_prepares_daily_plan(db_and_client):
+    client, _ = db_and_client
+    h = _login(client)
+    _save_college_routine(client, h, sleep="22:30", travel=30)
+
+    deadline = (date.today() + timedelta(days=10)).isoformat()
+    # Past deadline is rejected
+    bad = client.post(
+        f"{P}/targets",
+        headers=h,
+        json={
+            "title": "Old Course",
+            "target_type": "course",
+            "hours_per_day": 1.5,
+            "total_hours_needed": 10,
+            "hard_deadline": (date.today() - timedelta(days=1)).isoformat(),
+            "prepare_plan": True,
+        },
+    )
+    assert bad.status_code == 400
+
+    # Connect a course with deadline date, target time, daily hours -> prepares daily plan automatically
+    res_course = client.post(
+        f"{P}/targets",
+        headers=h,
+        json={
+            "title": "SQL & Data Analytics Course",
+            "target_type": "course",
+            "hours_per_day": 1.5,
+            "total_hours_needed": 12,
+            "hard_deadline": deadline,
+            "deadline_time": "21:00",
+            "prepare_plan": True,
+        },
+    )
+    assert res_course.status_code == 200, res_course.text
+    c_body = res_course.json()
+    assert c_body["plan_prepared"] is True
+    assert c_body["target"]["target_type"] == "course"
+    assert c_body["target"]["mode"] == "hours_per_day"
+    assert c_body["target"]["hours_per_day"] == 1.5
+    assert c_body["target"]["hard_deadline"] == deadline
+    assert c_body["target"]["deadline_time"] == "21:00"
+    assert c_body["feasibility"]["status"] in ("Feasible", "Tight", "Not feasible")
+
+    # Connect a project as well -> daily plan re-prepared with both targets
+    res_proj = client.post(
+        f"{P}/targets",
+        headers=h,
+        json={
+            "title": "Placement Drive Tracker Project",
+            "target_type": "project",
+            "hours_per_day": 1.0,
+            "total_hours_needed": 10,
+            "hard_deadline": (date.today() + timedelta(days=12)).isoformat(),
+            "deadline_time": "20:30",
+            "prepare_plan": True,
+        },
+    )
+    assert res_proj.status_code == 200, res_proj.text
+    p_body = res_proj.json()
+    assert p_body["plan_prepared"] is True
+    assert p_body["target"]["target_type"] == "project"
+
+    # Confirm both appear in /targets AND tasks are placed on upcoming daily timelines
+    targets = client.get(f"{P}/targets", headers=h).json()
+    by_title = {t["title"]: t for t in targets}
+    assert "SQL & Data Analytics Course" in by_title
+    assert "Placement Drive Tracker Project" in by_title
+    assert by_title["SQL & Data Analytics Course"]["hours_per_day"] == 1.5
+    assert by_title["Placement Drive Tracker Project"]["deadline_time"] == "20:30"
+
+    scheduled_titles = set()
+    for offset in range(7):
+        ds = (date.today() + timedelta(days=offset)).isoformat()
+        tl = client.get(f"{P}/day/{ds}", headers=h).json()
+        for b in tl["blocks"]:
+            if b.get("task_id"):
+                scheduled_titles.add(b["title"].replace(" (cont.)", "").strip())
+    assert "SQL & Data Analytics Course" in scheduled_titles or "Placement Drive Tracker Project" in scheduled_titles

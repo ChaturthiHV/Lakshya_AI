@@ -50,6 +50,13 @@ export function taskColor(id) {
   const n = Math.abs(Number(id) || 0)
   return TASK_PALETTE[n % TASK_PALETTE.length]
 }
+// The same skill / subject must always have the same colour, even when it is saved as several tasks (planner + class break).
+const normTitle = (t) => String(t || '').replace(/\(cont\.\)|\(part \d+\)/gi, '').trim().toLowerCase()
+export function titleColor(title) {
+  let h = 0
+  for (const ch of normTitle(title)) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  return TASK_PALETTE[h % TASK_PALETTE.length]
+}
 // readable text colour for any fill
 export function textOn(hex) {
   const h = hex.replace('#', '')
@@ -68,8 +75,9 @@ export function shade(hex, f = 0.62) {
 }
 export const isExtraFree = (b) => b.layer === 'L6_life' && /^free time/i.test(b.title || '')
 export function blockColor(b) {
-  if (b.task_id) return taskColor(b.task_id)
+  if (b.task_id) return titleColor(b.title || b.label)
   if (isExtraFree(b)) return '#2dd4bf' // free time the student added
+  if (b.filler && b.fill_kind !== 'break' && b.title) return lighten(titleColor(b.title), 0.45)
   return WHEEL_COLORS[b.layer] || '#9fb3d1'
 }
 const DAYPART = (h) => (h < 5 || h >= 21 ? '#6366f1' : h < 12 ? '#fbbf24' : h < 17 ? '#fb923c' : '#ec4899')
@@ -546,14 +554,14 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
     const dur = b.end_min - b.start_min
     const rm = (rIn + rOut) / 2
     const thick = (dur / 1440) * 2 * Math.PI * rm // width of the arc, where the letters stack sideways
-    const fs = small ? 9.5 : thick >= 44 ? 13 : thick >= 30 ? 11.5 : 10
-    if (thick < fs + 5) return null // too narrow: the hover card still shows it
+    const fs = small ? 9.5 : thick >= 44 ? 13 : thick >= 30 ? 11.5 : thick >= 16 ? 10 : 8
+    if (thick < fs + 2) return null // too narrow: the hover card still shows it
     const mid = (a0 + a1) / 2
     const [tx, ty] = pt(rm, mid)
     const flip = mid >= 180
     const rotate = flip ? mid + 90 : mid - 90
     const maxChars = Math.floor((rOut - rIn - 12) / (fs * 0.6))
-    if (maxChars < 3) return null
+    if (maxChars < 2) return null
     return (
       <text
         x={tx}

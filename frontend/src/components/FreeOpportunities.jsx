@@ -1,6 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
+import { Modal } from '../ui'
+
+const localISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const addDaysISO = (s, n) => {
+  const d = new Date(`${s}T00:00:00`)
+  d.setDate(d.getDate() + n)
+  return localISO(d)
+}
+const diffDaysInclusive = (fromIso, toIso) => {
+  const a = new Date(`${fromIso}T00:00:00`)
+  const b = new Date(`${toIso}T00:00:00`)
+  return Math.max(1, Math.round((b - a) / 86400000) + 1)
+}
 
 const TITLE = { course: 'Courses', project: 'Projects', job: 'Off-campus jobs' }
 const ABOUT = {
@@ -25,9 +39,15 @@ const ago = (iso) => {
  */
 export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVerifyProject = null }) {
   const { user, toast } = useApp()
+  const navigate = useNavigate()
+  const today = localISO(new Date())
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(false)
   const [added, setAdded] = useState({})
+  const [planItem, setPlanItem] = useState(null)
+  const [planForm, setPlanForm] = useState({ deadline: addDaysISO(today, 14), deadlineTime: '21:00', hoursPerDay: 1.5, totalHours: 12 })
+  const [planSaving, setPlanSaving] = useState(false)
+  const [planResult, setPlanResult] = useState(null)
   const timer = useRef(null)
   const reqId = useRef(0)
 
@@ -38,8 +58,21 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
       const q = new URLSearchParams({ kind: k })
       if (goalId) q.set('goal_id', String(goalId))
       if (focusKey) q.set('focus_skills', focusKey)
-      const res = await api(`/api/student/opportunities?${q.toString()}`)
-      if (my === reqId.current) setData(res) // a slower answer for a page/filter we already left must not overwrite this list
+      const [res, tgs] = await Promise.all([
+        api(`/api/student/opportunities?${q.toString()}`),
+        k === 'course' || k === 'project' ? api('/api/student/planning/targets').catch(() => []) : Promise.resolve([]),
+      ])
+      if (my === reqId.current) {
+        setData(res) // a slower answer for a page/filter we already left must not overwrite this list
+        if (Array.isArray(tgs) && tgs.length) {
+          const map = {}
+          const byTitle = new Set(tgs.map((t) => String(t.title || '').trim().toLowerCase()))
+          ;(res.items || []).forEach((it) => {
+            if (byTitle.has(String(it.title || '').slice(0, 120).trim().toLowerCase())) map[it.id] = true
+          })
+          setAdded((prev) => ({ ...prev, ...map }))
+        }
+      }
     } catch (ex) {
       toast(ex.message)
     }
@@ -77,17 +110,50 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
     }
   }
 
-  // A course becomes a learning target: you give nothing but the course, Lakshya picks the timings
-  const addToTimetable = async (it) => {
+  // Ask student for deadline (by what date/time) & daily hours, then prepare their daily plan
+  const openConnectModal = (it) => {
+    const estHours = Math.max(2, Math.round(it.hours || (kind === 'project' ? 18 : 12)))
+    const defaultDays = Math.max(5, Math.min(30, Math.ceil(estHours / 1.5)))
+    setPlanItem(it)
+    setPlanResult(null)
+    setPlanForm({
+      deadline: addDaysISO(today, defaultDays),
+      deadlineTime: '21:00',
+      hoursPerDay: 1.5,
+      totalHours: estHours,
+    })
+  }
+
+  const submitConnectPlan = async (e) => {
+    e.preventDefault()
+    if (!planItem) return
+    const hPerDay = Math.max(0.5, Number(planForm.hoursPerDay || 1))
+    const totHours = Math.max(1, Number(planForm.totalHours || hPerDay))
+    const daysSpan = diffDaysInclusive(today, planForm.deadline)
+    setPlanSaving(true)
     try {
-      await api('/api/student/planning/targets', {
+      const res = await api('/api/student/planning/targets', {
         method: 'POST',
-        body: { title: it.title.slice(0, 120), target_type: 'skill', mode: 'finish_in_days', value: 21, total_hours_needed: Math.max(1, Math.round(it.hours || 10)), hard_deadline: null },
+        body: {
+          title: planItem.title.slice(0, 120),
+          target_type: kind === 'project' ? 'project' : 'course',
+          mode: 'hours_per_day',
+          value: hPerDay,
+          hours_per_day: hPerDay,
+          total_hours_needed: totHours,
+          hard_deadline: planForm.deadline,
+          deadline_time: planForm.deadlineTime || null,
+          prepare_plan: true,
+          plan_days: Math.min(14, Math.max(7, daysSpan)),
+        },
       })
-      setAdded((a) => ({ ...a, [it.id]: true }))
-      toast('Added. Lakshya will find the timings in your free time.')
+      setAdded((a) => ({ ...a, [planItem.id]: true }))
+      setPlanResult(res)
+      toast('Connected! Your daily plan is ready.')
     } catch (ex) {
       toast(ex.message)
+    } finally {
+      setPlanSaving(false)
     }
   }
 
@@ -193,9 +259,9 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
                   {kind === 'course' ? 'Open course' : 'Apply'} ↗
                 </a>
               )}
-              {kind !== 'internship' && (
-                <button type="button" className="btn s g" disabled={added[it.id]} onClick={() => addToTimetable(it)}>
-                  {added[it.id] ? 'Added to my timetable' : 'Add to my timetable'}
+              {(kind === 'course' || kind === 'project') && (
+                <button type="button" className="btn s g" onClick={() => openConnectModal(it)}>
+                  {added[it.id] ? 'In daily plan ✓ · Re-plan' : 'Add to daily plan'}
                 </button>
               )}
               {kind === 'project' && onVerifyProject && (
@@ -208,6 +274,147 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
           </div>
         ))}
       </div>
+
+      <Modal open={!!planItem} onClose={() => setPlanItem(null)} title={planItem ? `Connect ${kind === 'project' ? 'Project' : 'Course'} to Daily Plan` : ''}>
+        {planItem && (
+          <div className="grid gap-3">
+            <div className="p-2.5 rounded-xl border border-[var(--ln)] bg-[var(--pa)]">
+              <b className="text-sm block">{planItem.title}</b>
+              <small className="mut">
+                {planItem.provider}
+                {planItem.duration ? ` · ${planItem.duration}` : ''}
+                {planItem.skills?.length ? ` · ${planItem.skills.slice(0, 4).join(', ')}` : ''}
+              </small>
+            </div>
+
+            {!planResult ? (
+              <form className="grid gap-3" onSubmit={submitConnectPlan}>
+                <div className="grid sm:grid-cols-2 gap-2.5">
+                  <label className="grid gap-1 text-xs font-semibold">
+                    By what date will you finish it? (Deadline)
+                    <input
+                      type="date"
+                      required
+                      min={today}
+                      value={planForm.deadline}
+                      onChange={(e) => setPlanForm({ ...planForm, deadline: e.target.value })}
+                    />
+                  </label>
+                  <label className="grid gap-1 text-xs font-semibold">
+                    By what time on that day?
+                    <input
+                      type="time"
+                      value={planForm.deadlineTime}
+                      onChange={(e) => setPlanForm({ ...planForm, deadlineTime: e.target.value })}
+                    />
+                  </label>
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-2.5">
+                  <label className="grid gap-1 text-xs font-semibold">
+                    Hours per day you will spend
+                    <input
+                      type="number"
+                      required
+                      min="0.5"
+                      max="10"
+                      step="0.5"
+                      value={planForm.hoursPerDay}
+                      onChange={(e) => setPlanForm({ ...planForm, hoursPerDay: e.target.value })}
+                    />
+                  </label>
+                  <label className="grid gap-1 text-xs font-semibold">
+                    Estimated total hours needed
+                    <input
+                      type="number"
+                      required
+                      min="1"
+                      max="300"
+                      step="0.5"
+                      value={planForm.totalHours}
+                      onChange={(e) => setPlanForm({ ...planForm, totalHours: e.target.value })}
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 items-center text-xs">
+                  <span className="mut font-semibold">Daily pace:</span>
+                  {[0.5, 1, 1.5, 2, 3].map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      className={`branch-pill ${Number(planForm.hoursPerDay) === h ? 'on' : ''}`}
+                      onClick={() => setPlanForm({ ...planForm, hoursPerDay: h })}
+                    >
+                      {h} h/day
+                    </button>
+                  ))}
+                </div>
+
+                {(() => {
+                  const daysCount = diffDaysInclusive(today, planForm.deadline || today)
+                  const daily = Math.max(0.5, Number(planForm.hoursPerDay || 1))
+                  const tot = Math.max(1, Number(planForm.totalHours || 1))
+                  const plannedCap = Math.round(daysCount * daily * 10) / 10
+                  const neededDaily = Math.ceil((tot / daysCount) * 2) / 2
+                  return (
+                    <div className={`p-2.5 rounded-xl border text-xs ${plannedCap < tot ? 'border-[var(--bad)] bg-[var(--pa)]' : 'border-[var(--ln)] bg-[var(--bg)]'}`}>
+                      <b>
+                        {daysCount} day(s) × {daily} h/day = {plannedCap} h available before {planForm.deadline}
+                        {planForm.deadlineTime ? ` (${planForm.deadlineTime})` : ''}
+                      </b>
+                      {plannedCap < tot ? (
+                        <span className="block mt-1" style={{ color: 'var(--bad)' }}>
+                          That gives {plannedCap} h, short of {tot} h. Try {neededDaily} h/day or extend the deadline.
+                        </span>
+                      ) : (
+                        <span className="block mut mt-1">Lakshya will schedule this into your daily free slots around your classes and routine.</span>
+                      )}
+                    </div>
+                  )
+                })()}
+
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button type="button" className="btn s g" onClick={() => setPlanItem(null)}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn s" disabled={planSaving}>
+                    {planSaving ? 'Preparing daily plan...' : 'Save & prepare daily plan'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="grid gap-3">
+                <div className="p-3 rounded-xl border-2 border-[var(--ok)] bg-[var(--pa)] grid gap-1.5 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <b>Daily plan prepared!</b>
+                    {planResult.feasibility && (
+                      <span className={`clean-chip ${planResult.feasibility.status === 'Feasible' ? 'ok' : planResult.feasibility.status === 'Tight' ? 'warn' : 'bad'}`}>
+                        {planResult.feasibility.status}
+                      </span>
+                    )}
+                  </div>
+                  <small className="mut">{planResult.feasibility?.summary}</small>
+                  {planResult.plan?.why_changed && <small>{planResult.plan.why_changed}</small>}
+                  {(planResult.plan?.alerts || []).slice(0, 2).map((a, idx) => (
+                    <small key={idx} className="font-semibold" style={{ color: 'var(--bad)' }}>
+                      {a.message}
+                    </small>
+                  ))}
+                </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button type="button" className="btn s g" onClick={() => setPlanItem(null)}>
+                    Stay here
+                  </button>
+                  <button type="button" className="btn s" onClick={() => { setPlanItem(null); navigate('/day') }}>
+                    Open Daily Plan →
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   )
 }

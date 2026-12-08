@@ -482,8 +482,9 @@ def list_items(db: Session, kind: str, goals: Optional[list[str]] = None, skills
     scored = []
     for idx, r in enumerate(rows):
         scored.append((score_item(r, explain_match(r, goals, skills), kind), idx, r))
-    scored.sort(key=lambda t: (-t[0], t[1]))  # idx keeps "newest first" among equals; matches first, the rest fills the list up to the limit
-    return [r for _, _, r in scored[:limit]]
+    scored.sort(key=lambda t: (-t[0], t[1]))  # idx keeps "newest first" among equals
+    # Only what serves the career goal or a skill it needs is shown: an unrelated item never fills the list. The hourly search tops it up with goal-focused finds.
+    return [r for sc, _, r in scored if sc > 0][:limit]
 
 
 def student_focus(db: Session, user_id: int) -> tuple[list[str], list[str]]:

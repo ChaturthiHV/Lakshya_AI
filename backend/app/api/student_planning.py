@@ -1,6 +1,8 @@
 """Student Planning, Calendar, 7-Layer Daily Timetable, Rescheduling, Dashboard & Copilot (B1-B12, X1-X7, CL1-CL13, DP1-DP27)."""
 from __future__ import annotations
 
+import re
+
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
@@ -59,7 +61,7 @@ from ..services.timetable_parse import normalize_slots
 from ..services.upload_pipeline import calendar_rows_from_upload, timetable_from_upload
 from ..services.planner_nlu import interpret as planner_interpret_text, parse_new_task, split_task_commands
 from ..services import auto_planner
-from ..services.day_filler import fill_day
+from ..services.day_filler import GENERIC_SKILLS, fill_day
 from ..services.student_dates import (
     CIE_TYPES, EXAM_TYPES, next_date_for_subject, student_academic_events, upcoming,
 )
@@ -372,6 +374,27 @@ def get_calendar(user: User = Depends(get_current_user), db: Session = Depends(g
     }
 
 
+@router.get("/calendar/week")
+def get_calendar_week(start: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Every study task of the 7 days from `start`, with the exact time the daily plan gave it (what the day wheel shows)."""
+    try:
+        d0 = date.fromisoformat(start[:10])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="start must be a date like 2026-12-07")
+    items: list[dict[str, Any]] = []
+    for i in range(7):
+        ds = (d0 + timedelta(days=i)).isoformat()
+        tl = get_day_timeline(ds, user=user, db=db)
+        for b in tl["blocks"]:
+            if not b.get("task_id") or b["end_min"] <= b["start_min"]:
+                continue
+            items.append({
+                "task_id": b["task_id"], "date": ds, "title": re.sub(r"\s*\(cont\.\)", "", str(b.get("label") or b["title"])).strip(),
+                "start_min": b["start_min"], "end_min": min(1440, b["end_min"]), "status": b.get("task_status"),
+            })
+    return {"start": d0.isoformat(), "tasks": items}
+
+
 @router.post("/calendar/events")
 def add_student_calendar_event(req: CalendarEventReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     validated = validate_calendar_row(req.model_dump())
@@ -603,13 +626,17 @@ class TimetableExceptionReq(BaseModel):
 
 
 class LearningTargetReq(BaseModel):
-    target_type: str = "skill"
+    target_type: str = "skill"  # course | project | skill | module
     ref_id: Optional[int] = None
     title: str
-    mode: str = "finish_in_days"
+    mode: str = "finish_in_days"  # finish_in_days | hours_per_week | hours_per_day
     value: float = 14.0
+    hours_per_day: Optional[float] = Field(default=None, gt=0, le=16)
     total_hours_needed: float = 18.0
     hard_deadline: Optional[str] = None
+    deadline_time: Optional[str] = None  # optional HH:MM finish-by time on deadline
+    prepare_plan: bool = False
+    plan_days: Optional[int] = Field(default=None, ge=1, le=14)
 
 
 class CreateTaskReq(BaseModel):
@@ -1282,16 +1309,25 @@ def _fill_blocks(db: Session, user: User, tl: dict[str, Any]) -> list[dict[str, 
     spans = [TimeBlock(b["start_min"], b["end_min"], b["title"], b["layer"], {"non_blocking": b["layer"] == "L5_calendar" and b["title"].startswith("Holiday:")}) for b in tl["blocks"]]
     unwell = any(l["kind"] == "unwell" and l["start_date"] <= tl["date"] <= (l["end_date"] or l["start_date"]) for l in tl["life_events"])
     pieces = fill_day(spans, academics, skills, target.toordinal(), sp.session_minutes, sp.break_minutes, unwell)
-    # each suggestion appears once a day and never repeats a task already planned; no break blocks, so free time stays open
-    seen = {b["title"].replace(" (cont.)", "").strip().lower() for b in tl["blocks"] if b.get("task_id")}
-    once = []
+    # A suggestion never repeats a skill or subject already planned that day, but no slot is ever dropped: a repeat is swapped for
+    # the next different one, so the wheel has no empty part. Only when every option is used up does a slot become a break.
+    norm = lambda t: re.sub(r"\(cont\.\)|\(part \d+\)", "", t or "", flags=re.I).strip().lower()  # noqa: E731
+    seen = {norm(b["title"]) for b in tl["blocks"] if b.get("task_id")}
+    pools = {"academic": list(academics), "skill": list(skills) or list(GENERIC_SKILLS)}
     for p in pieces:
-        key = p["title"].replace(" (cont.)", "").strip().lower()
-        if p["fill_kind"] != "break" and key not in seen:
-            seen.add(key)
-            once.append(p)
-    pieces = once
-    layers = {"academic": "L7_fill_academic", "skill": "L7_fill_skill"}
+        if p["fill_kind"] == "break":
+            continue
+        if norm(p["title"]) in seen:
+            alt = next((t for t in pools[p["fill_kind"]] if norm(t) not in seen), None) or next((t for k, ts in pools.items() if k != p["fill_kind"] for t in ts if norm(t) not in seen), None)
+            if alt:
+                p["title"] = alt
+                p["fill_kind"] = "academic" if alt in pools["academic"] else "skill"
+            else:
+                p["title"], p["fill_kind"], p["why"] = "Break", "break", "Rest before the next session"
+        seen.add(norm(p["title"]))
+    # a break or rest piece is a real, visible block: free time never shows as an empty hole
+    layers_break = "L7_fill_break"
+    layers = {"academic": "L7_fill_academic", "skill": "L7_fill_skill", "break": layers_break}
     return [
         {
             **p, "layer": layers[p["fill_kind"]], "filler": True,
@@ -2483,6 +2519,56 @@ def undo_last_reschedule(user: User = Depends(get_current_user), db: Session = D
 
 # --- Learning Targets & Time Budget Feasibility (DP8, DP9) ---
 
+def _target_feasibility(
+    db: Session, user: User, prof: StudentProfile, sp: StudyPreference,
+    events: list[dict[str, Any]], classes: list[dict[str, Any]], life_events: list[dict[str, Any]],
+    tg: LearningTarget, today: date,
+) -> dict[str, Any]:
+    if tg.hard_deadline:
+        try:
+            days = max(1, (date.fromisoformat(tg.hard_deadline) - today).days + 1)
+        except ValueError:
+            days = 14
+    elif tg.mode == "finish_in_days":
+        days = max(1, int(tg.value))
+    elif tg.mode == "hours_per_day" and tg.value > 0:
+        days = max(1, int(-(-tg.total_hours_needed // tg.value)))
+    else:
+        days = 14
+    days = min(days, 30)
+    free_mins = []
+    for i in range(days):
+        d = today + timedelta(days=i)
+        kind = routine_kind_for(d, events)
+        rt = _routine_dict(db, user.id, kind)
+        dl = build_day_layers(d, rt, classes, events, life_events, bare=not rt["saved"])
+        free_mins.append(dl["total_free_minutes"])
+    return compute_time_budget_feasibility(
+        hours_needed=tg.total_hours_needed,
+        free_minutes_per_day=free_mins,
+        max_study_hours_per_day=sp.max_study_hours_per_day,
+        buffer_minutes=sp.buffer_minutes,
+        mode=tg.mode,
+        target_value=tg.value,
+    )
+
+
+def _target_out(tg: LearningTarget, feas: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": tg.id,
+        "target_type": tg.target_type,
+        "ref_id": tg.ref_id,
+        "title": tg.title,
+        "mode": tg.mode,
+        "value": tg.value,
+        "hours_per_day": round(tg.value, 2) if tg.mode == "hours_per_day" else None,
+        "total_hours_needed": tg.total_hours_needed,
+        "hard_deadline": tg.hard_deadline,
+        "deadline_time": getattr(tg, "deadline_time", None),
+        "feasibility": feas,
+    }
+
+
 @router.get("/targets")
 def list_targets_with_feasibility(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     prof = _get_profile(db, user)
@@ -2494,52 +2580,96 @@ def list_targets_with_feasibility(user: User = Depends(get_current_user), db: Se
         for l in db.query(LifeEvent).filter(LifeEvent.user_id == user.id).all()
     ]
     today = today_ist()
-
     targets = db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all()
-    out = []
-    for tg in targets:
-        if tg.hard_deadline:
-            days = max(1, (date.fromisoformat(tg.hard_deadline) - today).days)
-        elif tg.mode == "finish_in_days":
-            days = max(1, int(tg.value))
-        else:
-            days = 14
-        days = min(days, 30)
-        free_mins = []
-        for i in range(days):
-            d = today + timedelta(days=i)
-            kind = routine_kind_for(d, events)
-            rt = _routine_dict(db, user.id, kind)
-            dl = build_day_layers(d, rt, classes, events, life_events, bare=not rt["saved"])
-            free_mins.append(dl["total_free_minutes"])
-        feas = compute_time_budget_feasibility(
-            hours_needed=tg.total_hours_needed,
-            free_minutes_per_day=free_mins,
-            max_study_hours_per_day=sp.max_study_hours_per_day,
-            buffer_minutes=sp.buffer_minutes,
-            mode=tg.mode,
-            target_value=tg.value,
-        )
-        out.append({
-            "id": tg.id,
-            "target_type": tg.target_type,
-            "title": tg.title,
-            "mode": tg.mode,
-            "value": tg.value,
-            "total_hours_needed": tg.total_hours_needed,
-            "hard_deadline": tg.hard_deadline,
-            "feasibility": feas,
-        })
-    return out
+    return [_target_out(tg, _target_feasibility(db, user, prof, sp, events, classes, life_events, tg, today)) for tg in targets]
 
 
 @router.post("/targets")
 def create_learning_target(req: LearningTargetReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    tg = LearningTarget(user_id=user.id, **req.model_dump())
-    db.add(tg)
+    today = today_ist()
+    hard_deadline = req.hard_deadline or None
+    if hard_deadline:
+        try:
+            d_end = date.fromisoformat(hard_deadline)
+            if d_end < today:
+                raise HTTPException(status_code=400, detail="Deadline date cannot be in the past.")
+            days_span = max(1, (d_end - today).days + 1)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Bad deadline date format (expected YYYY-MM-DD).")
+    else:
+        days_span = max(1, int(req.value)) if req.mode == "finish_in_days" else 14
+
+    d_time = None
+    if req.deadline_time:
+        _hm(req.deadline_time)
+        d_time = req.deadline_time
+
+    mode = req.mode
+    value = float(req.value)
+    if req.hours_per_day is not None:
+        mode = "hours_per_day"
+        value = float(req.hours_per_day)
+
+    total_hours = float(req.total_hours_needed or 0)
+    if total_hours <= 0:
+        if mode == "hours_per_day":
+            total_hours = round(value * days_span, 1)
+        else:
+            total_hours = 12.0
+
+    # If the student already added this exact course/project, update its deadline & daily hours instead of duplicating
+    clean_title = req.title.strip()[:200]
+    existing = (
+        db.query(LearningTarget)
+        .filter(
+            LearningTarget.user_id == user.id,
+            LearningTarget.target_type == req.target_type,
+            LearningTarget.title.ilike(clean_title),
+        )
+        .first()
+    )
+    if existing and (req.hours_per_day is not None or req.prepare_plan):
+        existing.ref_id = req.ref_id if req.ref_id is not None else existing.ref_id
+        existing.mode = mode
+        existing.value = value
+        existing.total_hours_needed = total_hours
+        existing.hard_deadline = hard_deadline
+        existing.deadline_time = d_time
+        tg = existing
+    else:
+        tg = LearningTarget(
+            user_id=user.id,
+            target_type=req.target_type,
+            ref_id=req.ref_id,
+            title=clean_title,
+            mode=mode,
+            value=value,
+            total_hours_needed=total_hours,
+            hard_deadline=hard_deadline,
+            deadline_time=d_time,
+        )
+        db.add(tg)
     db.commit()
     db.refresh(tg)
-    return {"id": tg.id}
+
+    prof = _get_profile(db, user)
+    sp = _study_pref(db, user.id)
+    events = _all_calendar_events(db, user.id, prof)
+    classes = _all_class_slots(db, user.id, prof)
+    life_events = [
+        {"id": l.id, "title": l.title, "kind": l.kind, "start_date": l.start_date, "end_date": l.end_date, "start_time": l.start_time, "end_time": l.end_time}
+        for l in db.query(LifeEvent).filter(LifeEvent.user_id == user.id).all()
+    ]
+    feas = _target_feasibility(db, user, prof, sp, events, classes, life_events, tg, today)
+    out: dict[str, Any] = {"id": tg.id, "target": _target_out(tg, feas), "feasibility": feas}
+    if req.prepare_plan:
+        horizon = min(14, max(7, req.plan_days or days_span))
+        plan_res = auto_plan_apply(AutoPlanReq(days=horizon), user=user, db=db)
+        prompt = _build_adaptive_prompt(db, user, today.isoformat())
+        out["plan_prepared"] = True
+        out["plan"] = plan_res
+        out["adaptive_prompt"] = prompt
+    return out
 
 
 @router.delete("/targets/{target_id}")
@@ -3170,10 +3300,29 @@ def _planning_skills(db: Session, prof: Any, user: User, today: date) -> list[au
         remaining = int(tg.total_hours_needed * 60) - done_by_title.get(tg.title, 0)
         if remaining < auto_planner.MIN_SESSION:
             continue
-        dl = days_until(tg.hard_deadline, today) if tg.hard_deadline else None
-        if dl is None:
-            dl = int(tg.value) if tg.mode == "finish_in_days" else int(-(-remaining // max(1, int(tg.value * 60 / 7))))
-        skills.append(auto_planner.SkillIn(id=tg.id, title=tg.title, remaining_min=remaining, days_left=max(1, min(dl, 90)), rank=int(tg.priority_rank or 5), why={"course": "Your course", "project": "Your project"}.get(tg.target_type)))
+        daily_min: Optional[int] = None
+        if tg.mode == "hours_per_day" and tg.value > 0:
+            daily_min = max(auto_planner.MIN_SESSION, int(round(float(tg.value) * 60)))
+        dl_raw = days_until(tg.hard_deadline, today) if tg.hard_deadline else None
+        if dl_raw is not None:
+            dl = max(1, dl_raw + 1)
+        elif tg.mode == "finish_in_days":
+            dl = int(tg.value)
+        elif tg.mode == "hours_per_day" and daily_min:
+            dl = max(1, int(-(-remaining // max(1, daily_min))))
+        else:
+            dl = int(-(-remaining // max(1, int(tg.value * 60 / 7))))
+        skills.append(auto_planner.SkillIn(
+            id=tg.id,
+            title=tg.title,
+            remaining_min=remaining,
+            days_left=max(1, min(dl, 90)),
+            rank=1 if tg.mode == "hours_per_day" else int(tg.priority_rank or 5),
+            why={"course": "Your course", "project": "Your project"}.get(tg.target_type),
+            daily_min=daily_min,
+            hard_deadline=tg.hard_deadline,
+            deadline_time=getattr(tg, "deadline_time", None),
+        ))
     # then the student's career goal: what is still missing, apart from what a course or project they took already covers
     covered: set[int] = set()
     for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all():
@@ -3404,6 +3553,7 @@ def _auto_plan(db: Session, user: User, horizon: int, breaks: Optional[list[dict
         unwell = next((l for l in life_events if l["kind"] == "unwell" and l["start_date"] <= ds <= (l["end_date"] or l["start_date"])), None)
         day_inputs.append(auto_planner.DayIn(
             day=d, budget_min=max(0, budget),
+            skill_titles_today={b["title"] for b in (breaks or []) if b["date"] == ds},
             skip_reason="You marked this day as unwell, so it is left free for rest." if unwell else None,
         ))
 
@@ -3461,7 +3611,7 @@ def auto_plan_apply(req: AutoPlanReq, user: User = Depends(get_current_user), db
         for tk in d["tasks"]:
             t = TaskItem(
                 user_id=user.id, title=tk["title"], kind=tk["kind"], scheduled_date=d["date"], duration_minutes=tk["minutes"],
-                priority_score=tk["priority_score"], source="ai", subject_id=tk.get("subject_id"), module_id=tk.get("module_id"),
+                priority_score=tk["priority_score"], hard_deadline=tk.get("hard_deadline"), source="ai", subject_id=tk.get("subject_id"), module_id=tk.get("module_id"),
             )
             db.add(t)
             created.append(t)

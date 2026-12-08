@@ -586,10 +586,11 @@ class LearningTarget(Base):
     target_type: Mapped[str] = mapped_column(String(30), nullable=False)  # course | skill | project | module
     ref_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
-    mode: Mapped[str] = mapped_column(String(30), default="finish_in_days", nullable=False)  # finish_in_days | hours_per_week
+    mode: Mapped[str] = mapped_column(String(30), default="finish_in_days", nullable=False)  # finish_in_days | hours_per_week | hours_per_day
     value: Mapped[float] = mapped_column(Float, default=14.0, nullable=False)
     total_hours_needed: Mapped[float] = mapped_column(Float, default=12.0, nullable=False)
     hard_deadline: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    deadline_time: Mapped[str | None] = mapped_column(String(10), nullable=True)
     priority_rank: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
 
 
