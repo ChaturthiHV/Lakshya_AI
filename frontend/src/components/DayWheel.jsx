@@ -32,6 +32,9 @@ export const WHEEL_COLORS = {
   L7_study_career: '#f59e0b',
   L7_study_learning: '#10b981',
   L7_buffer: '#e8d27a',
+  L7_fill_academic: '#93c5fd', // suggested slots are the pale versions of study and self-learning
+  L7_fill_skill: '#86e0bd',
+  L7_fill_break: '#e2e8f0',
 }
 // Every study task gets its own colour (stable per task id).
 export const TASK_PALETTE = [
@@ -67,7 +70,12 @@ export function blockColor(b) {
 }
 const DAYPART = (h) => (h < 5 || h >= 21 ? '#6366f1' : h < 12 ? '#fbbf24' : h < 17 ? '#fb923c' : '#ec4899')
 const QUIET = new Set(['L1_sleep', 'L2_latenight', 'L2_routine'])
-const ORDER = (layer) => (layer === 'L0_free' ? 0 : QUIET.has(layer) ? 1 : layer.startsWith('L7_study') ? 4 : layer === 'L7_buffer' ? 2 : 3)
+// who is drawn on top when two overlap: a holiday banner is under the filled slots, which are under everything real
+const ORDER = (b) => {
+  if (b.layer === 'L5_calendar' && /^holiday/i.test(b.title || '')) return -1
+  if (b.filler || b.layer === 'L0_free') return 0
+  return QUIET.has(b.layer) ? 1 : b.layer.startsWith('L7_study') ? 4 : b.layer === 'L7_buffer' ? 2 : 3
+}
 
 const rad = (deg) => (deg * Math.PI) / 180
 const pt = (r, deg) => [CX + r * Math.sin(rad(deg)), CY - r * Math.cos(rad(deg))]
@@ -98,6 +106,9 @@ const LAYER_LABEL = {
   L7_study_career: 'Career',
   L7_study_learning: 'Self-learning',
   L7_buffer: 'Buffer',
+  L7_fill_academic: 'Suggested study',
+  L7_fill_skill: 'Suggested skill',
+  L7_fill_break: 'Break',
 }
 
 /** Turns a timeline block into what the hover card shows. */
@@ -106,9 +117,10 @@ export function tipOf(b) {
   const tag = b.task_status === 'done' ? 'Done' : isExtraFree(b) ? 'Free time' : LAYER_LABEL[b.layer] || ''
   let note = b.task_id ? (b.fixed ? 'Time set by you' : 'Timed by Lakshya') : ''
   if (b.continued_from_prev_day) note = 'Continued from yesterday'
+  else if (b.filler) note = b.why || ''
   else if (b.continues_past_midnight && b.continues_until_hhmm) note = `Continues until ${b.continues_until_hhmm} tomorrow`
   return {
-    title: String(b.title || '').replace(/\(cont\.\)/, '').trim() || 'Free time',
+    title: String(b.label || b.title || '').replace(/\(cont\.\)/, '').trim() || 'Free time',
     time: `${b.start_hhmm || hhmm(b.start_min)} – ${b.end_hhmm || hhmm(b.end_min)}`,
     dur: fmtDur(dur),
     tag,
@@ -165,6 +177,7 @@ const clip = (s, n) => (s.length > n ? `${s.slice(0, Math.max(1, n - 1))}…` : 
  */
 export function routineEditOf(b) {
   if (!b) return null
+  if (b.filler) return { start: true, end: true } // suggested study, skill and break slots can all be stretched or shrunk from both ends
   const t = String(b.title || '')
   if (b.layer === 'L2_routine') return ROUTINE_TITLES.includes(t) || t === 'Free time' ? { start: true, end: true } : null
   if (b.layer === 'L2_latenight') return { start: false, end: true }
@@ -189,7 +202,11 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
   const dragRef = useRef(null)
 
   const blocks = useMemo(
-    () => [...timeline.blocks].filter((b) => b.end_min > b.start_min).sort((a, b) => ORDER(a.layer) - ORDER(b.layer) || a.start_min - b.start_min),
+    () =>
+      [...timeline.blocks, ...(timeline.fill_blocks || [])]
+        .filter((b) => b.end_min > b.start_min)
+        .map((b) => (timeline.lunch_is_break && b.layer === 'L2_routine' && b.title === 'Lunch' ? { ...b, label: 'Lunch break' } : b))
+        .sort((a, b) => ORDER(a) - ORDER(b) || a.start_min - b.start_min),
     [timeline],
   )
 
@@ -198,7 +215,7 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
     for (const b of blocks) {
       let segs = [[b.start_min, b.end_min]]
       for (const o of blocks) {
-        if (o === b || ORDER(o.layer) <= ORDER(b.layer)) continue
+        if (o === b || ORDER(o) <= ORDER(b)) continue
         const next = []
         for (const [x, y] of segs) {
           if (o.end_min <= x || o.start_min >= y) next.push([x, y])
@@ -305,7 +322,8 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
     let loName = ''
     let hiName = ''
     for (const x of blocks) {
-      if (x === b || x.layer === 'L0_free' || x.layer === 'L7_buffer' || x.layer === 'L2_latenight' || x.layer.startsWith('L7_study')) continue
+      if (x === b || x.filler || x.layer === 'L0_free' || x.layer === 'L7_buffer' || x.layer === 'L2_latenight') continue
+      if (x.layer.startsWith('L7_study') && !b.filler) continue // routine can push a task aside; a suggested slot stops at it
       if (x.title === 'Wake up' || /^holiday/i.test(x.title || '') || x.non_blocking) continue
       if (x.end_min <= b.start_min && x.end_min > lo) { lo = x.end_min; loName = x.title }
       if (x.start_min >= b.end_min && x.start_min < hi) { hi = x.start_min; hiName = x.title }
@@ -461,7 +479,7 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
         fill={textOn(blockColor(b))}
         style={{ pointerEvents: 'none' }}
       >
-        {clip(b.title.replace(/\(cont\.\)/, '↪'), maxChars)}
+        {clip((b.label || b.title).replace(/\(cont\.\)/, '↪'), maxChars)}
       </text>
     )
   }

@@ -69,7 +69,7 @@ class EmailOTP(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     email: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
-    purpose: Mapped[str] = mapped_column(String(30), nullable=False)  # student_register | admin_register
+    purpose: Mapped[str] = mapped_column(String(30), nullable=False)  # student_register | admin_register | password_reset
     code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     consumed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

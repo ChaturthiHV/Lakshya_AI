@@ -148,7 +148,73 @@ function OtpBox({ sendPath, verifyPath, sendBody, otp, setOtp, verified, setVeri
   )
 }
 
-function LoginForm({ portal, onGoRegister }) {
+function ForgotPasswordForm({ portal, onDone }) {
+  const { toast } = useApp()
+  const [email, setEmail] = useState('')
+  const [otp, setOtp] = useState('')
+  const [verified, setVerified] = useState(false)
+  const [password, setPassword] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const address = email.trim().toLowerCase()
+  const validEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)
+
+  const submit = async (e) => {
+    e.preventDefault()
+    if (!verified) return
+    if (password !== confirm) return setErr('Passwords do not match')
+    setBusy(true)
+    setErr('')
+    try {
+      await api('/api/auth/password/reset', { method: 'POST', body: { email: address, portal, otp, new_password: password, confirm_password: confirm } })
+      toast('Password changed. Sign in with your new password.')
+      onDone()
+    } catch (ex) {
+      setErr(ex.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form className="grid gap-3" onSubmit={submit}>
+      {err && <div className="alert text-sm font-semibold mb-0">{err}</div>}
+      <label className="grid gap-1 text-sm font-semibold">
+        Registered email
+        <input type="email" required readOnly={verified} value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" placeholder="your.email@gmail.com" />
+      </label>
+      <small className="mut">A code is sent only if this email has a registered {portal} account.</small>
+      {validEmail && (
+        <OtpBox
+          sendPath="/api/auth/password/send-otp"
+          verifyPath="/api/auth/password/verify-otp"
+          sendBody={{ email: address, portal }}
+          otp={otp}
+          setOtp={setOtp}
+          verified={verified}
+          setVerified={setVerified}
+          resetKey={address}
+        />
+      )}
+      {validEmail && verified && (
+        <>
+          <PasswordFields password={password} setPassword={setPassword} confirm={confirm} setConfirm={setConfirm} />
+          <button className="btn" disabled={busy}>
+            {busy ? 'Saving...' : 'Change password'}
+          </button>
+        </>
+      )}
+      <div className="mt-2 pt-3 border-t-2 border-dashed border-[var(--ln)] flex justify-end">
+        <button type="button" className="btn g s" onClick={onDone}>
+          Back to Login
+        </button>
+      </div>
+    </form>
+  )
+}
+
+function LoginForm({ portal, onGoRegister, onForgot }) {
   const { login, toast } = useApp()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -200,6 +266,9 @@ function LoginForm({ portal, onGoRegister }) {
           placeholder="Enter password"
         />
       </label>
+      <button type="button" className="text-sm underline font-semibold justify-self-end" onClick={onForgot}>
+        Forgot password?
+      </button>
       <button className="btn mt-1" disabled={busy}>
         {busy ? 'Signing in...' : portal === 'admin' ? 'Login as Admin' : 'Login as Student'}
       </button>
@@ -562,6 +631,8 @@ function AdminRegisterForm({ onRegistered }) {
   )
 }
 
+const MODE_TITLE = { login: 'Login', register: 'Register', forgot: 'Forgot Password' }
+
 export function AuthPage() {
   const [portal, setPortal] = useState('student')
   const [mode, setMode] = useState('login')
@@ -587,7 +658,7 @@ export function AuthPage() {
             <i />
             Lakshya AI
           </div>
-          <h1>{portal === 'admin' ? 'Admin' : 'Student'} {mode === 'login' ? 'Login' : 'Register'}</h1>
+          <h1>{portal === 'admin' ? 'Admin' : 'Student'} {MODE_TITLE[mode]}</h1>
           <button type="button" className="pill" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
             {theme === 'dark' ? 'Light' : 'Dark'}
           </button>
@@ -614,9 +685,7 @@ export function AuthPage() {
         <div className="card lift" style={{ maxWidth: mode === 'register' && portal === 'student' ? 720 : 520, margin: '0 auto' }}>
           <div className="flex items-center justify-between gap-2 mb-4">
             <h2 className="text-2xl mb-0">
-              {portal === 'admin'
-                ? mode === 'login' ? 'Admin Login' : 'Admin Register'
-                : mode === 'login' ? 'Student Login' : 'Student Register'}
+              {portal === 'admin' ? 'Admin' : 'Student'} {MODE_TITLE[mode]}
             </h2>
             <span className={`chip ${portal === 'admin' ? 'car' : 'ok'}`}>
               {portal === 'admin' ? 'Admin' : 'Student'}
@@ -624,8 +693,9 @@ export function AuthPage() {
           </div>
 
           {mode === 'login' && (
-            <LoginForm key={portal} portal={portal} onGoRegister={() => setMode('register')} />
+            <LoginForm key={portal} portal={portal} onGoRegister={() => setMode('register')} onForgot={() => setMode('forgot')} />
           )}
+          {mode === 'forgot' && <ForgotPasswordForm key={portal} portal={portal} onDone={() => setMode('login')} />}
           {mode === 'register' && portal === 'student' && (
             <StudentRegisterForm rosterMeta={rosterMeta} onSwitchLogin={() => setMode('login')} />
           )}

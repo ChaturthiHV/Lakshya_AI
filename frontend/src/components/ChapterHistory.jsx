@@ -10,7 +10,6 @@ const FILTERS = [
   ['explain', 'Explanations'],
   ['doubt_chat', 'Doubts'],
   ['flashcards', 'Flashcards'],
-  ['translate', 'Translations'],
   ['quiz', 'Quizzes'],
 ]
 
@@ -18,7 +17,6 @@ const FEATURE_LABEL = {
   explain: 'Explanation',
   doubt_chat: 'Doubt',
   flashcards: 'Flashcards',
-  translate: 'Translation',
   quiz: 'Quiz',
 }
 
@@ -26,7 +24,6 @@ const FEATURE_TONE = {
   explain: NODE_PALETTE[0],
   doubt_chat: NODE_PALETTE[4],
   flashcards: NODE_PALETTE[2],
-  translate: NODE_PALETTE[5],
   quiz: NODE_PALETTE[1],
 }
 
@@ -361,7 +358,7 @@ export function ChapterHistory({ subject, module, only }) {
               ? 'Every quiz you finished for this subject, with scores and full answer review.'
               : only === 'flashcards'
                 ? 'Every flashcard deck you generated for this subject.'
-                : 'Everything you asked the AI, flashcard decks, translations and quiz scores for this chapter only.'}
+                : 'Everything you asked the AI, flashcard decks and quiz scores for this chapter only.'}
           </small>
         </div>
         <div className="flex gap-2 flex-wrap">

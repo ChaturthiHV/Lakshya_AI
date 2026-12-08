@@ -256,14 +256,6 @@ export function ProfilePage() {
                 Target package (LPA)
                 <input type="number" step="0.5" min={0} value={acad.target_package_lpa} onChange={(e) => setAcad({ ...acad, target_package_lpa: e.target.value })} />
               </label>
-              <label className="flex items-center gap-2 text-sm font-semibold sm:self-end">
-                <input
-                  type="checkbox"
-                  checked={acad.keep_tech_terms_english}
-                  onChange={(e) => setAcad({ ...acad, keep_tech_terms_english: e.target.checked })}
-                />
-                Keep technical terms in English when translating
-              </label>
             </div>
 
             <div className="grid gap-1.5">

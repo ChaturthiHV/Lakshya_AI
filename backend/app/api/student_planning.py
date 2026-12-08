@@ -59,12 +59,14 @@ from ..services.timetable_parse import normalize_slots
 from ..services.upload_pipeline import calendar_rows_from_upload, timetable_from_upload
 from ..services.planner_nlu import interpret as planner_interpret_text, parse_new_task, split_task_commands
 from ..services import auto_planner
+from ..services.day_filler import fill_day
 from ..services.student_dates import (
     CIE_TYPES, EXAM_TYPES, next_date_for_subject, student_academic_events, upcoming,
 )
 from ..services.scheduler import (
     IST,
     PlannerConfig,
+    TimeBlock,
     build_day_layers,
     compute_balance_and_clash,
     compute_estimate_correction,
@@ -136,14 +138,15 @@ _OFFDAY_DEFAULTS: dict[str, Any] = {
 
 
 def _routine_dict(db: Session, user_id: int, kind: str = "college_day") -> dict[str, Any]:
-    """The student's saved routine for this kind of day, or sensible defaults (saved=False) until they set it."""
-    r = db.query(DailyRoutineProfile).filter(
-        DailyRoutineProfile.user_id == user_id, DailyRoutineProfile.profile_kind == kind
-    ).first()
+    """The student's routine for this kind of day. A routine saved once is the default for every other kind of day too
+    (inherited_from says which); until anything is saved, sensible defaults with saved=False."""
+    rows = {r.profile_kind: r for r in db.query(DailyRoutineProfile).filter(DailyRoutineProfile.user_id == user_id).all()}
+    r = rows.get(kind) or next((rows[k] for k in ("college_day", "weekend", "holiday") if k in rows), None)
     if not r:
         base = _COLLEGE_DEFAULTS if kind == "college_day" else _OFFDAY_DEFAULTS
         return {"profile_kind": kind, "saved": False, **base}
-    return {"profile_kind": r.profile_kind, "saved": True, **{f: getattr(r, f) for f in _ROUTINE_FIELDS}}
+    inherited = {} if r.profile_kind == kind else {"inherited_from": r.profile_kind}
+    return {"profile_kind": kind, "saved": True, **inherited, **{f: getattr(r, f) for f in _ROUTINE_FIELDS}}
 
 
 def _study_pref(db: Session, user_id: int) -> StudyPreference:
@@ -968,7 +971,11 @@ def remove_routine_item(req: RoutineRemoveReq, user: User = Depends(get_current_
         kind = routine_kind_for(target, events)
         prof_row = db.query(DailyRoutineProfile).filter(DailyRoutineProfile.user_id == user.id, DailyRoutineProfile.profile_kind == kind).first()
         if not prof_row:
-            raise HTTPException(status_code=400, detail="Save your daily routine first.")
+            cur = _routine_dict(db, user.id, kind)
+            if not cur["saved"]:
+                raise HTTPException(status_code=400, detail="Save your daily routine first.")
+            prof_row = DailyRoutineProfile(user_id=user.id, profile_kind=kind, **{f: cur[f] for f in _ROUTINE_FIELDS})
+            db.add(prof_row)
         setattr(prof_row, field, 0)
         db.commit()
         return {"removed": True, "scope": "always", "note": f"{title} is removed from your routine on every {kind.replace('_', ' ')}."}
@@ -1236,6 +1243,43 @@ def _plan_notes(day_info: dict[str, Any], filled: dict[str, Any], best_time: str
 
 
 @router.get("/day/{date_str}")
+def get_day_view(date_str: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """What the day wheel shows: the timeline plus a suggestion for every slot that would otherwise be empty."""
+    tl = get_day_timeline(date_str, user=user, db=db)
+    tl["fill_blocks"] = _fill_blocks(db, user, tl)
+    return tl
+
+
+def _fill_blocks(db: Session, user: User, tl: dict[str, Any]) -> list[dict[str, Any]]:
+    if not tl["routine_saved"] or not any(b["layer"] == "L1_sleep" for b in tl["blocks"]):
+        return []  # without the student's sleep and meal times, filling would put study into the night
+    prof = _get_profile(db, user)
+    sp = _study_pref(db, user.id)
+    target = date.fromisoformat(tl["date"])
+
+    academics: list[str] = []
+    states = {st.subject_id: st for st in db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()}
+    for sub in sorted(_my_subjects(db, prof), key=lambda x: -int(x.priority or 5)):
+        done = set((states[sub.id].completed_module_ids or []) if sub.id in states else [])
+        mods = db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False, Module.status == "Published").order_by(Module.module_number).all()  # noqa: E712
+        nxt = next((m for m in mods if m.id not in done), None)
+        academics.append((f"{sub.name}: Module {nxt.module_number}" if nxt else f"Revise {sub.name}")[:200])
+    skills = [k.title[:200] for k in _planning_skills(db, prof, user, today_ist())]
+
+    spans = [TimeBlock(b["start_min"], b["end_min"], b["title"], b["layer"], {"non_blocking": b["layer"] == "L5_calendar" and b["title"].startswith("Holiday:")}) for b in tl["blocks"]]
+    unwell = any(l["kind"] == "unwell" and l["start_date"] <= tl["date"] <= (l["end_date"] or l["start_date"]) for l in tl["life_events"])
+    pieces = fill_day(spans, academics, skills, target.toordinal(), sp.session_minutes, sp.break_minutes, unwell)
+    layers = {"academic": "L7_fill_academic", "skill": "L7_fill_skill", "break": "L7_fill_break"}
+    return [
+        {
+            **p, "layer": layers[p["fill_kind"]], "filler": True,
+            "start_hhmm": min_to_hhmm(p["start_min"]), "end_hhmm": "24:00" if p["end_min"] >= 1440 else min_to_hhmm(p["end_min"]),
+            "duration_min": p["end_min"] - p["start_min"],
+        }
+        for p in pieces
+    ]
+
+
 def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """DP11, DP13, DP26: Build 7-layer day timeline in IST with NOW marker and health guard."""
     prof = _get_profile(db, user)
@@ -1379,6 +1423,12 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
             for b in all_blocks
         ],
         "unplaced_tasks": filled["unplaced_tasks"],
+        "lunch_is_break": any(
+            x.title == "Lunch" and x.layer == "L2_routine"
+            and any(c.layer == "L4_classes" and c.end_min <= x.start_min + 15 for c in all_blocks)
+            and any(c.layer == "L4_classes" and c.start_min >= x.end_min - 15 for c in all_blocks)
+            for x in all_blocks
+        ),
         "routine_kind": kind,
         "life_events": life_events,
         "weekday": target.strftime("%A"),
@@ -1506,8 +1556,7 @@ def _reflow_fixed_peers(db: Session, user: User, t: TaskItem, old: tuple[int, in
         delta, cur = e - old_e, old_e
         for x in sorted((x for x in peers if win[x.id][0] >= old_e), key=lambda x: win[x.id][0]):
             a, b = win[x.id]
-            if a - cur > 5:
-                break
+            # every later task moves by the same amount (postponed when t grows, preponed when it shrinks); breaks between them do not stop the ripple
             na, nb = a + delta, b + delta
             if na < e or nb > 1440 or hit(na, nb, blockers):
                 break
@@ -1519,8 +1568,6 @@ def _reflow_fixed_peers(db: Session, user: User, t: TaskItem, old: tuple[int, in
         delta, cur = s - old_s, old_s
         for x in sorted((x for x in peers if win[x.id][1] <= old_s), key=lambda x: -win[x.id][1]):
             a, b = win[x.id]
-            if cur - b > 5:
-                break
             na, nb = a + delta, b + delta
             if nb > s or na < 0 or hit(na, nb, blockers):
                 break
@@ -1686,12 +1733,103 @@ def delete_task(task_id: int, user: User = Depends(get_current_user), db: Sessio
         raise HTTPException(status_code=404, detail="Task not found")
     date_str, title = t.scheduled_date, t.title
     before = _plan_snapshot(user, db, date_str)
+    span = _task_span(get_day_timeline(date_str, user=user, db=db), t.id)
+    win = (_hm(t.start_time), _hm(t.end_time)) if (t.fixed and t.start_time and t.end_time) else ((span[0], span[1]) if span else None)
+    t_kind, t_done = t.kind, t.status == "done"
     _remove_midnight_continuation(db, user, date_str, title)
     db.delete(t)
     db.flush()
+    if win and win[1] > win[0] and not t_done:
+        # the time it held is given back: later exact-time tasks move earlier by the same amount
+        probe = TaskItem(user_id=user.id, title=title, kind=t_kind, scheduled_date=date_str)
+        _reflow_fixed_peers(db, user, probe, win, (win[0], win[0]))
     note, shifts = _ripple_note(task_id, before, _plan_snapshot(user, db, date_str), f"{title} removed.")
     db.commit()
     return {"removed": 1, "title": title, "note": note, **shifts}
+
+
+class RescheduleFromReq(BaseModel):
+    date_str: str
+    from_time: str  # HH:MM: everything not finished from this time on is planned again
+
+
+@router.post("/tasks/reschedule-from")
+def reschedule_day_from(req: RescheduleFromReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Plan the rest of the day again from a chosen time.
+
+    Tasks that are not done and still run at or after that time are packed one after another into the free time that is
+    left (classes, travel, meals, sleep and busy blocks stay where they are). Whatever is before that time is untouched.
+    A task that finds no room goes back to automatic placement and shows up in the 'no longer fit' list."""
+    try:
+        date.fromisoformat(req.date_str)
+        from_min = _hm(req.from_time)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Bad date or time")
+    from_min = max(0, min(1439, from_min))
+    tl = get_day_timeline(req.date_str, user=user, db=db)
+    before = _plan_snapshot(user, db, req.date_str)
+
+    # remaining work of every task that is not done and still has time at or after from_min
+    remaining: dict[int, dict[str, Any]] = {}
+    for b in tl["blocks"]:
+        tid = b.get("task_id")
+        if not tid or b.get("task_status") == "done" or b["end_min"] <= from_min:
+            continue
+        r = remaining.setdefault(tid, {"first": b["start_min"], "mins": 0})
+        r["first"] = min(r["first"], b["start_min"])
+        r["mins"] += b["end_min"] - max(b["start_min"], from_min)
+    tasks = {
+        t.id: t for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date == req.date_str, TaskItem.id.in_(list(remaining))).all()
+    } if remaining else {}
+    order = sorted((tid for tid in remaining if tid in tasks and tasks[tid].status not in ("done", "skipped")), key=lambda i: remaining[i]["first"])
+    if not order:
+        return {"moved": 0, "no_longer_fit": [], "note": f"Nothing left to plan after {_hhmm(from_min)}."}
+
+    # free time from from_min to midnight: everything fixed stays, tasks that are not being planned stay too
+    def _holds_time(b: dict[str, Any]) -> bool:
+        if b["end_min"] <= from_min or b.get("non_blocking") or str(b.get("title", "")).startswith("Holiday") or b.get("title") == "Wake up":
+            return False
+        if b["layer"] in SHIFT_BLOCKERS:
+            return True
+        return bool(b.get("task_id")) and b.get("task_status") == "done"  # finished work keeps its slot
+
+    busy = sorted((max(b["start_min"], from_min), min(b["end_min"], 1440)) for b in tl["blocks"] if _holds_time(b))
+    free: list[list[int]] = []
+    cur = from_min
+    for a, z in busy:
+        if a > cur:
+            free.append([cur, a])
+        cur = max(cur, z)
+    if cur < 1440:
+        free.append([cur, 1440])
+
+    placed: list[str] = []
+    out: list[str] = []
+    last_id = None
+    for tid in order:
+        t = tasks[tid]
+        need = max(5, remaining[tid]["mins"])
+        slot = next((f for f in free if f[1] - f[0] >= need), None)
+        if not slot:
+            t.fixed, t.start_time, t.end_time = False, None, None
+            out.append(t.title)
+            continue
+        a, z = slot[0], slot[0] + need
+        t.fixed, t.start_time, t.end_time, t.duration_minutes = True, _hhmm(a), _hhmm(min(z, 1439)), need
+        slot[0] = z
+        placed.append(t.title)
+        last_id = tid
+    db.flush()
+    note, shifts = _ripple_note(last_id or order[0], before, _plan_snapshot(user, db, req.date_str), f"Rest of the day planned again from {_hhmm(from_min)}.")
+    if out:
+        note += f" {len(out)} task(s) no longer fit today: {', '.join(out[:3])}."
+    db.commit()
+    prompt = None
+    try:
+        prompt = _build_adaptive_prompt(db, user, req.date_str, changed_task_id=last_id or order[0])
+    except Exception:
+        pass
+    return {"moved": len(placed), "no_longer_fit": out, "note": note, "adaptive_prompt": prompt}
 
 
 @router.put("/tasks/{task_id}/window")

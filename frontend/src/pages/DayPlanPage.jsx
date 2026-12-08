@@ -107,6 +107,7 @@ export function DayPlanPage() {
   // Day wheel: selection and the last drag (so it can be undone)
   const [sel, setSel] = useState(null) // { kind: 'task', id } | { kind: 'free', start, end } | { kind: 'add' } | { kind: 'info', block }
   const [lastMove, setLastMove] = useState(null)
+  const [fromTime, setFromTime] = useState('') // 'Re-plan from' time (HH:MM); empty means now
   const [rowTip, setRowTip] = useState(null) // hover card for the plan list
   // Interactive "Which tasks?" adaptive rescheduler modal & Tell Lakshya per-task overrides
   const [adaptivePrompt, setAdaptivePrompt] = useState(null)
@@ -412,6 +413,23 @@ export function DayPlanPage() {
     load()
   }
 
+  // plan the rest of the day again from a chosen time (default: now)
+  const rescheduleFrom = async () => {
+    const nowM = timeline?.now_minutes
+    const from = fromTime || (dateStr === today && nowM != null ? hhmmOf(nowM) : '00:00')
+    setBusy('replan')
+    try {
+      const res = await api('/api/student/planning/tasks/reschedule-from', { method: 'POST', body: { date_str: dateStr, from_time: from } })
+      toast(res.note)
+      if (res.adaptive_prompt?.needed) openAdaptiveModal(res.adaptive_prompt)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setBusy('')
+    }
+    load()
+  }
+
   const postponeTask = async (taskId) => {
     try {
       await api(`/api/student/planning/tasks/${taskId}/move`, { method: 'POST', body: { to_date: addDays(dateStr, 1) } })
@@ -425,6 +443,11 @@ export function DayPlanPage() {
   // Wheel: move / stretch / shrink a task. Everything after it is pushed later or pulled earlier around it.
   // bath, a meal, free time or sleep: drag either end on the wheel, for this day
   const resizeRoutine = async (b, startMin, endMin) => {
+    if (b.filler) {
+      // a suggested slot becomes the student's own task at the new time; whatever it frees up is filled again
+      await addTaskOnWheel({ title: b.fill_kind === 'break' ? (b.title || 'Break') : b.title, kind: b.fill_kind === 'academic' ? 'academic' : 'learning', start: startMin, end: Math.min(1439, endMin) }) // a resized break is kept as a task named Break; whatever it frees is filled again
+      return
+    }
     try {
       const res = await api('/api/student/planning/routine-item/resize', { method: 'POST', body: { date_str: dateStr, title: b.title, start_min: startMin, end_min: endMin, layer: b.layer, old_start_min: b.start_min, old_end_min: b.end_min } })
       toast(res.note)
@@ -828,6 +851,14 @@ export function DayPlanPage() {
             <div className="flex items-center justify-between gap-2">
               <b className="text-sm">{dateStr === today ? "Today's plan" : `Plan for ${relDay(dateStr, today)}`}</b>
               <span className="flex flex-wrap gap-1.5">
+                {dayTasks.length > 0 && (
+                  <span className="flex items-center gap-1.5">
+                    <input type="time" className="w-auto" value={fromTime || (dateStr === today && timeline?.now_minutes != null ? hhmmOf(timeline.now_minutes) : '')} onChange={(e) => setFromTime(e.target.value)} title="Tasks that are not done are planned again from this time" aria-label="Re-plan from this time" />
+                    <button type="button" className="btn s g" disabled={busy === 'replan'} onClick={rescheduleFrom} title="Plan the rest of the day again from this time">
+                      {busy === 'replan' ? 'Planning...' : 'Re-plan from here'}
+                    </button>
+                  </span>
+                )}
                 {dayTasks.length > 0 && (
                   <button type="button" className="btn s g" onClick={askWhichTasks} title="Choose which tasks to keep today, move, shorten, or skip">
                     Reschedule
@@ -1313,7 +1344,7 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
   const [rFrom, setRFrom] = useState('')
   const [rTo, setRTo] = useState('')
   // the real (unclipped) block behind a tap on sleep, bath, a meal or free time
-  const infoB = sel?.kind === 'info' ? timeline.blocks.find((x) => x.layer === sel.block.layer && x.title === sel.block.title && x.start_min === (sel.block.key0 ?? sel.block.start_min)) || sel.block : null
+  const infoB = sel?.kind === 'info' ? [...timeline.blocks, ...(timeline.fill_blocks || [])].find((x) => x.layer === sel.block.layer && x.title === sel.block.title && x.start_min === (sel.block.key0 ?? sel.block.start_min)) || sel.block : null
   const infoEdit = infoB ? routineEditOf(infoB) : null
   useEffect(() => {
     if (infoB) {
@@ -1770,6 +1801,25 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
         ) : (
           <small className="mut">This comes from your college calendar, so only your college can change it. You can add your own event instead.</small>
         )
+    }
+    if (ib.filler) {
+      actions = (
+        <div className="grid gap-1.5">
+          <small className="mut">
+            {ib.fill_kind === 'break' ? `${ib.why}.` : `${ib.why}. Suggested by Lakshya: keep it, change its time, or put something else here.`}
+          </small>
+          <div className="flex flex-wrap gap-1.5">
+            {ib.fill_kind !== 'break' && (
+              <button type="button" className="btn s" onClick={() => onRoutineResize(ib, ib.start_min, ib.end_min)}>
+                Keep as my task
+              </button>
+            )}
+            <button type="button" className="btn s g" onClick={() => setSel({ kind: 'free', start: ib.start_min, end: ib.end_min })}>
+              Put something else here
+            </button>
+          </div>
+        </div>
+      )
     }
     body = (
       <div className="grid gap-2">

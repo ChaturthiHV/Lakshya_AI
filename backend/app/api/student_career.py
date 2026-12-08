@@ -31,7 +31,6 @@ from ..models import (
     StudentSkillState,
     StudentSubjectState,
     Subject,
-    SubjectSkillMap,
     TaskItem,
     User,
 )
@@ -188,68 +187,15 @@ class MockAnswerReq(BaseModel):
     answer: str
 
 
-def _subject_skill_map(db: Session, prof: StudentProfile, skill_rows: list[dict]) -> list[dict]:
-    """Subject -> skill mapping for the student's own subjects (scheme, branch, semester, chosen electives)."""
-    q = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published")
-    if prof.scheme_id:
-        q = q.filter(Subject.scheme_id == prof.scheme_id)
-    if prof.branch_id:
-        q = q.filter(Subject.branch_id == prof.branch_id)
-    if prof.semester:
-        q = q.filter(Subject.semester == prof.semester)
-    subjects = q.order_by(Subject.code).all()
-    electives = set(prof.elective_subject_ids or [])
-    subjects = [s for s in subjects if not s.is_elective or s.id in electives]
-    if not subjects:
-        return []
-    by_skill = {r["id"]: r for r in skill_rows}
-    maps = db.query(SubjectSkillMap).filter(
-        SubjectSkillMap.subject_id.in_([s.id for s in subjects]), SubjectSkillMap.is_deleted == False
-    ).all()
-    per_subject: dict[int, list[dict]] = {}
-    for m in maps:
-        sk = by_skill.get(m.skill_id)
-        if not sk:
-            continue
-        per_subject.setdefault(m.subject_id, []).append({
-            "skill_id": sk["id"],
-            "skill_name": sk["name"],
-            "suggested_level": m.suggested_level,
-            "status": sk["status"],
-            "is_verified": sk["is_verified"],
-        })
-    return [
-        {
-            "subject_id": s.id,
-            "code": s.code,
-            "name": s.name,
-            "semester": s.semester,
-            "skills": sorted(per_subject.get(s.id, []), key=lambda x: x["skill_name"]),
-        }
-        for s in subjects
-    ]
-
-
 @router.get("/skills")
 def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """K2, K5, K6, K7, X4: Skills claimed vs verified, skill bridge suggestions, goal gap, prerequisite graph."""
+    """K2, K5, K6, K7, X4: Skills claimed vs verified, goal gap, prerequisite graph."""
     prof = _get_profile(db, user)
     skills = db.query(Skill).filter(Skill.is_deleted == False, Skill.status == "Published").all()
     skills_by_id = {s.id: {"id": s.id, "name": s.name, "category": s.category} for s in skills}
     effective, states = _student_effective_levels(db, user.id)
     verified_levels, status_by_skill = _verified_levels(db, user.id)
     edges = _prereq_edges(db)
-
-    # Subject-to-skill suggestions from studied subjects (X4)
-    studied = db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()
-    studied_sub_ids = [s.subject_id for s in studied if s.completed_module_ids]
-    bridge_suggestions: dict[int, int] = {}
-    if studied_sub_ids:
-        maps = db.query(SubjectSkillMap).filter(
-            SubjectSkillMap.subject_id.in_(studied_sub_ids), SubjectSkillMap.is_deleted == False
-        ).all()
-        for m in maps:
-            bridge_suggestions[m.skill_id] = max(bridge_suggestions.get(m.skill_id, 0), m.suggested_level)
 
     # Latest finished quiz per skill (score + the topics to focus on) and how many times it was attempted.
     last_attempt: dict[int, QuizAttempt] = {}
@@ -285,7 +231,6 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
             "verified_tier": tier_for_level(verified) if verified else "Not tested",
             "effective_level": eff,
             "effective_tier": tier_for_level(eff),
-            "suggested_from_subjects": bridge_suggestions.get(s.id),
             "attempts": attempt_count.get(s.id, 0),
             "last_score_pct": round(la.accuracy_pct) if la else None,
             "last_score": la.score if la else None,
@@ -366,17 +311,6 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
     known_skill_ids = [s["id"] for s in skill_rows if s["is_verified"]]
     hours_by_skill = {s.id: s.estimated_hours_per_level for s in skills}
 
-    extra_topics_by_skill: dict[int, list[str]] = {}
-    sub_maps = db.query(SubjectSkillMap).filter(SubjectSkillMap.is_deleted == False).all()
-    if sub_maps:
-        mods_by_sub: dict[int, list[str]] = {}
-        for m in db.query(Module).filter(Module.is_deleted == False).all():
-            for tp in (m.topics or []):
-                mods_by_sub.setdefault(m.subject_id, []).append(str(tp))
-        for mp in sub_maps:
-            if mp.subject_id in mods_by_sub:
-                extra_topics_by_skill.setdefault(mp.skill_id, []).extend(mods_by_sub[mp.subject_id])
-
     roadmap = build_learning_roadmap(
         skills=list(skills_by_id.values()),
         edges=edges,
@@ -384,16 +318,7 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
         goal_skill_ids=goal_skill_ids,
         known_skill_ids=known_skill_ids,
         hours_by_skill=hours_by_skill,
-        extra_topics_by_skill=extra_topics_by_skill,
     )
-
-    subject_map = _subject_skill_map(db, prof, skill_rows)
-    subjects_by_skill: dict[int, list[str]] = {}
-    for sm in subject_map:
-        for sk in sm["skills"]:
-            subjects_by_skill.setdefault(sk["skill_id"], []).append(f"{sm['code']}: {sm['name']}")
-    for r in skill_rows:
-        r["subjects"] = subjects_by_skill.get(r["id"], [])
 
     pending_skills = [
         {"id": s.id, "name": s.name, "category": s.category, "status": s.status}
@@ -408,7 +333,6 @@ def get_skills_dashboard(user: User = Depends(get_current_user), db: Session = D
         "levels": SKILL_LEVELS,
         "selected_goal_ids": selected_goal_ids,
         "skills": skill_rows,
-        "subject_skill_map": subject_map,
         "goal_gap": goal_gap,
         "goal_gaps": goal_gaps,
         "pending_requests": {"skills": pending_skills, "goals": pending_goals},

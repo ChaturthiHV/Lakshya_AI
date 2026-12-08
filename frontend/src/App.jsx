@@ -12,6 +12,7 @@ import { JobsPage } from './pages/JobsPage'
 import { CalendarPage } from './pages/CalendarPage'
 import { DayPlanPage } from './pages/DayPlanPage'
 import { AlarmManager } from './components/AlarmManager'
+import { GlobalSearch } from './components/GlobalSearch'
 import { Sidebar } from './components/Sidebar'
 import { Splash } from './components/Splash'
 import { OnboardingPage } from './pages/OnboardingPage'
@@ -45,8 +46,6 @@ function AppInner() {
 
   const [alertsOpen, setAlertsOpen] = useState(false)
   const [notices, setNotices] = useState([])
-  const [searchQ, setSearchQ] = useState('')
-  const [searchRes, setSearchRes] = useState(null)
   const [copOpen, setCopOpen] = useState(false)
   const [copMsgs, setCopMsgs] = useState([{ who: 'ai', text: 'Ask me what to study today. I answer from your saved plan (pseudonym ID only).' }])
   const [copInput, setCopInput] = useState('')
@@ -73,13 +72,6 @@ function AppInner() {
       })
       .catch(() => {})
   }, [user])
-
-  const runSearch = async (e) => {
-    e.preventDefault()
-    if (!searchQ.trim() || !user) return
-    const res = await api(`/api/student/academic/search?q=${encodeURIComponent(searchQ)}`)
-    setSearchRes(res)
-  }
 
   const askCopilot = async (qText) => {
     const q = (qText || copInput).trim()
@@ -117,15 +109,7 @@ function AppInner() {
             {pathname === '/' && user ? `Hi ${user.name.split(' ')[0]}, your balanced plan` : TITLES[pathname] || 'Lakshya AI'}
           </h1>
 
-          <form onSubmit={runSearch}>
-            <input
-              className="search"
-              type="text"
-              placeholder="Search subjects, notes, questions"
-              value={searchQ}
-              onChange={(e) => setSearchQ(e.target.value)}
-            />
-          </form>
+          {!isAdminUser && !needsOnboarding && <GlobalSearch />}
 
           <button type="button" className="pill" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
             {theme === 'dark' ? 'Light' : 'Dark'}
@@ -209,31 +193,6 @@ function AppInner() {
             </div>
           </div>
         ))}
-      </Modal>
-
-      <Modal open={!!searchRes} onClose={() => setSearchRes(null)} title={`Search results for "${searchQ}"`}>
-        {searchRes && (
-          <div className="grid gap-3 text-sm">
-            <div>
-              <b>Subjects ({searchRes.subjects.length})</b>
-              {searchRes.subjects.map((s) => (
-                <div key={s.id}>{s.code} — {s.name}</div>
-              ))}
-            </div>
-            <div>
-              <b>Notes ({searchRes.notes.length})</b>
-              {searchRes.notes.map((n) => (
-                <div key={n.id}>{n.title}</div>
-              ))}
-            </div>
-            <div>
-              <b>Past Questions ({searchRes.questions.length})</b>
-              {searchRes.questions.map((q) => (
-                <div key={q.id}>{q.text} [{q.marks}M]</div>
-              ))}
-            </div>
-          </div>
-        )}
       </Modal>
 
       {toastMsg && <div className="toast">{toastMsg}</div>}

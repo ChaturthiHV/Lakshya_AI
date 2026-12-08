@@ -68,7 +68,7 @@ export function JobsPage({ mode = 'jobs' }) {
       if (mode === 'jobs' && p.get('tab')) setTab(Number(p.get('tab')))
       if (focus.length || p.get('goal')) await applyCareerFilter(p.get('goal') ? Number(p.get('goal')) : null, focus)
     })()
-  }, [user, location.search])
+  }, [user, location.key])
 
   // Courses and projects for exactly the skills a role is missing
   const gapNames = (missing) => [...new Set(missing.flatMap((m) => (m.any_of && m.alternatives?.length > 1 ? m.alternatives.map((a) => a.name) : [m.name])))]
@@ -77,6 +77,8 @@ export function JobsPage({ mode = 'jobs' }) {
     if (nextGoalId) q.set('goal', String(nextGoalId))
     navigate(`/courses?${q.toString()}`)
   }
+
+  const pickedDriveId = Number(new URLSearchParams(location.search).get('drive'))
 
   if (!user) return <Empty t="Opportunities" d="Sign in to see courses, projects, internships and jobs picked for you." />
 
@@ -264,8 +266,15 @@ export function JobsPage({ mode = 'jobs' }) {
             <Stat t="Eligible for you" v={drivesData.campus_fit.eligible_count} d="" />
           </div>
           <AIBox text={drivesData.campus_fit.summary} label={drivesData.campus_fit.label} />
+          {pickedDriveId > 0 && (
+            <div>
+              <button type="button" className="btn s g" onClick={() => navigate('/jobs?tab=0')}>
+                ← Show all drives
+              </button>
+            </div>
+          )}
           <div className="grid g2">
-            {drivesData.drives.map((d) => {
+            {drivesData.drives.filter((d) => !pickedDriveId || d.id === pickedDriveId).map((d) => {
               const pct = d.gap.total_count ? (d.gap.matched_count / d.gap.total_count) * 100 : 0
               return (
                 <div key={d.id} className="card lift">

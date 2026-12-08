@@ -115,6 +115,10 @@ Academic calendars and class timetables can be uploaded as PDF, Word (.docx), Ex
 The Daily plan page shows the day as a 24-hour spin wheel (0/24 on the top line, one wedge per hour). Tap a task to select it, drag it to move it, or pull either white dot to stretch or shrink it. The task stays exactly where you put it (`task_items.fixed`) and every other task is pushed later or pulled earlier around it (`PUT /tasks/{id}/window`). Tap a free slice or "Add task" to put a new task at an exact time (`POST /tasks` with `start_time`/`end_time`); "Let Lakshya place it" (`PUT /tasks/{id}/unfix`) hands it back to the planner. Moves that overlap classes, travel, calendar events or busy time are refused.
 
 
+## Forgot password (students and admin)
+
+The login screen has "Forgot password?". It emails a one-time code through the same Brevo setup (same limits as registration), then lets the person set a new password.
+
 ## Email verification (OTP) on registration
 
 Students and the admin must verify their email before an account is created. A 6-digit code is emailed through

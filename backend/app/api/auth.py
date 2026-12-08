@@ -10,6 +10,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..core.config import SUPPORTED_LANGUAGES
+from ..core.config import get_settings
 from ..core.database import Base, get_db
 from ..core.security import (
     create_access_token,
@@ -86,6 +87,20 @@ class LoginReq(BaseModel):
     email: str
     password: str
     portal: Optional[str] = None  # "student" | "admin" - which login tab was used
+
+
+class ForgotPasswordReq(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    portal: str = Field(pattern=r"^(student|admin)$")
+
+
+class ForgotVerifyReq(ForgotPasswordReq):
+    otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class ForgotResetReq(ForgotVerifyReq):
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
 
 
 class ConsentReq(BaseModel):
@@ -433,6 +448,56 @@ def login(request: Request, req: LoginReq = Body(...), db: Session = Depends(get
         raise HTTPException(status_code=403, detail="This is an admin account. Use the Admin login.")
     token = create_access_token(user.id, user.role, user.college_id)
     return {"access_token": token, "token_type": "bearer", "user": _user_payload(user, db)}
+
+
+def _reset_account(db: Session, req: ForgotPasswordReq) -> Optional[User]:
+    """The active account with this email on this login tab (student or admin), if any."""
+    user = db.query(User).filter(User.email == req.email.strip().lower()).first()
+    if not user or not user.is_active:
+        return None
+    is_admin = user.role in ("college_admin", "super_admin")
+    return user if is_admin == (req.portal == "admin") else None
+
+
+@router.post("/password/send-otp")
+@limiter.limit("6/minute")
+def password_send_otp(request: Request, req: ForgotPasswordReq = Body(...), db: Session = Depends(get_db)):
+    """Forgot password: email a code through Brevo. The answer is the same whether or not the account exists."""
+    user = _reset_account(db, req)
+    if user:
+        try:
+            issue_otp(db, user.email, user.name, "password_reset")
+        except HTTPException as exc:
+            if exc.status_code != 429:  # a code was sent moments ago: saying so would reveal the account exists
+                raise
+    return {"sent": True, "email_hint": mask_email(req.email.strip().lower()), "expires_in_minutes": get_settings().otp_expiry_minutes}
+
+
+def _reset_code(db: Session, req: ForgotVerifyReq):
+    user = _reset_account(db, req)
+    if not user:
+        raise HTTPException(status_code=400, detail="Incorrect or expired code.")
+    return user, check_otp(db, user.email, "password_reset", req.otp)
+
+
+@router.post("/password/verify-otp")
+@limiter.limit("12/minute")
+def password_verify_otp(request: Request, req: ForgotVerifyReq = Body(...), db: Session = Depends(get_db)):
+    _reset_code(db, req)
+    return {"verified": True}
+
+
+@router.post("/password/reset")
+@limiter.limit("6/minute")
+def password_reset(request: Request, req: ForgotResetReq = Body(...), db: Session = Depends(get_db)):
+    """Set a new password with the emailed code. The code works once."""
+    if req.new_password != req.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match")
+    user, otp_row = _reset_code(db, req)
+    user.password_hash = hash_password(req.new_password)
+    otp_row.consumed = True
+    db.commit()
+    return {"changed": True}
 
 
 @router.post("/logout")

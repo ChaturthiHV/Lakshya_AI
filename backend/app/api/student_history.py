@@ -36,7 +36,9 @@ def get_student_history(
     """Return student's stored AI interactions and quiz attempts with scores and skill ranks."""
     cap = max(1, min(200, limit))
 
-    ai_q = db.query(AIInteractionHistory).filter(AIInteractionHistory.user_id == user.id)
+    ai_q = db.query(AIInteractionHistory).filter(
+        AIInteractionHistory.user_id == user.id, AIInteractionHistory.feature != "translate"  # removed feature
+    )
     if feature and feature != "ALL":
         ai_q = ai_q.filter(AIInteractionHistory.feature == feature)
     if subject_id:
@@ -81,7 +83,9 @@ def get_student_history(
         .count()
     )
     total_ai_count = (
-        db.query(AIInteractionHistory).filter(AIInteractionHistory.user_id == user.id).count()
+        db.query(AIInteractionHistory).filter(
+            AIInteractionHistory.user_id == user.id, AIInteractionHistory.feature != "translate"
+        ).count()
     )
 
     return {
@@ -205,7 +209,7 @@ def clear_history(
     """Delete many history entries at once ("clear all").
 
     ``feature`` is ALL/None for everything, ``quiz`` for quiz attempts only, or any AI feature
-    (explain, doubt_chat, flashcards, translate). Narrow with subject_id / module_id (e.g. one chapter).
+    (explain, doubt_chat, flashcards). Narrow with subject_id / module_id (e.g. one chapter).
     Starred items are stored separately and are never removed here.
     """
     deleted_ai = 0

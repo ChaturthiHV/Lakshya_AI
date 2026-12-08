@@ -25,7 +25,6 @@ _FAILED_GEMINI_MODELS: set[str] = set()
 _LAST_AI_ERROR = ""
 
 AI_LABEL = "AI-generated, please verify"
-AI_TRANSLATION_LABEL = "AI translation, please verify"
 AI_PROJECT_LABEL = "AI-suggested idea"
 
 _FORBIDDEN_PII_KEYS = {"email", "name", "full_name", "phone", "password", "password_hash", "user_id"}
@@ -865,54 +864,6 @@ async def generate_module_flashcards(
         "source": f"from Module {module_number} notes · {model}", "label": AI_LABEL, "ai_used": True,
     }
     _save_cache(db, key, "flashcards", "English", h, result, model)
-    return result
-
-
-async def translate_note_text(
-    db: Session,
-    ai_enabled: bool,
-    module_id: int,
-    language: str,
-    keep_tech_terms: bool,
-    note_text: str,
-) -> dict[str, Any]:
-    """Translate module notes into Kannada, Hindi, Tamil, Telugu, Malayalam (PDF S11)."""
-    h = _hash_input("translate", language, f"{module_id}:{keep_tech_terms}:{note_text[:1500]}")
-    key = f"tr:{module_id}:{language}:{int(keep_tech_terms)}:{h[:20]}"
-    cached = _get_cached(db, key)
-    if cached:
-        return cached
-
-    sample_local = {
-        "Kannada": "ಈ ಮಾಡ್ಯೂಲ್‌ನ ಪ್ರಮುಖ ಪರಿಕಲ್ಪನೆಗಳನ್ನು ಸರಳವಾಗಿ ವಿವರಿಸಲಾಗಿದೆ (technical terms kept in English).",
-        "Hindi": "इस मॉड्यूल के मुख्य सिद्धांत सरल भाषा में समझाए गए हैं (technical terms kept in English).",
-        "Tamil": "இந்த தொகுதியின் முக்கிய கருத்துகள் எளிமையாக விளக்கப்பட்டுள்ளன (technical terms kept in English).",
-        "Telugu": "ఈ మాడ్యూల్‌లోని ముఖ్యమైన భావనలు సులభంగా వివరించబడ్డాయి (technical terms kept in English).",
-        "Malayalam": "ഈ മോഡ്യൂളിലെ പ്രധാന ആശയങ്ങൾ ലളിതമായി വിശദീകരിച്ചിരിക്കുന്നു (technical terms kept in English).",
-    }
-
-    if not ai_enabled:
-        return {
-            "translated_text": "AI is switched off. Enable AI in the top bar to translate notes.",
-            "language": language,
-            "label": AI_TRANSLATION_LABEL,
-        }
-
-    term_rule = "Keep technical terms in English." if keep_tech_terms else "Translate all terms naturally."
-    prompt = (
-        f"Translate the study notes below into {language}. {term_rule} Write clean plain text with NO markdown symbols (no **, *, #, or backticks).\n"
-        f"--- NOTE DATA ---\n{note_text[:4000]}"
-    )
-    text, model = await _call_llm_rest(prompt)
-    ai_used = text is not None and model not in ("offline-fallback", "limit-fallback")
-    if not text:
-        prefix = sample_local.get(language, f"[{language} translation]")
-        text = f"{prefix}\n\n{note_text[:320]}"
-    else:
-        text = _clean_readable_text(text)
-    result = {"translated_text": text, "language": language, "label": AI_TRANSLATION_LABEL, "ai_used": ai_used}
-    if ai_used:
-        _save_cache(db, key, "translate", language, h, result, model)
     return result
 
 

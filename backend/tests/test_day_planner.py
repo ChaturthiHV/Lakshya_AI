@@ -139,12 +139,13 @@ def test_routine_setup_defaults_and_validation(db_and_client):
     client, _ = db_and_client
     h = _login(client, "ananya@lakshya.edu", "Student@123")
     r = client.get("/api/student/planning/routine", headers=h).json()
-    assert r["profiles"]["holiday"]["saved"] is False  # nothing saved for holidays yet: defaults are used
-    assert r["profiles"]["college_day"]["snacks_time"] == "17:30"
-    assert r["profiles"]["holiday"]["snacks_time"] == "17:30" and r["profiles"]["holiday"]["wake_time"] == "07:30"
+    college, holiday = r["profiles"]["college_day"], r["profiles"]["holiday"]
+    assert holiday["inherited_from"] == "college_day"  # the routine saved once is the default for other days
+    assert college["snacks_time"] == "17:30" and holiday["wake_time"] == college["wake_time"]
 
     body = {**r["profiles"]["holiday"], "profile_kind": "holiday", "lunch_time": "14:15", "snacks_time": "17:00"}
     body.pop("saved")
+    body.pop("inherited_from")
     assert client.put("/api/student/planning/routine", headers=h, json=body).status_code == 200
     again = client.get("/api/student/planning/routine", headers=h).json()["profiles"]["holiday"]
     assert again["saved"] is True and again["lunch_time"] == "14:15" and again["snacks_time"] == "17:00"

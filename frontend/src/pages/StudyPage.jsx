@@ -1,3 +1,4 @@
+import { useLocation } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
@@ -47,14 +48,15 @@ const CHAPTER_TABS = [
 ]
 
 export function StudyPage() {
-  const { user, meta, toast } = useApp()
+  const { user, toast } = useApp()
+  const location = useLocation()
   const [subjects, setSubjects] = useState([])
   const [detail, setDetail] = useState(null)
   const [activeModIdx, setActiveModIdx] = useState(0)
   const [inChapter, setInChapter] = useState(false) // false: chapter list of the subject, true: inside one chapter
   const [subTab, setSubTab] = useState('chapters') // chapters | bank | starred | quizhist | cardhist (subject level)
   const [tab, setTab] = useState(0) // inside a chapter: 0 Notes, 1 Ask AI / Flashcards, 2 Quiz, 4 Chapter History, 5 Starred
-  const [aiMode, setAiMode] = useState('explain') // explain | flashcards | translate
+  const [aiMode, setAiMode] = useState('explain') // explain | flashcards
 
   // Explain & Doubt
   const [customTopic, setCustomTopic] = useState('')
@@ -67,10 +69,6 @@ export function StudyPage() {
   const [cardIdx, setCardIdx] = useState(0)
   const [cardFlipped, setCardFlipped] = useState(false)
   const [fcBusy, setFcBusy] = useState(false)
-
-  // Translate
-  const [lang, setLang] = useState('Kannada')
-  const [keepEng, setKeepEng] = useState(true)
 
   // Notes inline preview toggle
   // AI explanation of an additional resource (or of the whole subject, for labs, projects and NSS/Yoga)
@@ -130,6 +128,7 @@ export function StudyPage() {
       setMockHist(null)
       setPreviewNoteId(null)
     }
+    return d
   }
 
   const selectChapter = (idx) => {
@@ -153,6 +152,20 @@ export function StudyPage() {
     setDoubtQ('')
     setRevision(null)
   }
+
+  // Opened from the top-bar search: /study?subject=1&module=2 or &view=papers
+  useEffect(() => {
+    const p = new URLSearchParams(location.search)
+    const subjectId = Number(p.get('subject'))
+    if (!user || !subjectId) return
+    openSubject(subjectId)
+      .then((d) => {
+        const idx = (d.modules || []).findIndex((m) => m.id === Number(p.get('module')))
+        if (idx >= 0) enterChapter(idx)
+        else if (p.get('view') === 'papers' && d.question_bank_available) setSubTab('papers')
+      })
+      .catch((ex) => toast(ex.message))
+  }, [user, location.key])
 
   const toggleMod = async (mod) => {
     await api(`/api/student/academic/subjects/${detail.id}/modules/toggle`, {
@@ -227,21 +240,6 @@ export function StudyPage() {
       toast(ex.message)
     } finally {
       setFcBusy(false)
-    }
-  }
-
-  const runTranslate = async (mod) => {
-    setAiBusy(true)
-    try {
-      const res = await api('/api/student/academic/ai/translate', {
-        method: 'POST',
-        body: { module_id: mod.id, language: lang, keep_tech_terms: keepEng },
-      })
-      setAiOut({ text: res.translated_text, source: res.language, label: res.label, type: 'translation' })
-    } catch (ex) {
-      toast(ex.message)
-    } finally {
-      setAiBusy(false)
     }
   }
 
@@ -752,26 +750,6 @@ export function StudyPage() {
                 </h3>
                 <small className="mut">Everything you do here is saved in this chapter's history and can be exported as PDF.</small>
               </div>
-              <div className="flex gap-2">
-                {(aiMode === 'flashcards'
-                  ? []
-                  : [
-                      ['explain', 'Explain & Doubt'],
-                      ['translate', 'Translate Notes'],
-                    ]
-                ).map(([mKey, mLbl]) => (
-                  <button
-                    key={mKey}
-                    type="button"
-                    className={`btn s ${aiMode === mKey ? '' : 'g'}`}
-                    onClick={() => {
-                      setAiMode(mKey)
-                    }}
-                  >
-                    {mLbl}
-                  </button>
-                ))}
-              </div>
             </div>
 
             {aiMode === 'explain' && (
@@ -1026,32 +1004,6 @@ export function StudyPage() {
                     {fcBusy ? 'Building colorful flashcards from your chapter notes...' : 'Click "Generate Fresh Flashcards" above to start.'}
                   </div>
                 )}
-              </div>
-            )}
-
-            {aiMode === 'translate' && (
-              <div className="grid gap-3">
-                <div className="flex flex-wrap gap-3 items-center p-3 border-2 border-[var(--bd)] rounded-xl bg-[var(--bg)]">
-                  <span className="text-xs font-bold">Language:</span>
-                  <select className="w-auto" value={lang} onChange={(e) => setLang(e.target.value)}>
-                    {(meta.languages || ['Kannada', 'Hindi', 'Tamil', 'Telugu', 'Malayalam']).map((l) => (
-                      <option key={l}>{l}</option>
-                    ))}
-                  </select>
-                  <label className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
-                    <input
-                      type="checkbox"
-                      className="w-4 h-4"
-                      checked={keepEng}
-                      onChange={(e) => setKeepEng(e.target.checked)}
-                    />
-                    Keep technical terms in English
-                  </label>
-                  <button type="button" className="btn s ml-auto" disabled={aiBusy} onClick={() => runTranslate(activeMod)}>
-                    {aiBusy ? 'Translating...' : `Translate Chapter ${activeMod.module_number}`}
-                  </button>
-                </div>
-                {aiOut && <AIBox text={aiOut.text} source={aiOut.source} label={aiOut.label} targetType={aiOut.type} />}
               </div>
             )}
           </div>
@@ -1401,16 +1353,6 @@ export function StudyPage() {
                   <div className="text-xs mut">No chapters: learn it from the additional resources and the AI.</div>
                 )}
               </div>
-
-              {s.skill_bridges?.length > 0 && (
-                <div className="mb-3 flex flex-wrap gap-1">
-                  {s.skill_bridges.map((b) => (
-                    <span key={b.skill_id} className="chip car text-xs">
-                      {b.label}
-                    </span>
-                  ))}
-                </div>
-              )}
 
               <div className="flex gap-2">
                 <button type="button" className="btn s" onClick={() => openSubject(s.id)}>

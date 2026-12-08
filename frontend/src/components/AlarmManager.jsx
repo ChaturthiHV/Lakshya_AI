@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Icon } from '../ui'
 import { api } from '../api'
-import { getAlarmSettings, istNow, setAlarmSettings, speak, startRing, stopRing, unlockAudio } from '../alarmSettings'
+import { getAlarmSettings, istNow, planChanged, setAlarmSettings, speak, startRing, stopRing, unlockAudio } from '../alarmSettings'
 
 const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
 
@@ -41,9 +41,9 @@ export function AlarmManager() {
   const fired = useRef(null)
   const snoozed = useRef([])
 
-  const fire = (id, title, sub, spoken) => {
+  const fire = (id, title, sub, spoken, extra = {}) => {
     const s = getAlarmSettings()
-    setActive((a) => (a.some((x) => x.id === id) ? a : [...a, { id, title, sub, spoken }]))
+    setActive((a) => (a.some((x) => x.id === id) ? a : [...a, { id, title, sub, spoken, ...extra }]))
     if (s.sound) startRing()
     if (s.speak) speak(spoken)
     try {
@@ -106,6 +106,20 @@ export function AlarmManager() {
           }
         }
       }
+      // when a study task's time is up, ask the student whether it is done (the last piece of a split task counts)
+      if (s.tasks) {
+        for (const b of plan?.blocks || []) {
+          if (!b.task_id || !b.layer?.startsWith('L7_study') || b.task_status === 'done') continue
+          if ((plan.blocks || []).some((x) => x.task_id === b.task_id && x.end_min > b.end_min)) continue
+          const key = `${b.task_id}|end|${b.end_min}`
+          const at = Math.min(b.end_min, 1440) * 60
+          if (sec >= at && sec < at + 900 && !fired.current.set.has(key)) {
+            fired.current.set.add(key)
+            saveFired(date, fired.current.set)
+            fire(key, `Time is up: ${String(b.label || b.title).replace(/\(cont\.\)/, '').trim()}`, `${b.start_hhmm} to ${b.end_hhmm}. Is it done?`, `${b.title}. The time is up. Is it done?`, { taskId: b.task_id, stage: 'ask' })
+          }
+        }
+      }
       const due = snoozed.current.filter((x) => sec >= x.at)
       if (due.length) {
         snoozed.current = snoozed.current.filter((x) => sec < x.at)
@@ -133,6 +147,24 @@ export function AlarmManager() {
     })
   }
 
+  const setStage = (id, stage) => setActive((a) => a.map((x) => (x.id === id ? { ...x, stage } : x)))
+  const hhmmNow = () => {
+    const m = Math.floor(istNow().sec / 60)
+    return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+  }
+  const answer = async (a, what) => {
+    try {
+      if (what === 'done') await api(`/api/student/planning/tasks/${a.taskId}/checkin`, { method: 'PUT', body: { status: 'done' } })
+      else if (what === 'more') await api(`/api/student/planning/tasks/${a.taskId}/extend`, { method: 'POST', body: { extra_minutes: 15, side: 'end' } })
+      else if (what === 'replan') await api('/api/student/planning/tasks/reschedule-from', { method: 'POST', body: { date_str: istNow().date, from_time: hhmmNow() } })
+      else if (what === 'missed') await api(`/api/student/planning/tasks/${a.taskId}/checkin`, { method: 'PUT', body: { status: 'missed' } })
+    } catch {
+      /* the day page shows the real state on its next refresh */
+    }
+    close(a.id)
+    planChanged()
+  }
+
   const snooze = (a) => {
     snoozed.current.push({ id: a.id, at: istNow().sec + 300, title: a.title, sub: a.sub, spoken: a.spoken })
     close(a.id)
@@ -147,6 +179,22 @@ export function AlarmManager() {
             <b className="block text-base"><Icon name="alarm" size={18} /> {a.title}</b>
             <small className="mut">{a.sub}</small>
           </div>
+          {a.taskId && a.stage === 'ask' && (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn s" onClick={() => answer(a, 'done')}>Done</button>
+              <button type="button" className="btn s g" onClick={() => { stopRing(); setStage(a.id, 'more') }}>Not done</button>
+            </div>
+          )}
+          {a.taskId && a.stage === 'more' && (
+            <div className="grid gap-2">
+              <small className="mut">No problem. What should happen?</small>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn s" onClick={() => answer(a, 'more')}>Give 15 more min</button>
+                <button type="button" className="btn s g" onClick={() => answer(a, 'replan')}>Re-plan rest of day</button>
+                <button type="button" className="btn s g" onClick={() => answer(a, 'missed')}>Mark missed</button>
+              </div>
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             <button type="button" className="btn s" onClick={() => close(a.id)}>
               Dismiss

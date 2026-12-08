@@ -1,4 +1,4 @@
-"""Student Academic features (S4-S19): subjects, Drive viewer, AI explain/quiz/translate, question bank, bookmarks, reports."""
+"""Student Academic features (S4-S19): subjects, Drive viewer, AI explain/quiz, question bank, bookmarks, reports."""
 
 import asyncio
 import os
@@ -27,7 +27,6 @@ from ..models import (
     StudentReport,
     StudentSubjectState,
     Subject,
-    SubjectSkillMap,
     User,
     YouTubeLink,
 )
@@ -43,12 +42,12 @@ from ..services.ai_service import (
     generate_module_flashcards,
     generate_module_quiz,
     grade_short_answer,
-    translate_note_text,
 )
 from ..services.graph_matching import group_question_bank_by_module
 from ..services.drive_text import fetch_drive_pdf_text, fetch_google_file_text
 from ..services.parsers import build_drive_urls, build_youtube_embed_url
 from ..services.subject_policy import is_module_free
+from ..services.search import run_search
 from ..services.scheduler import PlannerConfig, today_ist
 from ..services.student_dates import next_date_for_subject, student_academic_events
 from .deps import limiter
@@ -240,12 +239,6 @@ class QuizSubmitReq(BaseModel):
     attempt_id: Optional[int] = None
 
 
-class TranslateReq(BaseModel):
-    module_id: int
-    language: str
-    keep_tech_terms: bool = True
-
-
 class DoubtChatReq(BaseModel):
     subject_id: int
     module_id: int | None = None
@@ -310,23 +303,6 @@ def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depen
         weak_topics = st.weak_topics if st else []
         quiz_acc = st.quiz_accuracy if st else None
 
-        # Skill bridge (S19)
-        bridge_rows = (
-            db.query(SubjectSkillMap, Skill)
-            .join(Skill, Skill.id == SubjectSkillMap.skill_id)
-            .filter(SubjectSkillMap.subject_id == sub.id, SubjectSkillMap.is_deleted == False)
-            .all()
-        )
-        skill_bridges = [
-            {
-                "skill_id": sk.id,
-                "skill_name": sk.name,
-                "suggested_level": mp.suggested_level,
-                "label": f"{sub.name} builds your {sk.name} skill",
-            }
-            for mp, sk in bridge_rows
-        ]
-
         out.append({
             "id": sub.id,
             "code": sub.code,
@@ -344,7 +320,6 @@ def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depen
             **_qb_info(db, sub),
             "modules_total": len(mods),
             "modules_done": len([m for m in mods if m.id in done_ids]),
-            "skill_bridges": skill_bridges,
         })
 
     out.sort(key=lambda x: (-x["priority"], x["code"]))
@@ -950,32 +925,6 @@ async def submit_module_quiz(
     }
 
 
-@router.post("/ai/translate")
-@limiter.limit("25/minute")
-async def ai_translate_module(
-    request: Request,
-    req: TranslateReq = Body(...),
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    prof = _get_profile(db, user)
-    mod, text = _module_note_text(db, req.module_id)
-    res = await translate_note_text(db, prof.ai_enabled, mod.id, req.language, req.keep_tech_terms, text)
-    _log_ai_history(
-        db,
-        user_id=user.id,
-        feature="translate",
-        title=f"Translate Module {mod.module_number} ({req.language})",
-        prompt_text=f"{req.language} (keep tech terms: {req.keep_tech_terms})",
-        response_text=res.get("translated_text", ""),
-        source=req.language,
-        ai_used=bool(res.get("ai_used", prof.ai_enabled)),
-        subject_id=mod.subject_id,
-        module_id=mod.id,
-    )
-    return res
-
-
 @router.post("/ai/doubt-chat")
 async def subject_doubt_chat(req: DoubtChatReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """S13: Doubt chat limited to that subject's saved notes."""
@@ -1334,17 +1283,9 @@ async def quick_revision_sheet(
 
 
 @router.get("/search")
-def search_academic(q: str = "", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """S17: Search across subjects, notes, and questions."""
-    term = f"%{q.strip()}%"
-    subs = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published", (Subject.name.ilike(term) | Subject.code.ilike(term))).limit(10).all()
-    notes = db.query(NoteResource).filter(NoteResource.is_deleted == False, NoteResource.status == "Published", (NoteResource.title.ilike(term) | NoteResource.extracted_text.ilike(term))).limit(10).all()
-    qs = db.query(QuestionItem).filter(QuestionItem.is_deleted == False, QuestionItem.status == "Published", QuestionItem.text.ilike(term)).limit(10).all()
-    return {
-        "subjects": [{"id": s.id, "code": s.code, "name": s.name} for s in subs],
-        "notes": [{"id": n.id, "title": n.title, "subject_id": n.subject_id} for n in notes],
-        "questions": [{"id": x.id, "text": x.text, "marks": x.marks, "subject_id": x.subject_id} for x in qs],
-    }
+def search_academic(q: str = "", type: str = "all", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """S17: Ranked search / browse across subjects, modules, skills, companies and more."""
+    return run_search(db, _get_profile(db, user), q[:100], type)
 
 
 @router.get("/bookmarks")

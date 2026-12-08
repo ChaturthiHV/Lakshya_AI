@@ -37,7 +37,6 @@ from ..models import (
     StudentSavedJD,
     StudentSkillState,
     Subject,
-    SubjectSkillMap,
     TimetableSlot,
     User,
     YouTubeLink,
@@ -350,12 +349,6 @@ class QuestionItemUpdateReq(BaseModel):
     status: Optional[str] = None
 
 
-class SubjectSkillMapReq(BaseModel):
-    subject_id: int
-    skill_id: int
-    suggested_level: int = Field(default=2, ge=1, le=5)
-
-
 @router.get("/academic/subjects")
 def admin_list_subjects(include_deleted: bool = False, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     q = db.query(Subject)
@@ -643,14 +636,6 @@ def approve_question_paper(paper_id: int, admin: User = Depends(require_admin), 
     db.query(QuestionItem).filter(QuestionItem.paper_id == paper_id, QuestionItem.is_deleted == False).update({"status": "Published"})
     db.commit()
     return {"published": True}
-
-
-@router.post("/academic/subject-skill-map")
-def map_subject_to_skill(req: SubjectSkillMapReq, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
-    mp = SubjectSkillMap(**req.model_dump())
-    db.add(mp)
-    db.commit()
-    return {"id": mp.id}
 
 
 # --- Career Admin CRUD (AC1-AC14) ---

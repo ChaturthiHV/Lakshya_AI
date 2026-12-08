@@ -1,4 +1,4 @@
-"""Registration OTPs: generate, store (hashed), email through Brevo, and verify."""
+"""Registration and password-reset OTPs: generate, store (hashed), email through Brevo, and verify."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -33,7 +33,7 @@ def mask_email(email: str) -> str:
     return f"{shown}{'*' * max(len(name) - len(shown), 2)}@{domain}"
 
 
-def send_otp_email(to_email: str, to_name: str, code: str, minutes: int) -> None:
+def send_otp_email(to_email: str, to_name: str, code: str, minutes: int, purpose: str = "") -> None:
     """Send the code with Brevo. Without a key: logged in development, an error elsewhere."""
     s = get_settings()
     if not s.brevo_api_key or not s.brevo_sender_email:
@@ -42,19 +42,22 @@ def send_otp_email(to_email: str, to_name: str, code: str, minutes: int) -> None
             print(f"[DEV] Lakshya AI OTP for {to_email}: {code}")
             return
         raise HTTPException(status_code=503, detail="Email service is not configured. Please contact the admin.")
+    reset = purpose == "password_reset"
+    what = "password reset code" if reset else "verification code"
+    ignore = "If you did not ask to change your password, ignore this email: your password stays the same." if reset else "If you did not try to register, ignore this email."
     html = (
         f"<div style='font-family:Arial,sans-serif;max-width:480px;margin:auto'>"
         f"<h2>Lakshya AI</h2><p>Hi {to_name or 'there'},</p>"
-        f"<p>Your email verification code is:</p>"
+        f"<p>Your {what if reset else 'email ' + what} is:</p>"
         f"<p style='font-size:32px;letter-spacing:8px;font-weight:bold'>{code}</p>"
-        f"<p>It is valid for {minutes} minutes. If you did not try to register, ignore this email.</p></div>"
+        f"<p>It is valid for {minutes} minutes. {ignore}</p></div>"
     )
     payload = {
         "sender": {"name": s.brevo_sender_name, "email": s.brevo_sender_email},
         "to": [{"email": to_email, "name": to_name or to_email}],
-        "subject": f"{code} is your Lakshya AI verification code",
+        "subject": f"{code} is your Lakshya AI {what}",
         "htmlContent": html,
-        "textContent": f"Your Lakshya AI verification code is {code}. It is valid for {minutes} minutes.",
+        "textContent": f"Your Lakshya AI {what} is {code}. It is valid for {minutes} minutes. {ignore}",
     }
     try:
         r = httpx.post(
@@ -84,7 +87,7 @@ def issue_otp(db: Session, email: str, name: str, purpose: str) -> int:
             raise HTTPException(status_code=429, detail=f"Please wait {int(wait) + 1}s before requesting another code.")
     code = f"{secrets.randbelow(1_000_000):06d}"
     # Email first: if sending fails nothing is stored and the person can retry straight away.
-    send_otp_email(email, name, code, s.otp_expiry_minutes)
+    send_otp_email(email, name, code, s.otp_expiry_minutes, purpose)
     db.query(EmailOTP).filter(EmailOTP.email == email, EmailOTP.purpose == purpose, EmailOTP.consumed == False).update({"consumed": True})  # noqa: E712
     db.add(EmailOTP(
         email=email, purpose=purpose, code_hash=_hash(email, purpose, code),

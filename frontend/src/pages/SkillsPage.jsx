@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import ReactFlow, { Background, Controls, MarkerType } from 'reactflow'
 import 'reactflow/dist/style.css'
 import { api } from '../api'
@@ -15,7 +15,7 @@ import { Bar, Empty, GapSkills, Icon, Modal } from '../ui'
  * This page is for: quizzes on your skills, where you went wrong, the gap to your career goals,
  * the roadmap to close it, your quiz history and your starred questions.
  */
-const TABS = ['My skills & quizzes', 'Subjects → skills', 'Skill gap', 'Roadmap', 'Quiz history', 'Starred questions']
+const TABS = ['My skills & quizzes', 'Skill gap', 'Roadmap', 'Quiz history', 'Starred questions']
 
 const STATUS = {
   verified: { label: 'Passed · counts as known', tone: 'ok' },
@@ -27,6 +27,8 @@ const STATUS = {
 export function SkillsPage() {
   const { user, toast, quizRequest, setQuizRequest } = useApp()
   const navigate = useNavigate()
+  const location = useLocation()
+  const [pickedId, setPickedId] = useState(null) // skill chosen in the top-bar search
   const [data, setData] = useState(null)
   const [tab, setTab] = useState(0)
   const [history, setHistory] = useState([])
@@ -59,6 +61,15 @@ export function SkillsPage() {
   useEffect(() => {
     load()
   }, [user])
+
+  useEffect(() => {
+    const id = Number(new URLSearchParams(location.search).get('skill'))
+    setPickedId(id || null)
+    if (id) {
+      setQuiz(null)
+      setQuizResult(null)
+    }
+  }, [location.key])
 
   const skillById = useMemo(() => Object.fromEntries((data?.skills || []).map((s) => [s.id, s])), [data])
 
@@ -273,6 +284,28 @@ export function SkillsPage() {
 
   return (
     <div className="grid gap-6">
+      {skillById[pickedId] && (
+        <div className="card flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="mb-0">{skillById[pickedId].name}</h3>
+            <small className="mut">
+              {skillById[pickedId].category} · {(STATUS[skillById[pickedId].status] || STATUS.new).label}
+            </small>
+          </div>
+          <div className="flex gap-2 flex-wrap">
+            <button type="button" className="btn s" disabled={quizBusy} onClick={() => verifyGapSkill(pickedId)}>
+              Take quiz
+            </button>
+            <button type="button" className="btn s g" onClick={() => openCareerTools([skillById[pickedId].name])}>
+              Find courses
+            </button>
+            <button type="button" className="btn s g" onClick={() => setPickedId(null)}>
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="tabs mb-0">
         {TABS.map((lbl, idx) => (
           <button key={lbl} type="button" className={tab === idx ? 'on' : ''} onClick={() => setTab(idx)}>
@@ -326,7 +359,6 @@ export function SkillsPage() {
                       <div className="grid">
                         <b>{s.name}</b>
                         <small className="mut">{s.category}</small>
-                        {s.subjects?.length > 0 && <small className="mut">Builds on: {s.subjects.join(' · ')}</small>}
                       </div>
                       <span className={`clean-chip ${st.tone}`}>{st.label}</span>
                     </div>
@@ -379,48 +411,8 @@ export function SkillsPage() {
         </div>
       )}
 
-      {/* ---------- 2. Subject -> skill mapping ---------- */}
-      {tab === 1 && (
-        <div className="card grid gap-4">
-          <div>
-            <h3 className="mb-0">Subjects → skills</h3>
-            <small className="mut">Which of your subjects build which skill, and where you stand on each skill.</small>
-          </div>
-          {!(data?.subject_skill_map || []).length ? (
-            <div className="p-3 rounded-lg border-2 border-dashed border-[var(--ln)] text-sm mut">
-              No subjects found for your scheme, branch and semester yet.
-            </div>
-          ) : (
-            <div className="grid md:grid-cols-2 gap-3 items-start">
-              {data.subject_skill_map.map((sub) => (
-                <div key={sub.subject_id} className="clean-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
-                  <div className="grid">
-                    <b>{sub.name}</b>
-                    <small className="mut">{sub.code} · Semester {sub.semester}</small>
-                  </div>
-                  {sub.skills.length === 0 ? (
-                    <small className="mut">No skill is linked to this subject yet. Your admin can map one.</small>
-                  ) : (
-                    <div className="flex flex-wrap gap-2">
-                      {sub.skills.map((k) => {
-                        const st = STATUS[k.status] || STATUS.new
-                        return (
-                          <span key={k.skill_id} className={`clean-chip ${st.tone}`} title={st.label}>
-                            {k.skill_name} · {st.label}
-                          </span>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
       {/* ---------- 2. Skill gap ---------- */}
-      {tab === 2 && (
+      {tab === 1 && (
         <div className="card grid gap-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
@@ -502,7 +494,7 @@ export function SkillsPage() {
       )}
 
       {/* ---------- 3. Roadmap ---------- */}
-      {tab === 3 && (
+      {tab === 2 && (
         <div className="grid gap-6">
           <div className="card grid gap-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -664,7 +656,7 @@ export function SkillsPage() {
       )}
 
       {/* ---------- 4. Quiz history ---------- */}
-      {tab === 4 && (
+      {tab === 3 && (
         <div className="card grid gap-3">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
@@ -729,7 +721,7 @@ export function SkillsPage() {
       )}
 
       {/* ---------- 5. Starred questions ---------- */}
-      {tab === 5 && <StarredPanel only="quiz_question" heading="quiz questions" />}
+      {tab === 4 && <StarredPanel only="quiz_question" heading="quiz questions" />}
 
       {/* Review of one finished quiz */}
       <Modal open={!!review} onClose={() => setReview(null)} title={review ? `${review.skill_name || review.title} · review` : ''}>

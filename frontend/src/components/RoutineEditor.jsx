@@ -39,7 +39,7 @@ export function RoutineEditor({ profiles, toast, onSaved }) {
   const patch = (k, v) => setForms((all) => ({ ...all, [kind]: { ...all[kind], [k]: v } }))
 
   const payload = (k) => {
-    const { saved, ...rest } = forms[k]
+    const { saved, inherited_from, ...rest } = forms[k]
     NUMBER_FIELDS.forEach((n) => (rest[n] = Number(rest[n]) || 0))
     rest.back_home_time = rest.back_home_time || null
     return { ...rest, profile_kind: k }
@@ -64,7 +64,7 @@ export function RoutineEditor({ profiles, toast, onSaved }) {
         {KINDS.map(([k, label]) => (
           <button key={k} type="button" className={`btn s ${kind === k ? '' : 'g'}`} onClick={() => setKind(k)}>
             {label}
-            {forms[k]?.saved ? ' ✓' : ''}
+            {forms[k]?.saved && !forms[k]?.inherited_from ? ' ✓' : ''}
           </button>
         ))}
       </div>
@@ -73,7 +73,9 @@ export function RoutineEditor({ profiles, toast, onSaved }) {
         {kind === 'college_day' && 'Days with classes. Your class timetable is added on top of this.'}
         {kind === 'weekend' && 'Saturday and Sunday.'}
         {kind === 'holiday' && 'Days marked as a holiday or fest in your calendar, with lunch and meals at home.'}
-        {!f.saved && ' Nothing is saved yet. Enter your own times and save.'}
+        {!f.saved && ' Nothing is saved yet. Enter your own times and save once: they apply to every day.'}
+        {f.inherited_from && ` Using your ${KINDS.find((x) => x[0] === f.inherited_from)[1].toLowerCase()} routine. Save here only if these days are different.`}
+        {' '}To change just one date, drag the block on the wheel.
       </small>
 
       <div className="grid gap-2">

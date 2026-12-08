@@ -28,7 +28,7 @@ def capture_otp_emails(monkeypatch):
     OTP_OUTBOX.clear()
     limiter.reset()  # the in-memory rate limiter is process-wide; keep tests independent
 
-    def fake_send(to_email, to_name, code, minutes):
+    def fake_send(to_email, to_name, code, minutes, purpose=""):
         OTP_OUTBOX[to_email.lower()] = code
 
     monkeypatch.setattr("app.services.email_service.send_otp_email", fake_send)
