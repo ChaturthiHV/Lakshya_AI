@@ -403,6 +403,24 @@ export function DayPlanPage() {
   }
 
   const extendTask = async (taskId, minutes, side = 'end') => {
+    const old = spanOf(taskId)
+    if (old && touchesPast(old, side === 'start' ? old.s - minutes : old.s, side === 'end' ? old.e + minutes : old.e)) return
+    const mine = (timeline?.blocks || []).filter((b) => b.task_id === taskId)
+    if (minutes > 0 && mine.length === 1) {
+      const t = mine[0]
+      const lo = side === 'start' ? t.start_min - minutes : t.end_min
+      const hi = side === 'start' ? t.start_min : t.end_min + minutes
+      for (const x of timeline.blocks.filter((b) => b.layer === 'L2_routine' && b.start_min < hi && lo < b.end_min)) {
+        const from = side === 'end' ? hi : x.start_min
+        const to = side === 'start' ? lo : x.end_min
+        if (routineEditOf(x) && to - from >= 5) await resizeRoutine(x, from, to)
+      }
+    }
+    if (mine.length === 1) {
+      const s = side === 'start' ? Math.max(0, mine[0].start_min - minutes) : mine[0].start_min
+      const e = side === 'end' ? Math.min(1440, mine[0].end_min + minutes) : mine[0].end_min
+      if (e - s >= 5) showResize((b) => b.task_id === taskId, s, e)
+    }
     try {
       const res = await api(`/api/student/planning/tasks/${taskId}/extend`, { method: 'POST', body: { extra_minutes: minutes, side } })
       toast(res.note)
@@ -442,22 +460,70 @@ export function DayPlanPage() {
 
   // Wheel: move / stretch / shrink a task. Everything after it is pushed later or pulled earlier around it.
   // bath, a meal, free time or sleep: drag either end on the wheel, for this day
-  const resizeRoutine = async (b, startMin, endMin) => {
+  const resizeRoutine = async (b, startMin, endMin, partOfDrag = false) => {
+    if (touchesPast({ s: b.start_min, e: b.end_min }, startMin, endMin)) return
     if (b.filler) {
       // a suggested slot becomes the student's own task at the new time; whatever it frees up is filled again
       await addTaskOnWheel({ title: b.fill_kind === 'break' ? (b.title || 'Break') : b.title, kind: b.fill_kind === 'academic' ? 'academic' : 'learning', start: startMin, end: Math.min(1439, endMin) }) // a resized break is kept as a task named Break; whatever it frees is filled again
       return
     }
+    if (!partOfDrag) {
+      const trims = []
+      for (const x of timeline?.blocks || []) {
+        if (x.task_id || x.layer !== 'L2_routine' || x.title === b.title || x.end_min <= startMin || x.start_min >= endMin) continue
+        if (x.start_min >= b.start_min ? x.end_min - endMin < 5 : startMin - x.start_min < 5) return toast(`${x.title} is in the way. Shorten or move it first.`)
+        trims.push(x.start_min >= b.start_min ? [x, endMin, x.end_min] : [x, x.start_min, startMin])
+      }
+      showResize((x) => !x.task_id && x.title === b.title && x.start_min === b.start_min, startMin, endMin)
+      for (const [x, s, e] of trims) await resizeRoutine(x, s, e, true)
+    }
     try {
-      const res = await api('/api/student/planning/routine-item/resize', { method: 'POST', body: { date_str: dateStr, title: b.title, start_min: startMin, end_min: endMin, layer: b.layer, old_start_min: b.start_min, old_end_min: b.end_min } })
+      const res = await api('/api/student/planning/routine-item/resize', { method: 'POST', body: { date_str: dateStr, title: b.title, start_min: startMin, end_min: endMin, layer: b.layer, old_start_min: b.start_min, old_end_min: b.end_min, event_id: b.event_id ?? null } })
       toast(res.note)
+    } catch (ex) {
+      toast(ex.message)
+    }
+    if (!partOfDrag) load()
+  }
+
+  // every piece of a split task keeps its own time
+  const resizePieces = async (taskId, pieces) => {
+    try {
+      const res = await api(`/api/student/planning/tasks/${taskId}/pieces`, { method: 'PUT', body: { pieces } })
+      toast(res.note)
+      if (res.adaptive_prompt?.needed) openAdaptiveModal(res.adaptive_prompt)
     } catch (ex) {
       toast(ex.message)
     }
     load()
   }
 
+  // show the new size at once; the reload after saving corrects it if the server decides otherwise
+  const showResize = (match, s, e) =>
+    setTimeline((tl) => {
+      if (!tl || tl.blocks.filter(match).length !== 1) return tl
+      return { ...tl, blocks: tl.blocks.map((b) => (match(b) ? { ...b, start_min: s, end_min: e, duration_min: e - s, start_hhmm: hhmmOf(s), end_hhmm: hhmmOf(e) } : b)) }
+    })
+
+  // finished time is read-only
+  const lockMin = () => {
+    const d = new Date()
+    return dateStr < today ? 1440 : dateStr === today ? d.getHours() * 60 + d.getMinutes() : 0
+  }
+  const touchesPast = (old, s, e) => {
+    const L = lockMin()
+    const bad = old ? old.e <= L || (s !== old.s && (old.s < L || s < L)) || (e !== old.e && e < L) : s < L
+    if (bad) toast('That time is already over, so it cannot be changed.')
+    return bad
+  }
+  const spanOf = (taskId) => {
+    const mine = (timeline?.blocks || []).filter((b) => b.task_id === taskId)
+    return mine.length ? { s: Math.min(...mine.map((b) => b.start_min)), e: Math.max(...mine.map((b) => b.end_min)) } : null
+  }
+
   const moveTaskOnWheel = async (taskId, startMin, endMin) => {
+    if (touchesPast(spanOf(taskId), startMin, endMin)) return
+    showResize((b) => b.task_id === taskId, startMin, endMin)
     try {
       const res = await api(`/api/student/planning/tasks/${taskId}/window`, { method: 'PUT', body: { start_time: hhmmOf(startMin), end_time: hhmmOf(endMin) } })
       setLastMove({ id: taskId, previous: res.previous })
@@ -550,6 +616,8 @@ export function DayPlanPage() {
   }
 
   const deleteTask = async (taskId, title) => {
+    const old = spanOf(taskId)
+    if (old && touchesPast(old, old.s, old.e)) return
     if (!window.confirm(`Delete "${title}"? The tasks after it move up into the gap.`)) return
     try {
       const res = await api(`/api/student/planning/tasks/${taskId}`, { method: 'DELETE' })
@@ -564,6 +632,7 @@ export function DayPlanPage() {
 
   const addTaskOnWheel = async ({ title, kind, start, end, date }) => {
     const day = date || dateStr
+    if (day === dateStr && touchesPast(null, start, end)) return
     try {
       const res = await api('/api/student/planning/tasks', { method: 'POST', body: { title, kind, scheduled_date: day, start_time: hhmmOf(start), end_time: hhmmOf(end) } })
       setLastMove(null)
@@ -733,6 +802,7 @@ export function DayPlanPage() {
   })()
   const maxFree = freeRuns.reduce((m, r) => Math.max(m, r.end - r.start), 0)
   const pullable = dateStr === today && !timeline.unplaced_tasks.length && maxFree >= 20 ? tomorrowTasks.filter((t) => t.minutes <= maxFree).slice(0, 2) : []
+  const isPastDay = dateStr < today
   const unfinishedPast = dateStr < today ? dayTasks.filter((t) => t.status !== 'done').map((t) => t.id) : []
 
   return (
@@ -742,7 +812,8 @@ export function DayPlanPage() {
         <div>
           <h3 className="mb-0">{longDate(dateStr)}</h3>
           <small className="mut flex flex-wrap gap-x-3">
-            {dateStr === today && <b>Today</b>}
+            <b>{relDay(dateStr, today)}</b>
+            {isPastDay && <span>· View only: this day is over</span>}
             {noClassReason ? <span>{noClassReason}</span> : timeline.has_classes ? <span>Class day</span> : <span>No classes scheduled</span>}
             {timeline.day_marks
               .filter((m) => !['holiday', 'fest'].includes(m.event_type))
@@ -753,16 +824,16 @@ export function DayPlanPage() {
           </small>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className="btn s g" onClick={() => setDateStr(addDays(dateStr, -1))}>
-            ← {relDay(addDays(dateStr, -1), today)}
+          <button type="button" className="btn s g" onClick={() => setDateStr(addDays(dateStr, -1))} aria-label="Previous day" title="Previous day">
+            ‹
           </button>
-          {dateStr !== today && (
-            <button type="button" className="btn s" onClick={() => setDateStr(today)}>
-              Today
+          {[['Yesterday', addDays(today, -1)], ['Today', today], ['Tomorrow', addDays(today, 1)]].map(([label, d]) => (
+            <button key={label} type="button" className={`btn s ${dateStr === d ? '' : 'g'}`} aria-pressed={dateStr === d} onClick={() => setDateStr(d)}>
+              {label}
             </button>
-          )}
-          <button type="button" className="btn s g" onClick={() => setDateStr(addDays(dateStr, 1))}>
-            {relDay(addDays(dateStr, 1), today)} →
+          ))}
+          <button type="button" className="btn s g" onClick={() => setDateStr(addDays(dateStr, 1))} aria-label="Next day" title="Next day">
+            ›
           </button>
           <button type="button" className="btn s g" onClick={() => setRoutineModal(true)}>
             Settings
@@ -773,7 +844,10 @@ export function DayPlanPage() {
       {/* Wheel first, controls beside it */}
       <div className="dp-split">
         <div className="dp-wheel">
-          <DayWheel timeline={timeline} selected={sel} onSelect={setSel} onMove={moveTaskOnWheel} onExtend={extendTask} onRoutineResize={resizeRoutine} onEmptyClick={(m) => setSel({ kind: 'free', start: m, end: Math.min(1440, m + 60) })} nowMin={timeline.now_minutes} />
+          <button type="button" className="btn s g mb-2" onClick={() => load().then(() => toast('Refreshed')).catch((ex) => toast(ex.message))}>
+            ↻ Refresh
+          </button>
+          <DayWheel timeline={timeline} selected={sel} onSelect={setSel} onMove={moveTaskOnWheel} onExtend={extendTask} onRoutineResize={resizeRoutine} onPreview={(b, s, e) => showResize((x) => (b.task_id ? x.task_id === b.task_id : !x.task_id && x.title === b.title && x.start_min === b.start_min), s, e)} onPieces={resizePieces} onEmptyClick={(m) => setSel({ kind: 'free', start: m, end: Math.min(1440, m + 60) })} nowMin={timeline.now_minutes} />
         </div>
 
         <div className="dp-side">
@@ -788,7 +862,7 @@ export function DayPlanPage() {
             </div>
           )}
 
-          {timeline.overload_warning && (
+          {timeline.overload_warning && !isPastDay && (
             <div className="alert flex flex-wrap items-center justify-between gap-2 text-sm font-semibold">
               <span>This day is tight. Choose which tasks to keep or move.</span>
               <button type="button" className="btn s" onClick={askWhichTasks}>
@@ -806,27 +880,49 @@ export function DayPlanPage() {
             </details>
           )}
 
-          <WheelPanel
-            timeline={timeline}
-            tasks={dayTasks}
-            sel={sel}
-            setSel={setSel}
-            dateStr={dateStr}
-            today={today}
-            onMove={moveTaskOnWheel}
-            onRoutineResize={resizeRoutine}
-            onAdd={addTaskOnWheel}
-            onRelease={releaseTask}
-            onDone={(id) => checkin(id, 'done')}
-            onUndone={(id) => checkin(id, 'pending')}
-            onExtend={extendTask}
-            onTomorrow={postponeTask}
-            onUndo={undoWheelMove}
-            canUndo={!!lastMove}
-            onEdit={editTask}
-            onDelete={deleteTask}
-            blockOps={blockOps}
-          />
+          {(() => {
+            const end = sel?.kind === 'task' ? spanOf(sel.id)?.e : sel?.kind === 'info' ? sel.block.end_min : sel?.kind === 'free' ? sel.end : null
+            if (dateStr >= today && !(end != null && end <= lockMin())) return null
+            const t = sel?.kind === 'task' ? dayTasks.find((x) => x.id === sel.id) : null
+            return (
+              <div className="card grid gap-2">
+                <b>{t?.title || sel?.block?.title || 'This time is over'}</b>
+                <small className="mut">Finished time is view-only.</small>
+                {t && !isPastDay && (
+                  <button type="button" className="btn s g" onClick={() => checkin(t.id, t.status === 'done' ? 'pending' : 'done')}>
+                    {t.status === 'done' ? 'Undo done' : 'Mark done'}
+                  </button>
+                )}
+                {sel && (
+                  <button type="button" className="btn s g" onClick={() => setSel(null)}>
+                    Close
+                  </button>
+                )}
+              </div>
+            )
+          })() || (
+              <WheelPanel
+                timeline={timeline}
+                tasks={dayTasks}
+                sel={sel}
+                setSel={setSel}
+                dateStr={dateStr}
+                today={today}
+                onMove={moveTaskOnWheel}
+                onRoutineResize={resizeRoutine}
+                onAdd={addTaskOnWheel}
+                onRelease={releaseTask}
+                onDone={(id) => checkin(id, 'done')}
+                onUndone={(id) => checkin(id, 'pending')}
+                onExtend={extendTask}
+                onTomorrow={postponeTask}
+                onUndo={undoWheelMove}
+                canUndo={!!lastMove}
+                onEdit={editTask}
+                onDelete={deleteTask}
+                blockOps={blockOps}
+              />
+            )}
 
           {pullable.length > 0 && (
             <div className="card grid gap-2" style={{ borderLeft: '6px solid var(--ok)' }}>
@@ -851,7 +947,7 @@ export function DayPlanPage() {
             <div className="flex items-center justify-between gap-2">
               <b className="text-sm">{dateStr === today ? "Today's plan" : `Plan for ${relDay(dateStr, today)}`}</b>
               <span className="flex flex-wrap gap-1.5">
-                {dayTasks.length > 0 && (
+                {!isPastDay && dayTasks.length > 0 && (
                   <span className="flex items-center gap-1.5">
                     <input type="time" className="w-auto" value={fromTime || (dateStr === today && timeline?.now_minutes != null ? hhmmOf(timeline.now_minutes) : '')} onChange={(e) => setFromTime(e.target.value)} title="Tasks that are not done are planned again from this time" aria-label="Re-plan from this time" />
                     <button type="button" className="btn s g" disabled={busy === 'replan'} onClick={rescheduleFrom} title="Plan the rest of the day again from this time">
@@ -859,20 +955,24 @@ export function DayPlanPage() {
                     </button>
                   </span>
                 )}
-                {dayTasks.length > 0 && (
+                {!isPastDay && dayTasks.length > 0 && (
                   <button type="button" className="btn s g" onClick={askWhichTasks} title="Choose which tasks to keep today, move, shorten, or skip">
                     Reschedule
                   </button>
                 )}
-                <button type="button" className="btn s g" onClick={() => clearTasks(false)} disabled={!dayTasks.length}>
-                  Clear day
-                </button>
-                <button type="button" className="btn s g" onClick={() => clearTasks(true)}>
-                  Clear all days
-                </button>
-                <button type="button" className="btn s g" onClick={() => setSel({ kind: 'add' })}>
-                  ＋ Add
-                </button>
+                {!isPastDay && (
+                  <>
+                    <button type="button" className="btn s g" onClick={() => clearTasks(false)} disabled={!dayTasks.length}>
+                      Clear day
+                    </button>
+                    <button type="button" className="btn s g" onClick={() => clearTasks(true)}>
+                      Clear all days
+                    </button>
+                    <button type="button" className="btn s g" onClick={() => setSel({ kind: 'add' })}>
+                      ＋ Add
+                    </button>
+                  </>
+                )}
               </span>
             </div>
             {!dayTasks.length && !otherBlocks.length && !timeline.unplaced_tasks.length && <small className="mut">Nothing scheduled yet.</small>}
@@ -892,7 +992,7 @@ export function DayPlanPage() {
                     onMouseMove={(ev) => setRowTip((r) => (r ? { ...r, x: ev.clientX, y: ev.clientY } : r))}
                     onMouseLeave={() => setRowTip(null)}
                   >
-                    {t.isTask ? (
+                    {t.isTask && !isPastDay ? (
                       <button
                         type="button"
                         aria-label={done ? 'Mark not done' : 'Mark done'}
@@ -929,12 +1029,14 @@ export function DayPlanPage() {
                     <small className="mut truncate">
                       {t.title} · {fmtMin(t.duration_minutes)}
                     </small>
-                    <button type="button" className="btn s g shrink-0" onClick={() => postponeTask(t.id)}>
-                      Tomorrow
-                    </button>
+                    {!isPastDay && (
+                      <button type="button" className="btn s g shrink-0" onClick={() => postponeTask(t.id)}>
+                        Tomorrow
+                      </button>
+                    )}
                   </div>
                 ))}
-                {timeline.unplaced_tasks.length > 1 && (
+                {!isPastDay && timeline.unplaced_tasks.length > 1 && (
                   <button type="button" className="btn s justify-self-start" onClick={postponeAllUnfit}>
                     Move all to tomorrow
                   </button>
@@ -1719,7 +1821,7 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
                     </button>
                   )}
                 </div>
-                <small className="mut">You can also drag the task on the wheel, or pull either white dot to stretch it. Everything else shifts around it.</small>
+                <small className="mut">You can also drag the task on the wheel, or pull either handle to stretch it. Everything else shifts around it.</small>
               </div>
             </details>
           </>
@@ -1834,6 +1936,21 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
         {actions}
         {infoEdit && (
           <>
+            {['start', 'end'].filter((k) => infoEdit[k]).map((k) => (
+              <div key={k} className="flex flex-wrap items-center gap-1.5">
+                <small className="font-bold mut">{k === 'start' ? 'Start' : 'End'}</small>
+                {[-15, -5, 5, 15, 30].map((m) => {
+                  // + always makes the block longer, from whichever end
+                  const from = k === 'start' ? Math.max(0, ib.start_min - m) : ib.start_min
+                  const to = k === 'end' ? Math.min(ib.end_min >= 1440 ? 1440 : 1439, ib.end_min + m) : ib.end_min
+                  return (
+                    <button key={m} type="button" className="btn s g" disabled={to - from < 5 || (from === ib.start_min && to === ib.end_min)} onClick={() => onRoutineResize(ib, from, to)}>
+                      {m > 0 ? '+' : '−'} {Math.abs(m)} min
+                    </button>
+                  )
+                })}
+              </div>
+            ))}
             <div className="flex flex-wrap items-end gap-2 text-sm">
               {infoEdit.start && (
                 <label className="font-semibold text-xs">
@@ -1855,7 +1972,7 @@ function WheelPanel({ timeline, tasks, sel, setSel, dateStr, today, onMove, onRo
                 Set this time
               </button>
             </div>
-            <small className="mut">Drag either white dot on the wheel to make it shorter or longer. This changes only {dateStr === today ? 'today' : 'this day'}{ib.layer === 'L4_classes' ? ', your weekly timetable stays the same' : ''}. Study tasks move around it.</small>
+            <small className="mut">Drag the handle on the wheel to make it shorter or longer. This changes only {dateStr === today ? 'today' : 'this day'}{ib.layer === 'L4_classes' ? ', your weekly timetable stays the same' : ''}. Study tasks move around it.</small>
           </>
         )}
       </div>

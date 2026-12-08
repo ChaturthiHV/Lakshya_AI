@@ -767,6 +767,7 @@ def extend_routine_item(req: RoutineExtendReq, user: User = Depends(get_current_
     """Make bath, a meal or sleep longer (or shorter) for ONE day only. Study tasks flow around the new length."""
     if req.extra_minutes == 0:
         raise HTTPException(status_code=400, detail="Pick how many minutes to add or remove.")
+    _reject_past(req.date_str)
     try:
         target = date.fromisoformat(req.date_str)
     except ValueError:
@@ -822,12 +823,14 @@ class RoutineResizeReq(BaseModel):
     layer: Optional[str] = None  # L4_classes for a class of the timetable
     old_start_min: Optional[int] = Field(None, ge=0, le=1440)  # the class as it stands now (needed to change a class)
     old_end_min: Optional[int] = Field(None, ge=0, le=1440)
+    event_id: Optional[int] = None  # an exam / test of the academic calendar (L5_calendar)
 
 
 @router.post("/routine-item/resize")
 def resize_routine_item(req: RoutineResizeReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Set the new start and end of bath, a meal, free time or sleep, for ONE day (the wheel's two end handles).
     Study tasks flow around the new time."""
+    _reject_past(req.date_str)
     try:
         target = date.fromisoformat(req.date_str)
     except ValueError:
@@ -846,8 +849,8 @@ def resize_routine_item(req: RoutineResizeReq, user: User = Depends(get_current_
         mins = e_min - s_min
         if mins < 5:
             raise HTTPException(status_code=400, detail="That would make it shorter than 5 minutes.")
-        if mins > 300:
-            raise HTTPException(status_code=400, detail="That is longer than 5 hours.")
+        if mins > 720:
+            raise HTTPException(status_code=400, detail="That is longer than 12 hours.")
         if s_min >= 1440:
             raise HTTPException(status_code=400, detail="It has to start before midnight.")
         ov[start_key] = hm(s_min)
@@ -893,6 +896,14 @@ def resize_routine_item(req: RoutineResizeReq, user: User = Depends(get_current_
             raise HTTPException(status_code=400, detail="A bedtime after midnight has to stay between 00:05 and 03:59.")
         ov["sleep_time"] = hm(e_min)
         note = f"Bedtime is {ov['sleep_time']} today."
+    elif req.layer == "L5_calendar":
+        if e_min - s_min < 5 or e_min > 1440:
+            raise HTTPException(status_code=400, detail="An exam has to be at least 5 minutes long and end by midnight.")
+        key = str(req.event_id) if req.event_id is not None else title.split(": ", 1)[-1]
+        wins = dict(ov.get("event_windows") or {})
+        wins[key] = [s_min, e_min]
+        ov["event_windows"] = wins
+        note = f"{title} is now {hm(s_min)} to {hm(min(e_min, 1439))} today."
     elif req.layer == "L6_life" and req.old_start_min is not None and req.old_end_min is not None:
         if e_min - s_min < 5 or e_min >= 1440:
             raise HTTPException(status_code=400, detail="A busy block has to be at least 5 minutes and end before midnight.")
@@ -956,6 +967,7 @@ class RoutineRemoveReq(BaseModel):
 @router.post("/routine-item/remove")
 def remove_routine_item(req: RoutineRemoveReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Delete sleep, a meal, bath, free time, wake-up or travel from the wheel: for this day only, or from the routine itself."""
+    _reject_past(req.date_str)
     try:
         target = date.fromisoformat(req.date_str)
     except ValueError:
@@ -996,6 +1008,7 @@ def remove_routine_item(req: RoutineRemoveReq, user: User = Depends(get_current_
 @router.post("/routine-item/restore")
 def restore_routine_item(req: RoutineRemoveReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Put back something removed for one day."""
+    _reject_past(req.date_str)
     row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == req.date_str).first()
     ov = dict(row.overrides) if row else {}
     hidden = [h for h in (ov.get("hidden_items") or []) if h != req.title]
@@ -1269,7 +1282,16 @@ def _fill_blocks(db: Session, user: User, tl: dict[str, Any]) -> list[dict[str, 
     spans = [TimeBlock(b["start_min"], b["end_min"], b["title"], b["layer"], {"non_blocking": b["layer"] == "L5_calendar" and b["title"].startswith("Holiday:")}) for b in tl["blocks"]]
     unwell = any(l["kind"] == "unwell" and l["start_date"] <= tl["date"] <= (l["end_date"] or l["start_date"]) for l in tl["life_events"])
     pieces = fill_day(spans, academics, skills, target.toordinal(), sp.session_minutes, sp.break_minutes, unwell)
-    layers = {"academic": "L7_fill_academic", "skill": "L7_fill_skill", "break": "L7_fill_break"}
+    # each suggestion appears once a day and never repeats a task already planned; no break blocks, so free time stays open
+    seen = {b["title"].replace(" (cont.)", "").strip().lower() for b in tl["blocks"] if b.get("task_id")}
+    once = []
+    for p in pieces:
+        key = p["title"].replace(" (cont.)", "").strip().lower()
+        if p["fill_kind"] != "break" and key not in seen:
+            seen.add(key)
+            once.append(p)
+    pieces = once
+    layers = {"academic": "L7_fill_academic", "skill": "L7_fill_skill"}
     return [
         {
             **p, "layer": layers[p["fill_kind"]], "filler": True,
@@ -1458,6 +1480,16 @@ HARD_LAYERS = {
 }
 
 
+def _reject_past(date_str: Optional[str]) -> None:
+    """A day that is over is view-only: nothing on it can be added, moved, stretched, shrunk or deleted."""
+    try:
+        d = date.fromisoformat(str(date_str))
+    except ValueError:
+        return
+    if d < today_ist():
+        raise HTTPException(status_code=400, detail="That day is over, so its plan is view-only and cannot be changed.")
+
+
 def _hm(s: str) -> int:
     try:
         h, m = s.split(":")
@@ -1551,14 +1583,18 @@ def _reflow_fixed_peers(db: Session, user: User, t: TaskItem, old: tuple[int, in
         win[x.id] = (a, b)
 
     moved: set[int] = set()
-    # 1. neighbours that were touching the moved edge travel with it
+    now_min = tl.get("now_minutes")  # today only: nothing is ever pulled into time that is already over
+    # 1. neighbours travel with the moved edge. When t grows only the ones touching it are pushed; when t gets shorter every
+    #    later (or earlier) task of the same stretch of free time follows it, so the freed minutes do not stay empty.
     if e != old_e:
         delta, cur = e - old_e, old_e
+        shrinking = delta < 0
         for x in sorted((x for x in peers if win[x.id][0] >= old_e), key=lambda x: win[x.id][0]):
             a, b = win[x.id]
-            # every later task moves by the same amount (postponed when t grows, preponed when it shrinks); breaks between them do not stop the ripple
+            if not shrinking and a - cur > 5:
+                break
             na, nb = a + delta, b + delta
-            if na < e or nb > 1440 or hit(na, nb, blockers):
+            if na < e or nb > 1440 or hit(min(na, a), max(nb, b), blockers) or (now_min is not None and na < now_min):
                 break
             cur = b
             put(x, na, nb)
@@ -1566,10 +1602,13 @@ def _reflow_fixed_peers(db: Session, user: User, t: TaskItem, old: tuple[int, in
             moved.add(x.id)
     if s != old_s:
         delta, cur = s - old_s, old_s
+        shrinking = delta > 0
         for x in sorted((x for x in peers if win[x.id][1] <= old_s), key=lambda x: -win[x.id][1]):
             a, b = win[x.id]
+            if not shrinking and cur - b > 5:
+                break
             na, nb = a + delta, b + delta
-            if nb > s or na < 0 or hit(na, nb, blockers):
+            if nb > s or na < 0 or hit(min(na, a), max(nb, b), blockers) or (now_min is not None and min(a, na) < now_min):
                 break
             cur = a
             put(x, na, nb)
@@ -1620,8 +1659,55 @@ def _reflow_fixed_peers(db: Session, user: User, t: TaskItem, old: tuple[int, in
     db.flush()
 
 
+def _free_gaps(freed: list[tuple[int, int]], covered: list[tuple[int, int]], not_before: int, min_len: int) -> list[tuple[int, int]]:
+    """The parts of the freed windows that nothing occupies, never earlier than not_before, at least min_len long."""
+    out: list[tuple[int, int]] = []
+    for fa, fb in freed:
+        fa = max(fa, not_before)
+        if fb - fa < min_len:
+            continue
+        for a, b in subtract_intervals((fa, fb), sorted(covered)):
+            a = ((a + 4) // 5) * 5  # whole 5-minute steps, like the wheel
+            if b - a >= min_len:
+                out.append((a, b))
+    return out
+
+
+def _allot_skill_in_gap(db: Session, user: User, t: TaskItem, freed: list[tuple[int, int]]) -> Optional[dict[str, Any]]:
+    """A task got shorter and nothing could move up into the freed time: give that time to a skill the student still has to learn."""
+    tl = get_day_timeline(t.scheduled_date, user=user, db=db)
+    covered = [
+        (b["start_min"], b["end_min"]) for b in tl["blocks"]
+        if b.get("task_id") or (b["layer"] in HARD_LAYERS and not (b["layer"] == "L5_calendar" and str(b["title"]).startswith("Holiday")))
+    ]
+    min_len = int(getattr(auto_planner, "MIN_SESSION", 25))
+    gaps = _free_gaps(freed, covered, int(tl.get("now_minutes") or 0), min_len)
+    if not gaps:
+        return None
+    planned = {str(b["title"]).replace(" (cont.)", "").strip().lower() for b in tl["blocks"] if b.get("task_id")}
+    pick = next((k for k in _planning_skills(db, _get_profile(db, user), user, today_ist()) if k.title.strip().lower() not in planned), None)
+    if not pick:
+        return None
+    a, b = max(gaps, key=lambda g: g[1] - g[0])
+    dur = min(b - a, 120)
+    remaining = getattr(pick, "remaining_min", None)
+    if remaining:
+        dur = min(dur, max(min_len, int(remaining)))
+    dur = (dur // 5) * 5
+    if dur < min_len:
+        return None
+    nt = TaskItem(
+        user_id=user.id, title=pick.title[:220], kind="learning", scheduled_date=t.scheduled_date, duration_minutes=dur,
+        priority_score=5.0, fixed=True, start_time=_hhmm(a), end_time=_hhmm(a + dur), source="auto_fill",
+    )
+    db.add(nt)
+    db.flush()
+    return {"id": nt.id, "title": nt.title, "start_min": a, "end_min": a + dur}
+
+
 def _apply_window(db: Session, user: User, t: TaskItem, s_m: int, e_m: int, lead: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """Put t at s_m-e_m and make every other task follow: fixed ones are pushed or pulled, the rest flow by themselves."""
+    _reject_past(t.scheduled_date)
     _check_window(db, user, t.scheduled_date, s_m, e_m, t.id)
     tl0 = get_day_timeline(t.scheduled_date, user=user, db=db)
     span = _task_span(tl0, t.id)
@@ -1632,12 +1718,20 @@ def _apply_window(db: Session, user: User, t: TaskItem, s_m: int, e_m: int, lead
     db.flush()
     _reflow_fixed_peers(db, user, t, old, (s_m, e_m))
     note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, t.scheduled_date), lead)
+    # the task got shorter: whatever it freed and nothing moved into becomes a skill session
+    freed = ([(max(e_m, old[0]), old[1])] if e_m < old[1] else []) + ([(old[0], min(s_m, old[1]))] if s_m > old[0] else [])
+    if freed and (e_m - s_m) < (old[1] - old[0]):  # only when it really got shorter, not when it was just moved
+        gave = _allot_skill_in_gap(db, user, t, freed)
+        if gave:
+            note += f" {gave['title']} ({_hhmm(gave['start_min'])}-{_hhmm(gave['end_min'])}) was added for the free time."
+            shifts["allotted"] = gave
     return note, shifts, prev
 
 
 @router.post("/tasks")
 def create_task(req: CreateTaskReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     date_str = req.scheduled_date or today_ist().isoformat()
+    _reject_past(date_str)
     fixed = bool(req.start_time and req.end_time)
     dur = req.duration_minutes
     before = _plan_snapshot(user, db, date_str)
@@ -1680,6 +1774,8 @@ def create_task(req: CreateTaskReq, user: User = Depends(get_current_user), db: 
 @router.delete("/tasks")
 def clear_my_tasks(date_str: Optional[str] = None, include_done: bool = False, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Remove every task (one day, or all days). Finished tasks stay as history unless include_done is set. The college timetable is never touched."""
+    if date_str:
+        _reject_past(date_str)
     q = db.query(TaskItem).filter(TaskItem.user_id == user.id)
     if not include_done:
         q = q.filter(TaskItem.status != "done")
@@ -1696,6 +1792,7 @@ def edit_task(task_id: int, req: EditTaskReq, user: User = Depends(get_current_u
     t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Task not found")
+    _reject_past(t.scheduled_date)
     old_title = t.title
     old_date = t.scheduled_date
     if req.title is not None:
@@ -1731,105 +1828,15 @@ def delete_task(task_id: int, user: User = Depends(get_current_user), db: Sessio
     t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Task not found")
+    _reject_past(t.scheduled_date)
     date_str, title = t.scheduled_date, t.title
     before = _plan_snapshot(user, db, date_str)
-    span = _task_span(get_day_timeline(date_str, user=user, db=db), t.id)
-    win = (_hm(t.start_time), _hm(t.end_time)) if (t.fixed and t.start_time and t.end_time) else ((span[0], span[1]) if span else None)
-    t_kind, t_done = t.kind, t.status == "done"
     _remove_midnight_continuation(db, user, date_str, title)
     db.delete(t)
     db.flush()
-    if win and win[1] > win[0] and not t_done:
-        # the time it held is given back: later exact-time tasks move earlier by the same amount
-        probe = TaskItem(user_id=user.id, title=title, kind=t_kind, scheduled_date=date_str)
-        _reflow_fixed_peers(db, user, probe, win, (win[0], win[0]))
     note, shifts = _ripple_note(task_id, before, _plan_snapshot(user, db, date_str), f"{title} removed.")
     db.commit()
     return {"removed": 1, "title": title, "note": note, **shifts}
-
-
-class RescheduleFromReq(BaseModel):
-    date_str: str
-    from_time: str  # HH:MM: everything not finished from this time on is planned again
-
-
-@router.post("/tasks/reschedule-from")
-def reschedule_day_from(req: RescheduleFromReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Plan the rest of the day again from a chosen time.
-
-    Tasks that are not done and still run at or after that time are packed one after another into the free time that is
-    left (classes, travel, meals, sleep and busy blocks stay where they are). Whatever is before that time is untouched.
-    A task that finds no room goes back to automatic placement and shows up in the 'no longer fit' list."""
-    try:
-        date.fromisoformat(req.date_str)
-        from_min = _hm(req.from_time)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Bad date or time")
-    from_min = max(0, min(1439, from_min))
-    tl = get_day_timeline(req.date_str, user=user, db=db)
-    before = _plan_snapshot(user, db, req.date_str)
-
-    # remaining work of every task that is not done and still has time at or after from_min
-    remaining: dict[int, dict[str, Any]] = {}
-    for b in tl["blocks"]:
-        tid = b.get("task_id")
-        if not tid or b.get("task_status") == "done" or b["end_min"] <= from_min:
-            continue
-        r = remaining.setdefault(tid, {"first": b["start_min"], "mins": 0})
-        r["first"] = min(r["first"], b["start_min"])
-        r["mins"] += b["end_min"] - max(b["start_min"], from_min)
-    tasks = {
-        t.id: t for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date == req.date_str, TaskItem.id.in_(list(remaining))).all()
-    } if remaining else {}
-    order = sorted((tid for tid in remaining if tid in tasks and tasks[tid].status not in ("done", "skipped")), key=lambda i: remaining[i]["first"])
-    if not order:
-        return {"moved": 0, "no_longer_fit": [], "note": f"Nothing left to plan after {_hhmm(from_min)}."}
-
-    # free time from from_min to midnight: everything fixed stays, tasks that are not being planned stay too
-    def _holds_time(b: dict[str, Any]) -> bool:
-        if b["end_min"] <= from_min or b.get("non_blocking") or str(b.get("title", "")).startswith("Holiday") or b.get("title") == "Wake up":
-            return False
-        if b["layer"] in SHIFT_BLOCKERS:
-            return True
-        return bool(b.get("task_id")) and b.get("task_status") == "done"  # finished work keeps its slot
-
-    busy = sorted((max(b["start_min"], from_min), min(b["end_min"], 1440)) for b in tl["blocks"] if _holds_time(b))
-    free: list[list[int]] = []
-    cur = from_min
-    for a, z in busy:
-        if a > cur:
-            free.append([cur, a])
-        cur = max(cur, z)
-    if cur < 1440:
-        free.append([cur, 1440])
-
-    placed: list[str] = []
-    out: list[str] = []
-    last_id = None
-    for tid in order:
-        t = tasks[tid]
-        need = max(5, remaining[tid]["mins"])
-        slot = next((f for f in free if f[1] - f[0] >= need), None)
-        if not slot:
-            t.fixed, t.start_time, t.end_time = False, None, None
-            out.append(t.title)
-            continue
-        a, z = slot[0], slot[0] + need
-        t.fixed, t.start_time, t.end_time, t.duration_minutes = True, _hhmm(a), _hhmm(min(z, 1439)), need
-        slot[0] = z
-        placed.append(t.title)
-        last_id = tid
-    db.flush()
-    note, shifts = _ripple_note(last_id or order[0], before, _plan_snapshot(user, db, req.date_str), f"Rest of the day planned again from {_hhmm(from_min)}.")
-    if out:
-        note += f" {len(out)} task(s) no longer fit today: {', '.join(out[:3])}."
-    db.commit()
-    prompt = None
-    try:
-        prompt = _build_adaptive_prompt(db, user, req.date_str, changed_task_id=last_id or order[0])
-    except Exception:
-        pass
-    return {"moved": len(placed), "no_longer_fit": out, "note": note, "adaptive_prompt": prompt}
 
 
 @router.put("/tasks/{task_id}/window")
@@ -1852,6 +1859,40 @@ def set_task_window(task_id: int, req: TaskWindowReq, user: User = Depends(get_c
     db.commit()
     prompt = _build_adaptive_prompt(db, user, t.scheduled_date, changed_task_id=t.id)
     return {"id": t.id, "note": note, "previous": prev, **shifts, "adaptive_prompt": prompt}
+
+
+class TaskPiecesReq(BaseModel):
+    pieces: list[dict[str, int]]  # [{start_min, end_min}, ...] one window per piece, in time order
+
+
+@router.put("/tasks/{task_id}/pieces")
+def set_task_pieces(task_id: int, req: TaskPiecesReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Give every piece of a task that the planner cut around a meal or class its own window. The first piece stays the
+    task itself; each other piece becomes its own task with the same title, so each end can be stretched on its own."""
+    t = db.query(TaskItem).filter(TaskItem.id == task_id, TaskItem.user_id == user.id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if t.status == "done":
+        raise HTTPException(status_code=400, detail="This task is already done. Undo it first to change it.")
+    _reject_past(t.scheduled_date)
+    wins = sorted(((int(p["start_min"]), int(p["end_min"])) for p in req.pieces), key=lambda w: w[0])
+    if not wins or any(e - s < 5 or s < 0 or e > 1440 for s, e in wins) or any(wins[i][1] > wins[i + 1][0] for i in range(len(wins) - 1)):
+        raise HTTPException(status_code=400, detail="Each piece has to be at least 5 minutes and pieces cannot overlap.")
+    before = _plan_snapshot(user, db, t.scheduled_date)
+    _remove_midnight_continuation(db, user, t.scheduled_date, t.title)
+    # earlier splits of the same task (pieces saved as their own tasks) stay as they are; this task is the one being cut up
+    t.fixed, t.start_time, t.end_time, t.duration_minutes = True, _hhmm(wins[0][0]), _hhmm(min(wins[0][1], 1439)), wins[0][1] - wins[0][0]
+    for s_m, e_m in wins[1:]:
+        db.add(TaskItem(
+            user_id=user.id, title=t.title, kind=t.kind, scheduled_date=t.scheduled_date, start_time=_hhmm(s_m), end_time=_hhmm(min(e_m, 1439)),
+            duration_minutes=e_m - s_m, status="pending", pinned=t.pinned, fixed=True, source=t.source, priority_score=t.priority_score,
+            hard_deadline=t.hard_deadline, subject_id=t.subject_id, module_id=t.module_id, course_id=t.course_id, project_id=t.project_id, drive_id=t.drive_id,
+        ))
+    db.flush()
+    note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, t.scheduled_date), f"{t.title} now has {len(wins)} part(s) with their own times.")
+    db.commit()
+    prompt = _build_adaptive_prompt(db, user, t.scheduled_date, changed_task_id=t.id)
+    return {"id": t.id, "note": note, **shifts, "adaptive_prompt": prompt}
 
 
 @router.put("/tasks/{task_id}/unfix")
@@ -2018,6 +2059,7 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
         raise HTTPException(status_code=404, detail="Task not found")
     if t.status == "done":
         raise HTTPException(status_code=400, detail="This task is already done. Undo it first to give it more time.")
+    _reject_past(t.scheduled_date)
 
     tl_now = get_day_timeline(t.scheduled_date, user=user, db=db)
     span = _task_span(tl_now, t.id)
@@ -2031,7 +2073,7 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
                 can_collapse_split = False
                 break
 
-    if span and can_collapse_split and (t.fixed or req.side == "start" or (req.side == "end" and req.extra_minutes > 0 and span[1] >= 1439)):
+    if span and can_collapse_split:  # the start stays where it is; only the chosen edge moves
         s0, e0, chunks, mins = span
         if req.side == "end" and req.extra_minutes > 0 and e0 >= 1439:
             e0 = 1440  # a task saved as ending 23:59 reaches midnight
