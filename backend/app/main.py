@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
 import sys
+import threading
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,6 +80,11 @@ async def lifespan(_app: FastAPI):
         if "url" not in rcols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE subject_resources ADD COLUMN url VARCHAR(600)"))
+    threading.Thread(target=_startup_seed, daemon=True).start()
+    yield
+
+
+def _startup_seed():
     backend_dir = str(Path(__file__).resolve().parents[1])
     if backend_dir not in sys.path:
         sys.path.insert(0, backend_dir)
@@ -148,7 +154,6 @@ async def lifespan(_app: FastAPI):
         logging.exception("Startup seed/roster sync failed")
     finally:
         db.close()
-    yield
 
 
 def create_app() -> FastAPI:
