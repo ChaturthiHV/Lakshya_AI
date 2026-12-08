@@ -80,6 +80,16 @@ async def lifespan(_app: FastAPI):
         if "url" not in rcols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE subject_resources ADD COLUMN url VARCHAR(600)"))
+    if "learning_targets" in insp.get_table_names():
+        ltcols = {c["name"] for c in insp.get_columns("learning_targets")}
+        if "deadline_time" not in ltcols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE learning_targets ADD COLUMN deadline_time VARCHAR(10)"))
+    if "student_subject_states" in insp.get_table_names():
+        scols = {c["name"] for c in insp.get_columns("student_subject_states")}
+        if "selected_project" not in scols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE student_subject_states ADD COLUMN selected_project JSON"))
     threading.Thread(target=_startup_seed, daemon=True).start()
     yield
 

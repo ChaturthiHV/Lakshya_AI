@@ -1167,6 +1167,29 @@ def _goal_scope_and_skills(
     }
 
 
+@router.get("/scope")
+def get_career_scope(
+    goal_id: Optional[int] = None,
+    focus_skills: Optional[str] = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Fast pure-SQL goal and skill filter scope for Courses, Projects, Internships & Jobs pages (zero AI latency)."""
+    prof = _get_profile(db, user)
+    effective, _ = _verified_levels(db, user.id)
+    skills = {s.id: s for s in db.query(Skill).filter(Skill.is_deleted == False).all()}
+    scope = _goal_scope_and_skills(db, prof, effective, skills, goal_id=goal_id, focus_skills=focus_skills)
+    return {
+        "available_goals": scope["available_goals"],
+        "active_goal_id": scope["active_goal_id"],
+        "active_goal_ids": scope["active_goal_ids"],
+        "goal_names": scope["goal_names"],
+        "goal_skills": scope["goal_skills"],
+        "target_skill_names": scope["target_skill_names"],
+        "known_skills": scope["known_skills"],
+    }
+
+
 @router.get("/courses")
 async def suggest_top_courses(
     goal_id: Optional[int] = None,

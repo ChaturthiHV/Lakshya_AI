@@ -105,10 +105,25 @@ export function ModuleEditor({ subject, onChanged }) {
   const [saving, setSaving] = useState(false)
 
   const [subjRes, setSubjRes] = useState([])
+  const [extraLinks, setExtraLinks] = useState({ videos: [], notes: [], papers: [] })
+  const [loadingMods, setLoadingMods] = useState(true)
+
   const load = async () => {
-    setMods(await api(`/api/admin/subjects/${subject.id}/modules`))
-    const all = await api(`/api/admin/subjects/${subject.id}/resources`)
-    setSubjRes(all.filter((r) => !r.module_id))
+    setLoadingMods(true)
+    try {
+      const [mList, rList, extra] = await Promise.all([
+        api(`/api/admin/subjects/${subject.id}/modules`),
+        api(`/api/admin/subjects/${subject.id}/resources`),
+        api(`/api/admin/subjects/${subject.id}/extra-links`).catch(() => ({ videos: [], notes: [], papers: [] })),
+      ])
+      setMods(Array.isArray(mList) ? mList : [])
+      setSubjRes(Array.isArray(rList) ? rList.filter((r) => !r.module_id) : [])
+      setExtraLinks(extra || { videos: [], notes: [], papers: [] })
+    } catch (err) {
+      toast(err.message || 'Could not load modules and links')
+    } finally {
+      setLoadingMods(false)
+    }
   }
   useEffect(() => {
     load()
@@ -242,7 +257,28 @@ export function ModuleEditor({ subject, onChanged }) {
         <b className="text-sm">Subject resources (question banks, papers, textbooks, lab files, YouTube playlists)</b>
         <ResourcePanel subjectId={subject.id} items={subjRes} onChanged={load} />
       </div>
-      {mods.length === 0 && <p className="mut text-sm">No modules yet.</p>}
+      {(extraLinks.videos?.length > 0 || extraLinks.notes?.length > 0 || extraLinks.papers?.length > 0) && (
+        <div className="p-3 border border-[var(--bd)] rounded-lg grid gap-1.5">
+          <b className="text-sm">Existing Subject-level Videos, Unlinked Notes &amp; Question Papers</b>
+          {extraLinks.videos?.map((v) => (
+            <a key={`ev-${v.id}`} className="text-xs underline" href={v.url || v.embed_url} target="_blank" rel="noreferrer">
+              <span className="chip">YouTube</span> {v.title}{v.link_healthy === false ? ' (link broken)' : ''}
+            </a>
+          ))}
+          {extraLinks.notes?.map((n) => (
+            <a key={`en-${n.id}`} className="text-xs underline" href={n.preview_url} target="_blank" rel="noreferrer">
+              <span className="chip">Notes</span> {n.title}{n.link_healthy === false ? ' (link broken)' : ''}
+            </a>
+          ))}
+          {extraLinks.papers?.map((p) => (
+            <a key={`ep-${p.id}`} className="text-xs underline" href={p.preview_url} target="_blank" rel="noreferrer">
+              <span className="chip">Paper</span> {p.title} ({p.exam_month} {p.exam_year}) · {p.status}
+            </a>
+          ))}
+        </div>
+      )}
+      {loadingMods && <p className="mut text-sm">Loading modules and links...</p>}
+      {!loadingMods && mods.length === 0 && <p className="mut text-sm">No modules yet.</p>}
       {mods.map((m) => (
         <div key={m.id} className="p-3 border border-[var(--bd)] rounded-lg grid gap-1">
           <div className="flex justify-between items-start gap-2">

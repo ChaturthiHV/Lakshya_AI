@@ -341,6 +341,26 @@ def get_home_dashboard(user: User = Depends(get_current_user), db: Session = Dep
     return _dashboard_context(db, user)
 
 
+@router.post("/notices/read-all")
+def mark_all_notices_read(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    updated = (
+        db.query(InAppNotice)
+        .filter(InAppNotice.user_id == user.id, InAppNotice.is_read == False)  # noqa: E712
+        .update({"is_read": True}, synchronize_session=False)
+    )
+    db.commit()
+    return {"marked_read": int(updated)}
+
+
+@router.post("/notices/{notice_id}/read")
+def mark_notice_read(notice_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    n = db.query(InAppNotice).filter(InAppNotice.id == notice_id, InAppNotice.user_id == user.id).first()
+    if n:
+        n.is_read = True
+        db.commit()
+    return {"id": notice_id, "is_read": True}
+
+
 # --- Calendar & Upload Pipeline (CL1-CL13) ---
 
 class CalendarEventReq(BaseModel):
@@ -606,10 +626,13 @@ class LearningTargetReq(BaseModel):
     target_type: str = "skill"
     ref_id: Optional[int] = None
     title: str
-    mode: str = "finish_in_days"
+    mode: str = "finish_in_days"  # finish_in_days | hours_per_week | hours_per_day
     value: float = 14.0
+    hours_per_day: Optional[float] = Field(default=None, ge=0.25, le=12.0)
     total_hours_needed: float = 18.0
     hard_deadline: Optional[str] = None
+    deadline_time: Optional[str] = None  # HH:MM
+    prepare_plan: bool = False
 
 
 class CreateTaskReq(BaseModel):
@@ -2393,11 +2416,15 @@ def list_targets_with_feasibility(user: User = Depends(get_current_user), db: Se
         out.append({
             "id": tg.id,
             "target_type": tg.target_type,
+            "ref_id": tg.ref_id,
             "title": tg.title,
             "mode": tg.mode,
             "value": tg.value,
+            "hours_per_day": round(tg.value, 2) if tg.mode == "hours_per_day" else round(feas.get("hours_per_day_needed") or 0, 2),
             "total_hours_needed": tg.total_hours_needed,
             "hard_deadline": tg.hard_deadline,
+            "deadline_time": tg.deadline_time,
+            "priority_rank": tg.priority_rank,
             "feasibility": feas,
         })
     return out
@@ -2405,11 +2432,66 @@ def list_targets_with_feasibility(user: User = Depends(get_current_user), db: Se
 
 @router.post("/targets")
 def create_learning_target(req: LearningTargetReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    tg = LearningTarget(user_id=user.id, **req.model_dump())
-    db.add(tg)
-    db.commit()
-    db.refresh(tg)
-    return {"id": tg.id}
+    mode = req.mode
+    value = float(req.value)
+    if req.hours_per_day is not None:
+        mode = "hours_per_day"
+        value = float(req.hours_per_day)
+    elif mode == "hours_per_day" and value <= 0:
+        value = 1.0
+    d_time = req.deadline_time.strip() if req.deadline_time and ":" in req.deadline_time else None
+    existing = (
+        db.query(LearningTarget)
+        .filter(LearningTarget.user_id == user.id, LearningTarget.target_type == req.target_type, LearningTarget.title == req.title.strip())
+        .first()
+    )
+    if existing:
+        existing.ref_id = req.ref_id if req.ref_id is not None else existing.ref_id
+        existing.mode = mode
+        existing.value = value
+        existing.total_hours_needed = req.total_hours_needed
+        existing.hard_deadline = req.hard_deadline
+        existing.deadline_time = d_time
+        db.commit()
+        db.refresh(existing)
+        tg = existing
+    else:
+        tg = LearningTarget(
+            user_id=user.id,
+            target_type=req.target_type,
+            ref_id=req.ref_id,
+            title=req.title.strip(),
+            mode=mode,
+            value=value,
+            total_hours_needed=req.total_hours_needed,
+            hard_deadline=req.hard_deadline,
+            deadline_time=d_time,
+        )
+        db.add(tg)
+        db.commit()
+        db.refresh(tg)
+
+    if not req.prepare_plan:
+        return {"id": tg.id, "mode": tg.mode, "value": tg.value, "hard_deadline": tg.hard_deadline, "deadline_time": tg.deadline_time, "plan_prepared": False}
+
+    today = today_ist()
+    dl_days = max(1, days_until(tg.hard_deadline, today)) if tg.hard_deadline else 7
+    horizon = max(7, min(dl_days, 14))
+    plan_res = auto_plan_apply(AutoPlanReq(days=horizon), user=user, db=db)
+    adaptive_prompt = _build_adaptive_prompt(db, user, today.isoformat(), horizon=7)
+    return {
+        "id": tg.id,
+        "mode": tg.mode,
+        "value": tg.value,
+        "hard_deadline": tg.hard_deadline,
+        "deadline_time": tg.deadline_time,
+        "plan_prepared": True,
+        "plan_summary": plan_res.get("summary"),
+        "why_changed": plan_res.get("why_changed"),
+        "alerts": plan_res.get("alerts", []),
+        "created": plan_res.get("created", 0),
+        "adaptive_prompt": adaptive_prompt if adaptive_prompt.get("needed") else None,
+    }
 
 
 @router.delete("/targets/{target_id}")
@@ -2872,13 +2954,18 @@ def apply_adaptive_reschedule(req: AdaptiveRescheduleReq, user: User = Depends(g
 
 @router.get("/calendar/ai-suggestions")
 @router.post("/calendar/ai-suggestions")
-async def get_calendar_ai_suggestions(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def get_calendar_ai_suggestions(
+    fast: bool = False,
+    refresh: bool = False,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     """AI Calendar Advisor: examines ALL student problems (academics, career, sleep/routine, health, overload)
     and suggests concrete calendar & schedule improvements."""
     from ..services.calendar_advisor import generate_calendar_suggestions
 
     prof = _get_profile(db, user)
-    return await generate_calendar_suggestions(db, user, prof, ai_enabled=prof.ai_enabled)
+    return await generate_calendar_suggestions(db, user, prof, ai_enabled=prof.ai_enabled, fast=fast, refresh=refresh)
 
 
 @router.post("/calendar/ai-suggestions/apply")
@@ -3040,10 +3127,26 @@ def _planning_skills(db: Session, prof: Any, user: User, today: date) -> list[au
         remaining = int(tg.total_hours_needed * 60) - done_by_title.get(tg.title, 0)
         if remaining < auto_planner.MIN_SESSION:
             continue
-        dl = days_until(tg.hard_deadline, today) if tg.hard_deadline else None
+        dl = max(1, days_until(tg.hard_deadline, today)) if tg.hard_deadline else None
+        daily_min = int(round(tg.value * 60)) if tg.mode == "hours_per_day" and tg.value > 0 else None
         if dl is None:
-            dl = int(tg.value) if tg.mode == "finish_in_days" else int(-(-remaining // max(1, int(tg.value * 60 / 7))))
-        skills.append(auto_planner.SkillIn(id=tg.id, title=tg.title, remaining_min=remaining, days_left=max(1, min(dl, 90)), rank=int(tg.priority_rank or 5), why={"course": "Your course", "project": "Your project"}.get(tg.target_type)))
+            if tg.mode == "finish_in_days":
+                dl = max(1, int(tg.value))
+            elif tg.mode == "hours_per_day" and daily_min:
+                dl = max(1, int(-(-remaining // max(1, daily_min))))
+            else:
+                dl = int(-(-remaining // max(1, int(tg.value * 60 / 7))))
+        skills.append(auto_planner.SkillIn(
+            id=tg.id,
+            title=tg.title,
+            remaining_min=remaining,
+            days_left=max(1, min(dl, 90)),
+            rank=int(tg.priority_rank or 5),
+            why={"course": "Your course", "project": "Your project"}.get(tg.target_type),
+            daily_min=daily_min,
+            hard_deadline=tg.hard_deadline,
+            deadline_time=tg.deadline_time,
+        ))
     # then the student's career goal: what is still missing, apart from what a course or project they took already covers
     covered: set[int] = set()
     for tg in db.query(LearningTarget).filter(LearningTarget.user_id == user.id).all():
@@ -3332,6 +3435,7 @@ def auto_plan_apply(req: AutoPlanReq, user: User = Depends(get_current_user), db
             t = TaskItem(
                 user_id=user.id, title=tk["title"], kind=tk["kind"], scheduled_date=d["date"], duration_minutes=tk["minutes"],
                 priority_score=tk["priority_score"], source="ai", subject_id=tk.get("subject_id"), module_id=tk.get("module_id"),
+                hard_deadline=tk.get("hard_deadline"),
             )
             db.add(t)
             created.append(t)

@@ -90,7 +90,10 @@ export function CalendarPage() {
   const loadAdvisor = async (force = false) => {
     setAdvisorBusy(true)
     try {
-      const res = await api('/api/student/planning/calendar/ai-suggestions', { method: force ? 'POST' : 'GET' })
+      const url = force
+        ? '/api/student/planning/calendar/ai-suggestions?refresh=true'
+        : '/api/student/planning/calendar/ai-suggestions?fast=true'
+      const res = await api(url, { method: force ? 'POST' : 'GET' })
       setAdvisor(res)
     } catch {
       /* optional advisor */

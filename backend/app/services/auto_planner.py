@@ -51,6 +51,9 @@ class SkillIn:
     days_left: int  # days the student has to finish it (from today)
     rank: int = 5
     why: Optional[str] = None  # shown on the task, e.g. "Gap for Data Analyst"
+    daily_min: Optional[int] = None  # explicit minutes per day requested by student (e.g. courses/projects)
+    hard_deadline: Optional[str] = None
+    deadline_time: Optional[str] = None
 
 
 @dataclass
@@ -191,7 +194,17 @@ def build_plan(
 
         offset = (di.day - today).days
         # skill minutes this day would normally take (before any test or full day pushes them out)
-        want = {k.id: _floor5(min(left_skill[k.id], max(skill_session, _ceil5(left_skill[k.id] / max(1, k.days_left - offset))))) for k in skills if left_skill[k.id] >= MIN_SESSION}
+        want = {
+            k.id: _floor5(min(
+                left_skill[k.id],
+                max(
+                    k.daily_min or 0,
+                    skill_session,
+                    _ceil5(left_skill[k.id] / max(1, k.days_left - offset)),
+                ),
+            ))
+            for k in skills if left_skill[k.id] >= MIN_SESSION
+        }
 
         def _note_moved(reason: str) -> None:
             nxt = (di.day + timedelta(days=1)).isoformat()
@@ -219,12 +232,21 @@ def build_plan(
         # how the budget splits between the two sides
 
         def _skill_cap(k: SkillIn) -> int:  # the most a skill goal can sensibly take today
-            return min(left_skill[k.id], max(skill_session, _ceil5(k.remaining_min / max(1, k.days_left - offset) * 1.5)))
+            pace = _ceil5(k.remaining_min / max(1, k.days_left - offset) * 1.5)
+            return min(left_skill[k.id], max(k.daily_min or 0, skill_session, pace))
 
         if skills and share < 100:
-            skills_min = min(_floor5(budget * (100 - share) / 100), sum(_skill_cap(k) for k in skills))
-            # near a test, whatever skills do not use goes back to academics; on a normal day it stays free time
-            academic_min = budget - skills_min if share >= 80 else _floor5(budget * share / 100)
+            default_skill_share = _floor5(budget * (100 - share) / 100)
+            committed_daily = sum(min(left_skill[k.id], k.daily_min) for k in skills if k.daily_min and left_skill[k.id] >= MIN_SESSION)
+            if committed_daily > 0 and mode in ("normal", "drive"):
+                # Honor the student's chosen daily hours on normal/drive days while leaving room for core study
+                desired_skills = min(budget, max(default_skill_share, _floor5(committed_daily)))
+                skills_min = min(desired_skills, sum(_skill_cap(k) for k in skills))
+                academic_min = min(budget - skills_min, _floor5(budget * share / 100) if budget - skills_min > 0 else 0)
+            else:
+                skills_min = min(default_skill_share, sum(_skill_cap(k) for k in skills))
+                # near a test, whatever skills do not use goes back to academics; on a normal day it stays free time
+                academic_min = budget - skills_min if share >= 80 else _floor5(budget * share / 100)
         elif skills:
             skills_min, academic_min = 0, budget
         else:
@@ -296,9 +318,12 @@ def build_plan(
                     continue
                 left_skill[kid] -= mins
                 remaining_today -= mins
+                dl_note = f" · deadline {k.hard_deadline}" + (f" {k.deadline_time}" if k.deadline_time else "") if k.hard_deadline else ""
+                default_why = f"{k.daily_min // 60}h{(f' {k.daily_min % 60}m' if k.daily_min % 60 else '')}/day{dl_note}" if k.daily_min else f"about {_ceil5(k.remaining_min / max(1, k.days_left))} min a day finishes it in time{dl_note}"
                 entry["tasks"].append({
                     "title": k.title[:200], "kind": "learning", "minutes": mins, "subject_id": None, "module_id": None, "target_id": kid,
-                    "priority_score": AI_PRIORITY["skill"], "why": k.why or f"about {_ceil5(k.remaining_min / max(1, k.days_left))} min a day finishes it in time",
+                    "priority_score": AI_PRIORITY["skill"], "why": (f"{k.why}{dl_note}" if k.why else default_why),
+                    "hard_deadline": k.hard_deadline,
                 })
                 entry["skills_min"] += mins
         if skills and want:

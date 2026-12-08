@@ -29,6 +29,7 @@ from ..models import (
     Branch,
     Module,
     NoteResource,
+    QuestionPaper,
     Scheme,
     StudentProfile,
     StudentRoster,
@@ -434,12 +435,12 @@ class GroupReq(BaseModel):
 _SHARED = ("code", "name", "semester", "credits", "description", "subject_type", "is_elective", "priority")
 
 
-def _content_counts(db: Session, subject_ids: list[int]) -> dict[int, tuple[int, int, int]]:
-    """(modules, notes, resources) per subject in 3 grouped queries instead of 3 per subject."""
-    out = {sid: [0, 0, 0] for sid in subject_ids}
+def _content_counts(db: Session, subject_ids: list[int]) -> dict[int, tuple[int, int, int, int, int]]:
+    """(modules, notes, resources, videos, papers) per subject in 5 grouped queries."""
+    out = {sid: [0, 0, 0, 0, 0] for sid in subject_ids}
     if not subject_ids:
         return {}
-    for i, model in enumerate((Module, NoteResource, SubjectResource)):
+    for i, model in enumerate((Module, NoteResource, SubjectResource, YouTubeLink, QuestionPaper)):
         rows = (db.query(model.subject_id, func.count(model.id))
                 .filter(model.subject_id.in_(subject_ids), model.is_deleted == False)  # noqa: E712
                 .group_by(model.subject_id).all())
@@ -451,16 +452,17 @@ def _content_counts(db: Session, subject_ids: list[int]) -> dict[int, tuple[int,
 def _group_out(db: Session, g: list[Subject], counts: dict | None = None, br: dict | None = None) -> dict:
     counts = counts if counts is not None else _content_counts(db, [x.id for x in g])
     br = br if br is not None else {b.id: b.code for b in db.query(Branch).all()}
-    primary = max(g, key=lambda x: (sum(counts.get(x.id, (0, 0, 0))), -x.id))
+    primary = max(g, key=lambda x: (sum(counts.get(x.id, (0, 0, 0, 0, 0))), -x.id))
     pid = primary.id
-    mods, notes, res = counts.get(pid, (0, 0, 0))
+    mods, notes, res, vids, papers = counts.get(pid, (0, 0, 0, 0, 0))
     return {
         "id": pid, "ids": [x.id for x in g], "code": primary.code, "name": primary.name, "semester": primary.semester,
         "credits": primary.credits, "description": primary.description, "subject_type": primary.subject_type,
         "is_elective": primary.is_elective, "priority": primary.priority, "status": primary.status,
         "is_deleted": primary.is_deleted,
         "branches": [{"subject_id": x.id, "branch_id": x.branch_id, "code": br.get(x.branch_id, "?")} for x in g],
-        "modules": mods, "notes": notes, "resources": res,
+        "modules": mods, "notes": notes, "resources": res, "videos": vids, "papers": papers,
+        "links_total": res + vids + papers,
     }
 
 
@@ -626,7 +628,8 @@ def _module_out(db: Session, m: Module) -> dict:
         "description": m.description, "topics": m.topics or [], "estimated_hours": m.estimated_hours, "status": m.status,
         "notes": [{"id": n.id, "title": n.title, "drive_file_id": n.drive_file_id, "link_healthy": n.link_healthy,
                    "has_extracted_text": bool(n.extracted_text.strip()), **build_drive_urls(n.drive_file_id)} for n in notes],
-        "videos": [{"id": v.id, "title": v.title, "url": v.url, "embed_url": build_youtube_embed_url(v.video_id)} for v in vids],
+        "videos": [{"id": v.id, "title": v.title, "url": v.url or (f"https://www.youtube.com/watch?v={v.video_id}" if v.video_id else ""),
+                    "link_healthy": v.link_healthy, "embed_url": build_youtube_embed_url(v.video_id)} for v in vids],
     }
 
 
@@ -854,6 +857,34 @@ def _check_resource(db: Session, req: ResourceReq, subject_id: int) -> None:
 def list_resources(subject_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     rows = db.query(SubjectResource).filter(SubjectResource.subject_id == subject_id, SubjectResource.is_deleted == False).order_by(SubjectResource.kind, SubjectResource.id).all()  # noqa: E712
     return [_res_out(r) for r in rows]
+
+
+@router.get("/subjects/{subject_id}/extra-links")
+def list_subject_extra_links(subject_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Subject-level YouTube videos (not attached to a module), unlinked notes, and Question Papers for ModuleEditor."""
+    vids = db.query(YouTubeLink).filter(YouTubeLink.subject_id == subject_id, YouTubeLink.module_id == None, YouTubeLink.is_deleted == False).order_by(YouTubeLink.id).all()  # noqa: E711,E712
+    notes = db.query(NoteResource).filter(NoteResource.subject_id == subject_id, NoteResource.module_id == None, NoteResource.is_deleted == False).order_by(NoteResource.id).all()  # noqa: E711,E712
+    papers = db.query(QuestionPaper).filter(QuestionPaper.subject_id == subject_id, QuestionPaper.is_deleted == False).order_by(QuestionPaper.id.desc()).all()  # noqa: E712
+    return {
+        "videos": [
+            {
+                "id": v.id,
+                "title": v.title,
+                "url": v.url or (f"https://www.youtube.com/watch?v={v.video_id}" if v.video_id else ""),
+                "embed_url": build_youtube_embed_url(v.video_id),
+                "link_healthy": v.link_healthy,
+            }
+            for v in vids
+        ],
+        "notes": [
+            {"id": n.id, "title": n.title, "drive_file_id": n.drive_file_id, "link_healthy": n.link_healthy, **build_drive_urls(n.drive_file_id)}
+            for n in notes
+        ],
+        "papers": [
+            {"id": p.id, "title": p.title, "exam_month": p.exam_month, "exam_year": p.exam_year, "status": p.status, **build_drive_urls(p.drive_file_id)}
+            for p in papers
+        ],
+    }
 
 
 @router.post("/resources")

@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
 from ..models import (
+    AICache,
     CalendarEvent,
     CareerGoal,
     DailyRoutineProfile,
@@ -473,13 +474,28 @@ async def generate_calendar_suggestions(
     user: User,
     prof: StudentProfile,
     ai_enabled: bool = True,
+    fast: bool = False,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Use Gemini (pseudonym-only) to suggest a better calendar considering ALL student problems,
-    paired with executable one-click fixes from our deterministic analyzer."""
+    paired with executable one-click fixes from our deterministic analyzer.
+
+    When fast=True (used on initial /calendar page load), returns fresh cache immediately or falls
+    back to instant deterministic analysis instead of blocking the page on a live Gemini call.
+    """
     ctx = collect_student_problems(db, user, prof)
     base = _fallback_suggestions(ctx)
 
-    if not ai_enabled or os.getenv("PYTEST_CURRENT_TEST"):
+    cache_key = f"cal_adv:{user.pseudonym_id}:{today_ist().isoformat()}"
+    now_utc = datetime.now(timezone.utc)
+    if not refresh:
+        cached = db.query(AICache).filter(AICache.cache_key == cache_key).first()
+        if cached and cached.expires_at:
+            exp = cached.expires_at if cached.expires_at.tzinfo else cached.expires_at.replace(tzinfo=timezone.utc)
+            if exp > now_utc and isinstance(cached.payload, dict):
+                return cached.payload
+
+    if fast or not ai_enabled or os.getenv("PYTEST_CURRENT_TEST"):
         return base
 
     safe_ctx = sanitize_ai_payload({
@@ -543,7 +559,7 @@ async def generate_calendar_suggestions(
             "action_payload": {},
         })
 
-    return {
+    out = {
         "summary": summary,
         "problems": ctx["problems"],
         "suggestions": merged_suggestions[:8],
@@ -551,3 +567,15 @@ async def generate_calendar_suggestions(
         "ai_used": True,
         "model_used": model,
     }
+    try:
+        cached = db.query(AICache).filter(AICache.cache_key == cache_key).first()
+        exp_at = datetime.now(timezone.utc) + timedelta(hours=2)
+        if cached:
+            cached.payload = out
+            cached.expires_at = exp_at
+        else:
+            db.add(AICache(cache_key=cache_key, payload=out, expires_at=exp_at))
+        db.commit()
+    except Exception:
+        db.rollback()
+    return out

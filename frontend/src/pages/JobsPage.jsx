@@ -45,13 +45,13 @@ export function JobsPage({ mode = 'jobs' }) {
     if (!user) return
     const q = buildCareerQuery(goalId, focusSkills, false)
     if (mode !== 'jobs') {
-      // courses / projects / internships pages only need the goal & skills filter chips
-      setCoursesData(await api(`/api/student/career/courses${q}`))
+      // courses / projects / internships pages only need the fast SQL goal & skills filter chips
+      setCoursesData(await api(`/api/student/career/scope${q}`))
       return
     }
     const [dr, co] = await Promise.all([
       api('/api/student/career/drives'),
-      api(`/api/student/career/courses${q}`),
+      api(`/api/student/career/scope${q}`),
     ])
     setDrivesData(dr)
     setCoursesData(co)
@@ -89,7 +89,7 @@ export function JobsPage({ mode = 'jobs' }) {
     setGoalId(nextGoalId)
     setFocusSkills(nextFocusSkills)
     try {
-      setCoursesData(await api(`/api/student/career/courses${buildCareerQuery(nextGoalId, nextFocusSkills, false)}`))
+      setCoursesData(await api(`/api/student/career/scope${buildCareerQuery(nextGoalId, nextFocusSkills, false)}`))
     } catch (ex) {
       toast(ex.message)
     }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { BarChart, Bar as RBar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
@@ -50,26 +51,67 @@ export function AdminOverviewPage() {
         <div className="card">Loading anonymous analytics...</div>
       ) : (
         <div className="grid gap-6">
-          <div className="grid g3">
-            <Stat t="Students (anonymous)" v={data.counts.students_anonymous} d="Counts only — never names" />
-            <Stat t="Upcoming drives" v={data.counts.upcoming_drives} d="" />
-            <Stat t="Pending reviews" v={data.counts.pending_reviews} d="Draft quiz & exam items" />
-            <Stat t="Broken links" v={data.counts.broken_links} d="Drive, YouTube & courses" chipTone="bad" chip={data.counts.broken_links ? 'Check' : 'OK'} />
+          <div className="card flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="mb-0 text-xl">Admin Control Center</h2>
+              <small className="mut">
+                Anonymous platform health, curriculum coverage, placement readiness, and pending actions (no student PII is exposed).
+              </small>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="btn s" onClick={runLinkCheck}>
+                Run link checker
+              </button>
+              <button type="button" className="btn s g" onClick={undoLast}>
+                Undo last edit
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn s" onClick={runLinkCheck}>
-              Run link checker
-            </button>
-            <button type="button" className="btn s g" onClick={undoLast}>
-              Undo last admin edit
-            </button>
+          <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="card grid gap-2 content-between">
+              <Stat
+                t="Students (anonymous)"
+                v={data.counts.students_anonymous}
+                d={`Roster: ${data.counts.roster_total ?? data.counts.students_anonymous} · ${data.counts.branches_count ?? 0} branch(es)`}
+              />
+              <Link className="btn s g w-fit" to="/admin/students">Manage Students &rarr;</Link>
+            </div>
+            <div className="card grid gap-2 content-between">
+              <Stat
+                t="Curriculum Coverage"
+                v={`${data.curriculum_coverage?.coverage_pct ?? 0}%`}
+                d={`${data.curriculum_coverage?.modules_total ?? 0} modules · ${data.curriculum_coverage?.notes_total ?? 0} notes · ${(data.curriculum_coverage?.resources_total ?? 0) + (data.curriculum_coverage?.videos_total ?? 0) + (data.curriculum_coverage?.papers_total ?? 0)} links/videos`}
+              />
+              <Link className="btn s g w-fit" to="/admin/data">Manage Subjects &rarr;</Link>
+            </div>
+            <div className="card grid gap-2 content-between">
+              <Stat
+                t="Placement & Career"
+                v={`${data.counts.upcoming_drives} drives`}
+                d={`${data.counts.goals_total ?? 0} career goals · ${data.counts.skills_total ?? 0} skills · ${data.counts.projects_total ?? 0} projects`}
+              />
+              <Link className="btn s g w-fit" to="/admin/career">Manage Career &rarr;</Link>
+            </div>
+            <div className="card grid gap-2 content-between">
+              <Stat
+                t="Action Queue"
+                v={(data.counts.open_reports || 0) + (data.counts.pending_reviews || 0) + (data.counts.broken_links || 0)}
+                d={`${data.counts.open_reports || 0} reports · ${data.counts.pending_reviews || 0} drafts · ${data.counts.broken_links || 0} broken`}
+                chipTone={data.counts.broken_links || data.counts.open_reports ? 'bad' : 'ok'}
+                chip={data.counts.broken_links || data.counts.open_reports ? 'Action' : 'Clear'}
+              />
+              <Link className="btn s g w-fit" to="/admin/reports">Open Inbox &rarr;</Link>
+            </div>
           </div>
 
           <div className="grid g2">
-            <div className="card">
-              <h3>Most common missing skills (anonymous)</h3>
-              <div className="h-[220px] my-2">
+            <div className="card grid gap-3">
+              <div>
+                <h3 className="mb-0">Top Student Skill Gaps (anonymous)</h3>
+                <small className="mut">Percentage of active student profiles below proficiency threshold.</small>
+              </div>
+              <div className="h-[220px]">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={data.common_missing_skills}>
                     <XAxis dataKey="skill" />
@@ -79,12 +121,60 @@ export function AdminOverviewPage() {
                   </BarChart>
                 </ResponsiveContainer>
               </div>
-              <small className="mut">Counts and percentages only. Admins never see an individual student profile.</small>
+              {(data.unknown_jd_skills?.length || 0) > 0 && (
+                <div className="pt-2 border-t border-[var(--ln)]">
+                  <small className="mut block mb-1 font-semibold">Unmapped terms from student-pasted JDs (consider adding as Skills):</small>
+                  <div className="flex flex-wrap gap-1.5">
+                    {data.unknown_jd_skills.map((u) => (
+                      <span key={u.keyword} className="clean-chip warn">
+                        {u.keyword} ({u.mentions})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
-            <div className="card">
-              <h3>To-do & coverage list</h3>
-              {!data.todo.length && <p className="mut text-sm">All subjects, notes, and reviews are covered.</p>}
+            <div className="card grid gap-3 content-start">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="mb-0">Drive Readiness ({data.drive_readiness.length})</h3>
+                  <small className="mut">Anonymous CGPA/backlog eligibility vs required skill match.</small>
+                </div>
+                <Link className="btn s g" to="/admin/career">Drives &rarr;</Link>
+              </div>
+              {!data.drive_readiness.length && (
+                <p className="mut text-sm">No active placement drives yet. Add drives under Career &rarr; Drives.</p>
+              )}
+              {data.drive_readiness.map((d) => (
+                <div key={d.drive_id} className="grid gap-1 pb-2 border-b border-[var(--ln)] last:border-b-0">
+                  <div className="flex justify-between gap-2 text-sm">
+                    <b>
+                      {d.company} · {d.role}
+                    </b>
+                    <span className="mut">
+                      Eligible {d.eligible_pct}% · Ready {d.role_ready_pct}%
+                    </span>
+                  </div>
+                  <Bar pct={d.role_ready_pct} color="var(--ok)" />
+                  {d.missing_skills?.length > 0 && (
+                    <small className="mut">Key skills: {d.missing_skills.slice(0, 5).join(', ')}</small>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="card grid gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="mb-0">Curriculum &amp; Review Priority List</h3>
+                <small className="mut">Missing modules, notes, and pending draft approvals across the catalog.</small>
+              </div>
+              <Link className="btn s g" to="/admin/data">Fix in Content &rarr;</Link>
+            </div>
+            {!data.todo.length && <p className="mut text-sm mb-0">All subjects, notes, and reviews are covered.</p>}
+            <div className="grid md:grid-cols-2 gap-2">
               {data.todo.map((t, i) => (
                 <div key={i} className="task car">
                   <span className="dot c" />
@@ -93,57 +183,6 @@ export function AdminOverviewPage() {
                 </div>
               ))}
             </div>
-          </div>
-
-          <div className="card">
-            <h3>On-campus companies ({data.drive_readiness.length})</h3>
-            {data.drive_readiness.length === 0 ? (
-              <p className="mut text-sm">No companies added yet. Add them under Career &rarr; Drives.</p>
-            ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="text-left">
-                      <th>Company</th>
-                      <th>Domain</th>
-                      <th>Job role</th>
-                      <th>Technical skills</th>
-                      <th>Other skills</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.drive_readiness.map((d) => (
-                      <tr key={`co-${d.drive_id}`} className="align-top">
-                        <td>
-                          <b>{d.company}</b>
-                        </td>
-                        <td>{d.domain || '—'}</td>
-                        <td>{d.role}</td>
-                        <td>{(d.skills_text || []).join(', ') || '—'}</td>
-                        <td>{(d.other_skills_text || []).join(', ') || '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          <div className="card">
-            <h3>Drive readiness (anonymous %)</h3>
-            {data.drive_readiness.map((d) => (
-              <div key={d.drive_id} className="mb-3">
-                <div className="flex justify-between text-sm">
-                  <b>
-                    {d.company} · {d.role}
-                  </b>
-                  <span className="mut">
-                    Eligible: {d.eligible_pct}% · Role-ready: {d.role_ready_pct}%
-                  </span>
-                </div>
-                <Bar pct={d.role_ready_pct} color="var(--ok)" />
-              </div>
-            ))}
           </div>
         </div>
       )}
@@ -166,6 +205,9 @@ export function AdminContentPage() {
   const [editId, setEditId] = useState(null)
   const [paperForm, setPaperForm] = useState({ title: '', drive_url: '', exam_month: 'Dec', exam_year: 2025, raw_text: '' })
   const [paperReview, setPaperReview] = useState(null)
+  const [semFilter, setSemFilter] = useState('')
+  const [branchFilter, setBranchFilter] = useState('')
+  const [searchFilter, setSearchFilter] = useState('')
 
   const load = async () => {
     if (!user || !['college_admin', 'super_admin'].includes(user.role)) return
@@ -314,8 +356,40 @@ export function AdminContentPage() {
           </div>
         </div>
 
+        <div className="card flex flex-wrap gap-2 items-center">
+          <input
+            type="text"
+            className="flex-1 min-w-[200px]"
+            placeholder="Filter subjects by code or name..."
+            value={searchFilter}
+            onChange={(e) => setSearchFilter(e.target.value)}
+          />
+          <select value={semFilter} onChange={(e) => setSemFilter(e.target.value)}>
+            <option value="">All semesters</option>
+            {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+              <option key={s} value={String(s)}>Sem {s}</option>
+            ))}
+          </select>
+          <select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)}>
+            <option value="">All branches</option>
+            {branchList.map((b) => (
+              <option key={b.id} value={String(b.id)}>{b.code}</option>
+            ))}
+          </select>
+        </div>
+
         <Table
-          rows={[...subjects].sort((x, y) => x.semester - y.semester || (y.priority ?? 5) - (x.priority ?? 5) || x.code.localeCompare(y.code))}
+          rows={[...subjects]
+            .filter((r) => {
+              if (semFilter && String(r.semester) !== semFilter) return false
+              if (branchFilter && !r.branches.some((b) => String(b.branch_id) === branchFilter)) return false
+              if (searchFilter.trim()) {
+                const q = searchFilter.trim().toLowerCase()
+                if (!r.code.toLowerCase().includes(q) && !r.name.toLowerCase().includes(q)) return false
+              }
+              return true
+            })
+            .sort((x, y) => x.semester - y.semester || (y.priority ?? 5) - (x.priority ?? 5) || x.code.localeCompare(y.code))}
           cols={[
             ['Name', (r) => r.name],
             ['Code', (r) => r.code],
@@ -325,7 +399,7 @@ export function AdminContentPage() {
             ['Branches', (r) => <span className="flex gap-1 flex-wrap">{r.branches.map((b) => <span key={b.subject_id} className="chip">{b.code}</span>)}</span>],
             ['Modules', (r) => r.modules],
             ['Notes', (r) => r.notes],
-            ['Links', (r) => r.resources],
+            ['Links & Videos', (r) => r.links_total ?? (r.resources || 0) + (r.videos || 0) + (r.papers || 0)],
             ['Status', (r) => <span className={`chip ${r.is_deleted ? 'bad' : r.status === 'Published' ? 'ok' : r.status === 'Draft' ? 'warn' : ''}`}>{r.is_deleted ? 'Deleted' : r.status}</span>],
           ]}
           act={(r) =>
@@ -474,7 +548,9 @@ export function AdminCareerPage() {
   const EMPTY_DRIVE = { company_name: '', domain: '', role: '', jd_text: '', skills: '', other_skills: '', drive_date: '', package_lpa: '', min_cgpa: '', max_backlogs: '', registration_link: '', status: 'Published' }
   const [driveForm, setDriveForm] = useState(EMPTY_DRIVE)
   const [editingDrive, setEditingDrive] = useState(null)
-  const [skillForm, setSkillForm] = useState({ name: '', category: 'Technical', prerequisite_ids: [] })
+  const [skillForm, setSkillForm] = useState({ name: '', category: 'Technical', estimated_hours_per_level: 10, prerequisite_ids: [] })
+  const [goalForm, setGoalForm] = useState({ name: '', description: '', skill_ids: [], required_level: 3 })
+  const [editingGoalId, setEditingGoalId] = useState(null)
   const [calForm, setCalForm] = useState({ title: '', event_type: 'holiday', start_date: '', end_date: '' })
 
   const load = async () => {
@@ -572,13 +648,65 @@ export function AdminCareerPage() {
   const addSkill = async (e) => {
     e.preventDefault()
     try {
-      await api('/api/admin/career/skills', { method: 'POST', body: skillForm })
-      setSkillForm({ name: '', category: 'Technical', prerequisite_ids: [] })
+      await api('/api/admin/career/skills', {
+        method: 'POST',
+        body: {
+          ...skillForm,
+          estimated_hours_per_level: Number(skillForm.estimated_hours_per_level) || 10,
+        },
+      })
+      setSkillForm({ name: '', category: 'Technical', estimated_hours_per_level: 10, prerequisite_ids: [] })
       toast('Skill saved (cycle-checked)')
+      await refreshMeta()
       load()
     } catch (err) {
       toast(err.message)
     }
+  }
+
+  const saveGoal = async (e) => {
+    e.preventDefault()
+    try {
+      const body = {
+        name: goalForm.name.trim(),
+        description: goalForm.description.trim(),
+        skill_reqs: goalForm.skill_ids.map((sid) => ({
+          skill_id: Number(sid),
+          required_level: Number(goalForm.required_level) || 3,
+        })),
+      }
+      if (editingGoalId) {
+        await api(`/api/admin/career/goals/${editingGoalId}`, { method: 'PUT', body })
+        toast('Career goal updated!')
+      } else {
+        await api('/api/admin/career/goals', { method: 'POST', body })
+        toast('Career goal created!')
+      }
+      setEditingGoalId(null)
+      setGoalForm({ name: '', description: '', skill_ids: [], required_level: 3 })
+      await refreshMeta()
+      load()
+    } catch (err) {
+      toast(err.message)
+    }
+  }
+
+  const startEditGoal = (g) => {
+    setEditingGoalId(g.id)
+    setGoalForm({
+      name: g.name,
+      description: g.description || '',
+      skill_ids: (g.skill_reqs || []).map((r) => r.skill_id),
+      required_level: g.skill_reqs?.[0]?.required_level || 3,
+    })
+  }
+
+  const removeGoal = async (id) => {
+    if (!window.confirm('Delete this career goal?')) return
+    await api(`/api/admin/career/goals/${id}`, { method: 'DELETE' })
+    toast('Career goal removed')
+    await refreshMeta()
+    load()
   }
 
   const reviewSkill = async (id, st) => {
@@ -773,10 +901,28 @@ export function AdminCareerPage() {
                 )
               })()}
 
-              <div className="grid lg:grid-cols-[320px_1fr] gap-6 items-start">
+              <div className="grid lg:grid-cols-2 gap-6 items-start">
                 <form className="card grid gap-2" onSubmit={addSkill}>
                   <h3>Add skill (NetworkX cycle-checked)</h3>
                   <input type="text" required placeholder="Skill name" value={skillForm.name} onChange={(e) => setSkillForm({ ...skillForm, name: e.target.value })} />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select value={skillForm.category} onChange={(e) => setSkillForm({ ...skillForm, category: e.target.value })}>
+                      <option value="Technical">Technical</option>
+                      <option value="Tool">Tool / Framework</option>
+                      <option value="Core">Core CS</option>
+                      <option value="Soft">Soft Skill</option>
+                    </select>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100"
+                      title="Hours per level"
+                      placeholder="Hours / level"
+                      value={skillForm.estimated_hours_per_level}
+                      onChange={(e) => setSkillForm({ ...skillForm, estimated_hours_per_level: e.target.value })}
+                    />
+                  </div>
+                  <small className="mut">Optional prerequisites (Ctrl/Cmd+Click to select multiple):</small>
                   <select
                     multiple
                     value={skillForm.prerequisite_ids}
@@ -790,14 +936,78 @@ export function AdminCareerPage() {
                   </select>
                   <button className="btn s">Save skill</button>
                 </form>
+
+                <form className="card grid gap-2" onSubmit={saveGoal}>
+                  <h3>{editingGoalId ? 'Edit Career Goal' : 'Add Career Goal'}</h3>
+                  <input type="text" required placeholder="Goal name (e.g. Cloud & DevOps Engineer)" value={goalForm.name} onChange={(e) => setGoalForm({ ...goalForm, name: e.target.value })} />
+                  <textarea rows={2} placeholder="Short career goal description" value={goalForm.description} onChange={(e) => setGoalForm({ ...goalForm, description: e.target.value })} />
+                  <div className="grid grid-cols-[1fr_140px] gap-2 items-center">
+                    <small className="mut">Required skills for this goal (Ctrl/Cmd+Click):</small>
+                    <label className="text-xs font-semibold flex items-center gap-1">
+                      Req. Level
+                      <select value={goalForm.required_level} onChange={(e) => setGoalForm({ ...goalForm, required_level: Number(e.target.value) })}>
+                        {[1, 2, 3, 4, 5].map((lvl) => (
+                          <option key={lvl} value={lvl}>L{lvl}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <select
+                    multiple
+                    value={goalForm.skill_ids}
+                    onChange={(e) => setGoalForm({ ...goalForm, skill_ids: [...e.target.selectedOptions].map((o) => Number(o.value)) })}
+                  >
+                    {data.skills.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.category})
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex gap-2">
+                    <button className="btn s">{editingGoalId ? 'Update career goal' : 'Save career goal'}</button>
+                    {editingGoalId && (
+                      <button
+                        type="button"
+                        className="btn s g"
+                        onClick={() => {
+                          setEditingGoalId(null)
+                          setGoalForm({ name: '', description: '', skill_ids: [], required_level: 3 })
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </div>
+
+              <div className="grid lg:grid-cols-2 gap-6 items-start">
                 <Table
                   rows={data.skills}
                   cols={[
                     ['Skill', (r) => r.name],
                     ['Category', (r) => r.category],
-                    ['Prerequisites', (r) => r.prerequisite_ids.length],
+                    ['Prereqs', (r) => r.prerequisite_ids.length],
                     ['Status', (r) => <span className={`clean-chip ${r.status === 'Published' ? 'ok' : 'warn'}`}>{r.status}</span>],
                   ]}
+                />
+                <Table
+                  rows={data.goals}
+                  cols={[
+                    ['Career Goal', (r) => r.name],
+                    ['Skills', (r) => r.skill_reqs?.length || 0],
+                    ['Status', (r) => <span className={`clean-chip ${r.status === 'Published' ? 'ok' : 'warn'}`}>{r.status}</span>],
+                  ]}
+                  act={(g) => (
+                    <>
+                      <button type="button" className="btn s g" onClick={() => startEditGoal(g)}>
+                        Edit
+                      </button>
+                      <button type="button" className="btn s r" onClick={() => removeGoal(g.id)}>
+                        Delete
+                      </button>
+                    </>
+                  )}
                 />
               </div>
             </div>
@@ -878,6 +1088,7 @@ export function AdminCareerPage() {
 export function AdminReportsPage() {
   const { user, toast } = useApp()
   const [reports, setReports] = useState([])
+  const [filter, setFilter] = useState('all')
 
   const load = async () => {
     if (!user || !['college_admin', 'super_admin'].includes(user.role)) return
@@ -894,12 +1105,28 @@ export function AdminReportsPage() {
     load()
   }
 
+  const visibleReports = filter === 'all' ? reports : reports.filter((r) => r.status === filter)
+
   return (
     <AdminGuard>
-      <div className="card">
-        <h3>Student reports inbox</h3>
-        {!reports.length && <p className="mut text-sm">No reports yet.</p>}
-        {reports.map((r) => (
+      <div className="card grid gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="mb-0">Student Reports &amp; Requests Inbox</h3>
+            <small className="mut">
+              Collects &ldquo;This is wrong&rdquo; flags (AI answers, broken Drive/YouTube links, incorrect notes) plus student requests for new skills or career goals.
+            </small>
+          </div>
+          <div className="flex gap-1.5">
+            {['all', 'open', 'resolved'].map((f) => (
+              <button key={f} type="button" className={`btn s ${filter === f ? '' : 'g'}`} onClick={() => setFilter(f)}>
+                {f === 'all' ? `All (${reports.length})` : f === 'open' ? `Open (${reports.filter((r) => r.status === 'open').length})` : `Resolved (${reports.filter((r) => r.status === 'resolved').length})`}
+              </button>
+            ))}
+          </div>
+        </div>
+        {!visibleReports.length && <p className="mut text-sm mb-0">No reports in this view.</p>}
+        {visibleReports.map((r) => (
           <div key={r.id} className="task">
             <span className="dot" style={{ background: r.status === 'open' ? 'var(--bad)' : 'var(--ok)' }} />
             <div className="flex-1">

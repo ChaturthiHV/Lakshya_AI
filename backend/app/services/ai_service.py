@@ -2262,3 +2262,104 @@ async def generate_ai_mock_paper(
     _save_cache(db, key, "mock_ai", "en", key, {"modules": {str(k): v for k, v in out.items()}}, model)
     return {"modules": out, "ok": True, "reason": ""}
 
+
+_CODE_FENCE_RE = re.compile(r"```[\s\S]*?```", re.MULTILINE)
+_MERMAID_LINE_RE = re.compile(r"^\s*(?:graph\s+\w+|flowchart\s+\w+|sequenceDiagram|classDiagram|stateDiagram|erDiagram|-->|->|\+\-\-|[\|\+\-]{3,}).*$", re.MULTILINE | re.I)
+
+
+def _strip_code_and_diagrams(text: str) -> str:
+    cleaned = _CODE_FENCE_RE.sub("", text or "")
+    cleaned = _MERMAID_LINE_RE.sub("", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return _clean_readable_text(cleaned).strip()
+
+
+async def project_advisor_chat(
+    ai_enabled: bool,
+    pseudonym_id: str,
+    subject_name: str,
+    project_kind: str,
+    project_data: Optional[dict[str, Any]],
+    question: str,
+    history: list[dict[str, str]],
+) -> dict[str, Any]:
+    """Single direct AI Project Guide: gives ONLY practical ideas & content guidance.
+    Never returns flowcharts, diagrams, code blocks, or textbook notes sections."""
+    proj_title = str((project_data or {}).get("title") or "").strip()
+    proj_desc = str((project_data or {}).get("description") or "").strip()
+    proj_ps = str((project_data or {}).get("problem_statement") or "").strip()
+    kind_label = "Mini Project" if project_kind == "mini" else "Major Project"
+
+    def _fallback() -> dict[str, Any]:
+        q_l = question.lower()
+        if not proj_title:
+            if "idea" in q_l or "suggest" in q_l or "topic" in q_l or "problem" in q_l:
+                ans = (
+                    f"Direct {kind_label} ideas you can pick right away:\n"
+                    "1. Smart Campus Attendance & Anomaly Alert — track lab/class attendance trends and flag low-attendance alerts early.\n"
+                    "2. Vernacular Study Note Summarizer & Flashcard Builder — turn dense lecture PDFs into concise Hindi/Kannada/English revision cards.\n"
+                    "3. Placement Readiness & Mock Interview Tracker — match your resume skills against company JDs and highlight exact gaps to close.\n"
+                    "Tell me your favourite domain (Web, AI/ML, IoT, Cybersecurity, Data) and I will sharpen the problem statement and USP ideas."
+                )
+            else:
+                ans = (
+                    f"For your {kind_label} ({subject_name}): first pick an existing catalog project or save your own Title, Description, and Problem Statement above.\n"
+                    "Once saved, ask me for domain ideas, unique features that impress viva panelists, dataset suggestions, or a crisp report structure."
+                )
+        elif any(w in q_l for w in ("feature", "usp", "improve", "extend", "unique", "better", "idea")):
+            ans = (
+                f"Direct content & feature ideas to strengthen '{proj_title}':\n"
+                "1. Focus the Problem Statement on one measurable pain point (time saved, error reduced, or faster decision) with realistic numbers.\n"
+                "2. Add 2 clear user roles and one practical edge-case workflow (e.g. offline/fallback mode or instant validation check) so live demos feel real.\n"
+                "3. Keep evaluation concrete: measure 2-3 clear metrics (latency, accuracy/precision, or user task time) for your viva and report."
+            )
+        elif any(w in q_l for w in ("viva", "report", "ppt", "abstract", "present")):
+            ans = (
+                f"Content guidance for presenting '{proj_title}':\n"
+                "1. Opening slide/abstract: state the exact problem statement in 2 sentences, why existing solutions fall short, and who benefits.\n"
+                "2. Scope & USP: explain your core innovation cleanly without heavy jargon.\n"
+                "3. Results & limitations: show before/after impact, honest constraints of your dataset/hardware, and 2 realistic future enhancements."
+            )
+        else:
+            ans = (
+                f"Project guidance for '{proj_title}':\n"
+                "Break your content down into three sharp parts — Problem Context (who faces the issue and why), Proposed Solution Idea (your differentiating feature and workflow in plain steps), and Expected Outcomes (what measurable result proves it works). "
+                "Ask a follow-up for dataset ideas, viva questions, or domain-specific improvements."
+            )
+        return {"answer": ans, "source": "Lakshya Project Guide (Offline)", "label": AI_LABEL, "ai_used": False}
+
+    if not ai_enabled or os.getenv("PYTEST_CURRENT_TEST"):
+        return _fallback()
+
+    recent_turns = "\n".join(
+        f"Student: {h.get('prompt', '')}\nGuide: {h.get('response', '')}"
+        for h in history[-5:]
+        if h.get("prompt") or h.get("response")
+    )
+    proj_ctx = (
+        f"Selected Project Title: {proj_title or 'Not finalized yet'}\n"
+        f"Description: {proj_desc or 'N/A'}\n"
+        f"Problem Statement: {proj_ps or 'N/A'}\n"
+    )
+    safe_question = _clean_readable_text(question)[:800]
+    prompt = (
+        f"You are Lakshya Project Guide mentoring an engineering student (pseudonym {pseudonym_id}) on their {kind_label} ({subject_name}).\n"
+        "STRICT OUTPUT RULES:\n"
+        "- Give ONLY direct project ideas, problem-statement refinement, differentiating USPs, scope, datasets, report/viva content guidance, or evaluation ideas.\n"
+        "- NEVER include any source code, code snippets, pseudo-code, API/HTML templates, SQL, or shell commands.\n"
+        "- NEVER include flowcharts, system architecture diagrams, ASCII box diagrams, Mermaid syntax, or block diagrams.\n"
+        "- NEVER format your response as textbook notes (no Exam Tips, no Memory Tricks, no Quiz Questions, no definitions/derivations).\n"
+        "- Use clean plain text with short numbered ideas (1, 2, 3...) and no markdown asterisks or hashes.\n\n"
+        f"{proj_ctx}"
+        + (f"Recent conversation:\n{recent_turns}\n\n" if recent_turns else "\n")
+        + f"Student question: {safe_question}"
+    )
+    raw, model = await _call_llm_rest(prompt, json_mode=False, temperature=0.45, max_output_tokens=1100)
+    if not raw:
+        return _fallback()
+    ans = _strip_code_and_diagrams(raw)
+    if not ans:
+        return _fallback()
+    return {"answer": ans[:3500], "source": f"Lakshya Project Guide ({model})", "label": AI_LABEL, "ai_used": True}
+
+

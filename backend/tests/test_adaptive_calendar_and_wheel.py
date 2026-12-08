@@ -161,3 +161,233 @@ def test_ai_calendar_advisor_considers_all_problems_and_applies(db_and_client):
     ap2 = client.post(f"{P}/calendar/ai-suggestions/apply", headers=h, json={"action_type": "enable_commute_revision", "action_payload": {}})
     assert ap2.status_code == 200
     assert client.get(f"{P}/routine", headers=h).json()["study_preferences"]["commute_revision"] is True
+
+
+def test_course_project_to_daily_plan_starring_and_project_guide(db_and_client):
+    client, _ = db_and_client
+    h = _login(client)
+    _save_college_routine(client, h, sleep="22:30", wake="06:30")
+
+    # 1. Connect course with deadline date, deadline time, hours per day & auto-prepare plan
+    dl = (date.today() + timedelta(days=10)).isoformat()
+    r_tg = client.post(
+        f"{P}/targets",
+        headers=h,
+        json={
+            "target_type": "course",
+            "title": "System Design Bootcamp",
+            "mode": "hours_per_day",
+            "hours_per_day": 1.5,
+            "total_hours_needed": 15,
+            "hard_deadline": dl,
+            "deadline_time": "20:00",
+            "prepare_plan": True,
+        },
+    )
+    assert r_tg.status_code == 200, r_tg.text
+    d_tg = r_tg.json()
+    assert d_tg["plan_prepared"] is True
+    assert d_tg["deadline_time"] == "20:00"
+    assert d_tg["mode"] == "hours_per_day"
+
+    tgs = client.get(f"{P}/targets", headers=h).json()
+    match = next(t for t in tgs if t["title"] == "System Design Bootcamp")
+    assert match["deadline_time"] == "20:00"
+    assert match["hours_per_day"] == 1.5
+
+    # 2. Fast starring for courses & projects
+    for itype, title in (("course", "System Design Bootcamp"), ("project", "Smart Attendance AI")):
+        st_res = client.post(
+            "/api/student/history/starred/toggle",
+            headers=h,
+            json={"item_type": itype, "ref_key": f"{itype}:1:{title.lower()}", "title": title, "payload": {"provider": "Coursera"}},
+        )
+        assert st_res.status_code == 200 and st_res.json()["starred"] is True
+        items = client.get(f"/api/student/history/starred?item_type={itype}", headers=h).json()["items"]
+        assert any(i["title"] == title for i in items)
+
+    # 3. Connect catalog project to semester project subject, then replace with custom PS + single AI Project Guide
+    client.put("/api/student/profile", headers=h, json={"semester": 5})
+    ps_res = client.get("/api/student/academic/project-subjects", headers=h)
+    assert ps_res.status_code == 200, ps_res.text
+    subs = ps_res.json()["subjects"]
+    assert len(subs) >= 1
+    proj_sub_id = subs[0]["id"]
+
+    cat_conn = client.post(
+        f"/api/student/academic/subjects/{proj_sub_id}/connect-project",
+        headers=h,
+        json={"title": "Campus Bus Tracker", "description": "Real-time tracker", "problem_statement": "Buses have no live ETA", "custom": False},
+    )
+    assert cat_conn.status_code == 200 and cat_conn.json()["connected_project"]["custom"] is False
+
+    # Custom project PS
+    cust_conn = client.post(
+        f"/api/student/academic/subjects/{proj_sub_id}/connect-project",
+        headers=h,
+        json={
+            "title": "Exam Stress Coach",
+            "description": "Adaptive revision scheduler",
+            "problem_statement": "Students burn out before internals",
+            "domain": "EdTech",
+            "custom": True,
+        },
+    )
+    assert cust_conn.status_code == 200 and cust_conn.json()["connected_project"]["custom"] is True
+
+    # Single AI Project Guide chat history persists across turns and omits code/flowcharts
+    c1 = client.post(
+        f"/api/student/academic/subjects/{proj_sub_id}/project-chat",
+        headers=h,
+        json={"question": "Suggest 3 unique features for this project"},
+    )
+    assert c1.status_code == 200, c1.text
+    assert "```" not in c1.json()["answer"] and "flowchart" not in c1.json()["answer"].lower()
+    assert len(c1.json()["history"]) == 1
+
+    c2 = client.post(
+        f"/api/student/academic/subjects/{proj_sub_id}/project-chat",
+        headers=h,
+        json={"question": "What should I highlight in viva?"},
+    )
+    assert c2.status_code == 200 and len(c2.json()["history"]) == 2
+
+
+def test_fast_scope_calendar_fast_mode_and_admin_alerts_goals(db_and_client):
+    client, _ = db_and_client
+    h = _login(client)
+
+    # Fast career scope (pure SQL) and fast calendar suggestions
+    sc = client.get("/api/student/career/scope", headers=h)
+    assert sc.status_code == 200 and "available_goals" in sc.json()
+    cal_fast = client.get(f"{P}/calendar/ai-suggestions?fast=true", headers=h)
+    assert cal_fast.status_code == 200 and "suggestions" in cal_fast.json()
+
+    # Admin alerts, enriched overview, and Career Goals CRUD
+    ha = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'email': 'admin@lakshya.edu', 'password': 'Admin@123'}).json()['access_token']}"}
+    al = client.get("/api/admin/alerts", headers=ha)
+    assert al.status_code == 200 and "alerts" in al.json() and "count" in al.json()
+
+    ov = client.get("/api/admin/overview", headers=ha)
+    assert ov.status_code == 200 and "curriculum_coverage" in ov.json()
+
+    g_new = client.post("/api/admin/career/goals", headers=ha, json={"name": "Cloud Architect", "description": "Design cloud infra", "skill_reqs": []})
+    assert g_new.status_code == 200
+    gid = g_new.json()["id"]
+    assert client.put(f"/api/admin/career/goals/{gid}", headers=ha, json={"name": "Senior Cloud Architect", "description": "Updated", "skill_reqs": []}).status_code == 200
+    assert client.delete(f"/api/admin/career/goals/{gid}", headers=ha).status_code == 200
+
+
+def test_course_project_to_daily_plan_starring_and_project_guide(db_and_client):
+    client, _ = db_and_client
+    h = _login(client)
+    _save_college_routine(client, h, sleep="22:30", wake="06:30")
+
+    # 1. Connect course with deadline date, deadline time, hours per day & auto-prepare plan
+    dl = (date.today() + timedelta(days=10)).isoformat()
+    r_tg = client.post(
+        f"{P}/targets",
+        headers=h,
+        json={
+            "target_type": "course",
+            "title": "System Design Bootcamp",
+            "mode": "hours_per_day",
+            "hours_per_day": 1.5,
+            "total_hours_needed": 15,
+            "hard_deadline": dl,
+            "deadline_time": "20:00",
+            "prepare_plan": True,
+        },
+    )
+    assert r_tg.status_code == 200, r_tg.text
+    d_tg = r_tg.json()
+    assert d_tg["plan_prepared"] is True
+    assert d_tg["deadline_time"] == "20:00"
+    assert d_tg["mode"] == "hours_per_day"
+
+    tgs = client.get(f"{P}/targets", headers=h).json()
+    match = next(t for t in tgs if t["title"] == "System Design Bootcamp")
+    assert match["deadline_time"] == "20:00"
+    assert match["hours_per_day"] == 1.5
+
+    # 2. Fast starring for courses & projects
+    for itype, title in (("course", "System Design Bootcamp"), ("project", "Smart Attendance AI")):
+        st_res = client.post(
+            "/api/student/history/starred/toggle",
+            headers=h,
+            json={"item_type": itype, "ref_key": f"{itype}:1:{title.lower()}", "title": title, "payload": {"provider": "Coursera"}},
+        )
+        assert st_res.status_code == 200 and st_res.json()["starred"] is True
+        items = client.get(f"/api/student/history/starred?item_type={itype}", headers=h).json()["items"]
+        assert any(i["title"] == title for i in items)
+
+    # 3. Connect catalog project to semester project subject, then replace with custom PS + single AI Project Guide
+    client.put("/api/student/profile", headers=h, json={"semester": 5})
+    ps_res = client.get("/api/student/academic/project-subjects", headers=h)
+    assert ps_res.status_code == 200, ps_res.text
+    subs = ps_res.json()["subjects"]
+    assert len(subs) >= 1
+    proj_sub_id = subs[0]["id"]
+
+    cat_conn = client.post(
+        f"/api/student/academic/subjects/{proj_sub_id}/connect-project",
+        headers=h,
+        json={"title": "Campus Bus Tracker", "description": "Real-time tracker", "problem_statement": "Buses have no live ETA", "custom": False},
+    )
+    assert cat_conn.status_code == 200 and cat_conn.json()["connected_project"]["custom"] is False
+
+    # Custom project PS
+    cust_conn = client.post(
+        f"/api/student/academic/subjects/{proj_sub_id}/connect-project",
+        headers=h,
+        json={
+            "title": "Exam Stress Coach",
+            "description": "Adaptive revision scheduler",
+            "problem_statement": "Students burn out before internals",
+            "domain": "EdTech",
+            "custom": True,
+        },
+    )
+    assert cust_conn.status_code == 200 and cust_conn.json()["connected_project"]["custom"] is True
+
+    # Single AI Project Guide chat history persists across turns and omits code/flowcharts
+    c1 = client.post(
+        f"/api/student/academic/subjects/{proj_sub_id}/project-chat",
+        headers=h,
+        json={"question": "Suggest 3 unique features for this project"},
+    )
+    assert c1.status_code == 200, c1.text
+    assert "```" not in c1.json()["answer"] and "flowchart" not in c1.json()["answer"].lower()
+    assert len(c1.json()["history"]) == 1
+
+    c2 = client.post(
+        f"/api/student/academic/subjects/{proj_sub_id}/project-chat",
+        headers=h,
+        json={"question": "What should I highlight in viva?"},
+    )
+    assert c2.status_code == 200 and len(c2.json()["history"]) == 2
+
+
+def test_fast_scope_calendar_fast_mode_and_admin_alerts_goals(db_and_client):
+    client, _ = db_and_client
+    h = _login(client)
+
+    # Fast career scope (pure SQL) and fast calendar suggestions
+    sc = client.get("/api/student/career/scope", headers=h)
+    assert sc.status_code == 200 and "available_goals" in sc.json()
+    cal_fast = client.get(f"{P}/calendar/ai-suggestions?fast=true", headers=h)
+    assert cal_fast.status_code == 200 and "suggestions" in cal_fast.json()
+
+    # Admin alerts, enriched overview, and Career Goals CRUD
+    ha = {"Authorization": f"Bearer {client.post('/api/auth/login', json={'email': 'admin@lakshya.edu', 'password': 'Admin@123'}).json()['access_token']}"}
+    al = client.get("/api/admin/alerts", headers=ha)
+    assert al.status_code == 200 and "alerts" in al.json() and "count" in al.json()
+
+    ov = client.get("/api/admin/overview", headers=ha)
+    assert ov.status_code == 200 and "curriculum_coverage" in ov.json()
+
+    g_new = client.post("/api/admin/career/goals", headers=ha, json={"name": "Cloud Architect", "description": "Design cloud infra", "skill_reqs": []})
+    assert g_new.status_code == 200
+    gid = g_new.json()["id"]
+    assert client.put(f"/api/admin/career/goals/{gid}", headers=ha, json={"name": "Senior Cloud Architect", "description": "Updated", "skill_reqs": []}).status_code == 200
+    assert client.delete(f"/api/admin/career/goals/{gid}", headers=ha).status_code == 200

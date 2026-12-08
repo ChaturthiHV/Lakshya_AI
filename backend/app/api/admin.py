@@ -182,19 +182,121 @@ def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(g
         for kw in (jd.unknown_keywords or []):
             unknown_jd_terms[kw] += 1
 
+    # Curriculum & platform metrics for cleaner Admin Overview
+    from ..models import Branch, Project, StudentRoster, SubjectResource
+    unique_sub_codes = len({(s.scheme_id, s.code) for s in subjects})
+    codes_with_mods = len({(s.scheme_id, s.code) for s in subjects if mods_by_sub.get(s.id)})
+    modules_total = sum(len(v) for v in mods_by_sub.values())
+    notes_total = db.query(NoteResource).filter(NoteResource.is_deleted == False).count()  # noqa: E712
+    resources_total = db.query(SubjectResource).filter(SubjectResource.is_deleted == False).count()  # noqa: E712
+    videos_total = db.query(YouTubeLink).filter(YouTubeLink.is_deleted == False).count()  # noqa: E712
+    papers_total = db.query(QuestionPaper).filter(QuestionPaper.is_deleted == False).count()  # noqa: E712
+    roster_total = db.query(StudentRoster).count()
+    branches_count = db.query(Branch).count()
+    goals_total = db.query(CareerGoal).filter(CareerGoal.is_deleted == False, CareerGoal.status == "Published").count()  # noqa: E712
+    skills_total = db.query(Skill).filter(Skill.is_deleted == False, Skill.status == "Published").count()  # noqa: E712
+    projects_total = db.query(Project).filter(Project.is_deleted == False, Project.status == "Published").count()  # noqa: E712
+    coverage_pct = round(codes_with_mods * 100 / max(1, unique_sub_codes))
+
     return {
         "counts": {
             "students_anonymous": student_count,
+            "roster_total": roster_total,
+            "branches_count": branches_count,
             "upcoming_drives": len(drives),
             "pending_reviews": pending_quiz_drafts + pending_q_drafts + pending_skill_drafts + pending_goal_drafts,
             "broken_links": broken_notes + broken_yt + broken_courses,
             "open_reports": open_reports,
+            "goals_total": goals_total,
+            "skills_total": skills_total,
+            "projects_total": projects_total,
+        },
+        "curriculum_coverage": {
+            "unique_subjects": unique_sub_codes,
+            "subjects_with_modules": codes_with_mods,
+            "coverage_pct": coverage_pct,
+            "modules_total": modules_total,
+            "notes_total": notes_total,
+            "resources_total": resources_total,
+            "videos_total": videos_total,
+            "papers_total": papers_total,
         },
         "common_missing_skills": [{"skill": k, "pct_students": v} for k, v in missing_counter.most_common(6)],
         "drive_readiness": drive_readiness,
         "unknown_jd_skills": [{"keyword": k, "mentions": v} for k, v in unknown_jd_terms.most_common(8)],
         "todo": todo[:12],
     }
+
+
+@router.get("/alerts")
+def admin_alerts(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Actionable admin alerts shown in the global topbar Alerts drawer."""
+    alerts: list[dict] = []
+    open_reps = (
+        db.query(StudentReport)
+        .filter(StudentReport.status == "open")
+        .order_by(StudentReport.created_at.desc())
+        .limit(6)
+        .all()
+    )
+    for r in open_reps:
+        alerts.append({
+            "id": f"rep_{r.id}",
+            "kind": "report",
+            "severity": "high",
+            "title": f"Student report ({r.target_type}): {r.summary[:90]}",
+            "message": r.details or "Needs admin review in Reports.",
+            "route": "/admin/reports",
+        })
+
+    draft_skills = db.query(Skill).filter(Skill.is_deleted == False, Skill.status == "Draft").count()  # noqa: E712
+    draft_goals = db.query(CareerGoal).filter(CareerGoal.is_deleted == False, CareerGoal.status == "Draft").count()  # noqa: E712
+    if draft_skills or draft_goals:
+        alerts.append({
+            "id": "draft_career_reqs",
+            "kind": "career_request",
+            "severity": "medium",
+            "title": f"{draft_skills} skill(s) & {draft_goals} career goal(s) awaiting approval",
+            "message": "Review student-proposed career goals and skills in Career → Skills & goals.",
+            "route": "/admin/career",
+        })
+
+    draft_quiz = db.query(DiagnosticQuestion).filter(DiagnosticQuestion.is_deleted == False, DiagnosticQuestion.status == "Draft").count()  # noqa: E712
+    draft_qp = db.query(QuestionItem).filter(QuestionItem.is_deleted == False, QuestionItem.status == "Draft").count()  # noqa: E712
+    if draft_quiz:
+        alerts.append({
+            "id": "draft_quiz",
+            "kind": "review",
+            "severity": "low",
+            "title": f"{draft_quiz} diagnostic quiz question(s) in Draft",
+            "message": "Approve and publish quiz questions under Career → Diagnostic quiz.",
+            "route": "/admin/career",
+        })
+    if draft_qp:
+        alerts.append({
+            "id": "draft_qp",
+            "kind": "review",
+            "severity": "low",
+            "title": f"{draft_qp} extracted exam question(s) awaiting publish",
+            "message": "Review and publish extracted question paper items under Content.",
+            "route": "/admin/data",
+        })
+
+    broken_notes = db.query(NoteResource).filter(NoteResource.is_deleted == False, NoteResource.link_healthy == False).count()  # noqa: E712
+    broken_yt = db.query(YouTubeLink).filter(YouTubeLink.is_deleted == False, YouTubeLink.link_healthy == False).count()  # noqa: E712
+    broken_courses = db.query(Course).filter(Course.is_deleted == False, Course.link_healthy == False).count()  # noqa: E712
+    broken_total = broken_notes + broken_yt + broken_courses
+    if broken_total:
+        alerts.append({
+            "id": "broken_links",
+            "kind": "broken_link",
+            "severity": "high",
+            "title": f"{broken_total} broken link(s) detected ({broken_notes} notes, {broken_yt} videos, {broken_courses} courses)",
+            "message": "Replace or re-check broken resource links in Content & Career.",
+            "route": "/admin/data",
+        })
+
+    return {"alerts": alerts, "count": len(alerts)}
 
 
 @router.get("/history")
@@ -745,7 +847,14 @@ def admin_career_data(admin: User = Depends(require_admin), db: Session = Depend
     courses = db.query(Course).filter(Course.is_deleted == False).all()
     projects = db.query(Project).filter(Project.is_deleted == False).all()
     openings = db.query(OffCampusOpening).filter(OffCampusOpening.is_deleted == False).all()
-    quiz_qs = db.query(DiagnosticQuestion).filter(DiagnosticQuestion.is_deleted == False).all()
+    # Load Draft diagnostic questions first + cap to keep /career/all response instant
+    quiz_qs = (
+        db.query(DiagnosticQuestion)
+        .filter(DiagnosticQuestion.is_deleted == False)
+        .order_by((DiagnosticQuestion.status == "Draft").desc(), DiagnosticQuestion.id.desc())
+        .limit(120)
+        .all()
+    )
     jf = db.query(JobFeedSettings).first()
     settings = get_settings()
 
@@ -878,6 +987,26 @@ def create_goal(req: GoalReq, admin: User = Depends(require_admin), db: Session 
         db.add(GoalSkillReq(goal_id=g.id, skill_id=sr["skill_id"], required_level=sr.get("required_level", 3)))
     db.commit()
     return {"id": g.id}
+
+
+@router.put("/career/goals/{goal_id}")
+def update_goal(goal_id: int, req: GoalReq, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    g = db.get(CareerGoal, goal_id)
+    if not g or g.is_deleted:
+        raise HTTPException(status_code=404, detail="Career goal not found")
+    g.name = req.name
+    g.description = req.description
+    db.query(GoalSkillReq).filter(GoalSkillReq.goal_id == goal_id).delete(synchronize_session=False)
+    for sr in req.skill_reqs:
+        db.add(GoalSkillReq(goal_id=g.id, skill_id=sr["skill_id"], required_level=sr.get("required_level", 3), status="Published"))
+    log_edit(db, "career_goals", goal_id, "update", admin.id, None, {"name": g.name})
+    db.commit()
+    return {"id": g.id, "updated": True}
+
+
+@router.delete("/career/goals/{goal_id}")
+def delete_goal(goal_id: int, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    return soft_delete_record(db, CareerGoal, goal_id, admin.id, "career_goals")
 
 
 @router.put("/career/goals/{goal_id}/review")

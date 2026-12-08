@@ -18,6 +18,7 @@ from ..models import (
     Bookmark,
     Module,
     NoteResource,
+    Project,
     QuizAttempt,
     SubjectResource,
     QuestionItem,
@@ -37,6 +38,7 @@ from ..services.ai_service import (
     generate_ai_mock_paper,
     get_last_ai_error,
     is_placeholder_title,
+    project_advisor_chat,
     select_relevant_note_text,
     find_past_questions_online,
     generate_module_flashcards,
@@ -264,6 +266,22 @@ class ReportReq(BaseModel):
     details: str = ""
 
 
+def _project_subject_kind(sub: Subject) -> Optional[str]:
+    """Return 'mini' or 'major' when this subject is a semester Mini/Major Project course, else None."""
+    name_l = (sub.name or "").lower()
+    code_u = (sub.code or "").upper()
+    stype_l = (sub.subject_type or "").lower()
+    if "mini" in name_l:
+        return "mini"
+    if "major" in name_l or "phase" in name_l:
+        return "major"
+    if stype_l == "project" or re.search(r"\bproject\b", name_l):
+        return "mini" if (sub.semester or 0) <= 5 else "major"
+    if re.search(r"586$|685$|786$", code_u) and "project" in name_l:
+        return "mini" if (sub.semester or 0) <= 5 else "major"
+    return None
+
+
 @router.get("/subjects")
 def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """S4: Subjects auto-loaded for chosen scheme, branch, semester + selected electives."""
@@ -317,6 +335,9 @@ def list_my_subjects(user: User = Depends(get_current_user), db: Session = Depen
             "quiz_accuracy": quiz_acc,
             "completed_module_ids": list(done_ids),
             "module_free": is_module_free(sub.subject_type, sub.name),
+            "is_project_subject": _project_subject_kind(sub) is not None,
+            "project_kind": _project_subject_kind(sub),
+            "connected_project": st.selected_project if st else None,
             **_qb_info(db, sub),
             "modules_total": len(mods),
             "modules_done": len([m for m in mods if m.id in done_ids]),
@@ -407,6 +428,20 @@ def get_subject_detail(subject_id: int, user: User = Depends(get_current_user), 
         for q in q_items
     ])
 
+    proj_kind = _project_subject_kind(sub)
+    proj_chat_rows = []
+    if proj_kind:
+        proj_chat_rows = (
+            db.query(AIInteractionHistory)
+            .filter(
+                AIInteractionHistory.user_id == user.id,
+                AIInteractionHistory.feature == "project_chat",
+                AIInteractionHistory.subject_id == sub.id,
+            )
+            .order_by(AIInteractionHistory.created_at.asc(), AIInteractionHistory.id.asc())
+            .all()
+        )
+
     return {
         "id": sub.id,
         "code": sub.code,
@@ -415,6 +450,20 @@ def get_subject_detail(subject_id: int, user: User = Depends(get_current_user), 
         "description": sub.description,
         "subject_type": sub.subject_type,
         "module_free": module_free,
+        "is_project_subject": proj_kind is not None,
+        "project_kind": proj_kind,
+        "connected_project": st.selected_project if st else None,
+        "project_chat": [
+            {
+                "id": h.id,
+                "prompt": h.prompt_text,
+                "response": h.response_text,
+                "source": h.source,
+                "ai_used": h.ai_used,
+                "created_at": h.created_at.isoformat(),
+            }
+            for h in proj_chat_rows
+        ],
         **_qb_info(db, sub, paper_count=len(papers)),
         "priority": sub.priority,
         "exam_date": next_date_for_subject(student_academic_events(db, user.id), sub.code, today_ist()),
@@ -1327,3 +1376,274 @@ def submit_report(req: ReportReq, user: User = Depends(get_current_user), db: Se
     db.commit()
     db.refresh(rep)
     return {"reported": True, "id": rep.id}
+
+
+# ---------------------------------------------------------------- Semester Mini / Major Project Connections & Single AI Project Guide
+
+class ConnectProjectReq(BaseModel):
+    project_id: Optional[int] = None
+    title: Optional[str] = Field(default=None, max_length=200)
+    description: str = Field(default="", max_length=3000)
+    problem_statement: str = Field(default="", max_length=3000)
+    skills: list[str] = Field(default_factory=list)
+    domain: str = Field(default="", max_length=120)
+    custom: bool = False
+    kind: Optional[str] = None  # optional hint: mini | major
+
+
+class ProjectChatReq(BaseModel):
+    question: str = Field(min_length=2, max_length=1200)
+
+
+def _find_or_create_project_subjects(db: Session, prof: StudentProfile) -> list[Subject]:
+    q = db.query(Subject).filter(Subject.is_deleted == False, Subject.status == "Published")  # noqa: E712
+    if prof.scheme_id:
+        q = q.filter(Subject.scheme_id == prof.scheme_id)
+    if prof.branch_id:
+        q = q.filter(Subject.branch_id == prof.branch_id)
+    if prof.semester:
+        q = q.filter(Subject.semester == prof.semester)
+    subs = [s for s in q.all() if _project_subject_kind(s) is not None]
+    if not subs and (prof.semester or 0) >= 5 and prof.scheme_id and prof.branch_id:
+        # Ensure Sem 5-8 students always have an official Mini/Major Project subject to continue into
+        sem = int(prof.semester)
+        is_mini = sem == 5
+        code = f"PRJ{sem}85"
+        existing = db.query(Subject).filter(
+            Subject.scheme_id == prof.scheme_id, Subject.branch_id == prof.branch_id, Subject.semester == sem, Subject.code == code
+        ).first()
+        if existing:
+            subs = [existing]
+        else:
+            s = Subject(
+                scheme_id=prof.scheme_id,
+                branch_id=prof.branch_id,
+                semester=sem,
+                code=code,
+                name="Mini Project" if is_mini else f"Major Project (Sem {sem})",
+                credits=2 if is_mini else 6,
+                description="Semester project workspace synced with your selected or custom problem statement.",
+                subject_type="Project",
+                priority=8,
+                status="Published",
+            )
+            db.add(s)
+            db.commit()
+            db.refresh(s)
+            subs = [s]
+    return subs
+
+
+@router.get("/project-subjects")
+def list_project_subjects(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    prof = _get_profile(db, user)
+    subs = _find_or_create_project_subjects(db, prof)
+    states = {
+        st.subject_id: st
+        for st in db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()
+    }
+    return {
+        "semester": prof.semester,
+        "subjects": [
+            {
+                "id": s.id,
+                "code": s.code,
+                "name": s.name,
+                "semester": s.semester,
+                "project_kind": _project_subject_kind(s) or ("mini" if (s.semester or 0) <= 5 else "major"),
+                "connected_project": states[s.id].selected_project if s.id in states else None,
+            }
+            for s in subs
+        ],
+    }
+
+
+def _apply_project_connection(db: Session, user: User, sub: Subject, req: ConnectProjectReq) -> dict:
+    payload: dict = {}
+    if req.project_id and not req.custom:
+        pr = db.get(Project, req.project_id)
+        if not pr:
+            raise HTTPException(status_code=404, detail="Project not found")
+        sk_names = [s.name for s in db.query(Skill).filter(Skill.id.in_(pr.skill_ids or [])).all()] if pr.skill_ids else []
+        payload = {
+            "project_id": pr.id,
+            "title": pr.title,
+            "description": pr.description or pr.problem_statement or "",
+            "problem_statement": pr.problem_statement or pr.description or "",
+            "domain": pr.domain or "",
+            "difficulty": pr.difficulty or "Medium",
+            "estimated_hours": pr.estimated_hours,
+            "skills": sk_names,
+            "custom": False,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    else:
+        title = (req.title or "").strip()
+        if len(title) < 2:
+            raise HTTPException(status_code=422, detail="Project title is required (min 2 characters)")
+        payload = {
+            "project_id": None,
+            "title": title,
+            "description": (req.description or "").strip(),
+            "problem_statement": (req.problem_statement or "").strip(),
+            "domain": (req.domain or "").strip(),
+            "skills": [s.strip() for s in (req.skills or []) if str(s).strip()][:12],
+            "custom": True,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    st = db.query(StudentSubjectState).filter(
+        StudentSubjectState.user_id == user.id, StudentSubjectState.subject_id == sub.id
+    ).first()
+    if not st:
+        st = StudentSubjectState(user_id=user.id, subject_id=sub.id)
+        db.add(st)
+    st.selected_project = payload
+    db.commit()
+    return {
+        "subject_id": sub.id,
+        "subject_code": sub.code,
+        "subject_name": sub.name,
+        "semester": sub.semester,
+        "project_kind": _project_subject_kind(sub),
+        "connected_project": payload,
+    }
+
+
+@router.post("/subjects/{subject_id}/connect-project")
+def connect_project_to_subject(
+    subject_id: int,
+    req: ConnectProjectReq,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    sub = db.query(Subject).filter(Subject.id == subject_id, Subject.is_deleted == False).first()  # noqa: E712
+    if not sub:
+        raise HTTPException(status_code=404, detail="Subject not found")
+    return _apply_project_connection(db, user, sub, req)
+
+
+@router.post("/project-subjects/connect")
+def connect_project_auto_subject(
+    req: ConnectProjectReq,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Connect a catalog or custom project to the student's current semester Mini/Major Project subject."""
+    prof = _get_profile(db, user)
+    subs = _find_or_create_project_subjects(db, prof)
+    if not subs:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No Mini or Major Project subject found for Semester {prof.semester}. Mini Project is in Sem 5 and Major Project in Sem 6-8.",
+        )
+    target = subs[0]
+    if req.kind in ("mini", "major"):
+        match = next((s for s in subs if _project_subject_kind(s) == req.kind), None)
+        if match:
+            target = match
+    return _apply_project_connection(db, user, target, req)
+
+
+@router.delete("/subjects/{subject_id}/connect-project")
+def disconnect_project_from_subject(
+    subject_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    st = db.query(StudentSubjectState).filter(
+        StudentSubjectState.user_id == user.id, StudentSubjectState.subject_id == subject_id
+    ).first()
+    if st:
+        st.selected_project = None
+        db.commit()
+    return {"disconnected": True, "subject_id": subject_id}
+
+
+def _project_chat_rows(db: Session, user_id: int, subject_id: int) -> list[dict]:
+    rows = (
+        db.query(AIInteractionHistory)
+        .filter(
+            AIInteractionHistory.user_id == user_id,
+            AIInteractionHistory.feature == "project_chat",
+            AIInteractionHistory.subject_id == subject_id,
+        )
+        .order_by(AIInteractionHistory.created_at.asc(), AIInteractionHistory.id.asc())
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "prompt": r.prompt_text,
+            "response": r.response_text,
+            "source": r.source,
+            "ai_used": r.ai_used,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
+@router.get("/subjects/{subject_id}/project-chat")
+def get_project_chat_history(subject_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return {"history": _project_chat_rows(db, user.id, subject_id)}
+
+
+@router.post("/subjects/{subject_id}/project-chat")
+async def ask_project_guide(
+    subject_id: int,
+    req: ProjectChatReq,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    sub = db.query(Subject).filter(Subject.id == subject_id, Subject.is_deleted == False).first()  # noqa: E712
+    if not sub:
+        raise HTTPException(status_code=404, detail="Subject not found")
+    prof = _get_profile(db, user)
+    st = db.query(StudentSubjectState).filter(
+        StudentSubjectState.user_id == user.id, StudentSubjectState.subject_id == subject_id
+    ).first()
+    history = _project_chat_rows(db, user.id, subject_id)
+    proj_kind = _project_subject_kind(sub) or ("mini" if (sub.semester or 0) <= 5 else "major")
+    res = await project_advisor_chat(
+        prof.ai_enabled,
+        user.pseudonym_id,
+        sub.name,
+        proj_kind,
+        st.selected_project if st else None,
+        req.question,
+        history,
+    )
+    _log_ai_history(
+        db,
+        user_id=user.id,
+        feature="project_chat",
+        title=f"Project Guide ({sub.code}): {req.question[:90]}",
+        prompt_text=req.question,
+        response_text=res["answer"],
+        source=res["source"],
+        ai_used=bool(res.get("ai_used", False)),
+        subject_id=subject_id,
+    )
+    return {
+        "answer": res["answer"],
+        "source": res["source"],
+        "label": res["label"],
+        "ai_used": bool(res.get("ai_used", False)),
+        "history": _project_chat_rows(db, user.id, subject_id),
+    }
+
+
+@router.delete("/subjects/{subject_id}/project-chat")
+def clear_project_chat(subject_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    deleted = (
+        db.query(AIInteractionHistory)
+        .filter(
+            AIInteractionHistory.user_id == user.id,
+            AIInteractionHistory.feature == "project_chat",
+            AIInteractionHistory.subject_id == subject_id,
+        )
+        .delete(synchronize_session=False)
+    )
+    db.commit()
+    return {"cleared": int(deleted)}

@@ -842,7 +842,12 @@ def compute_time_budget_feasibility(
 
     days_count = max(1, len(free_minutes_per_day))
     hours_per_day_needed = round(hours_needed / days_count, 2)
-    if mode == "hours_per_week" and target_value > 0:
+    if mode == "hours_per_day" and target_value > 0:
+        estimated_days = max(1, int(-(-hours_needed // target_value)))
+        planned_total = round(target_value * days_count, 1)
+        if planned_total < hours_needed:
+            status = "Tight" if usable_hours >= hours_needed else "Not feasible"
+    elif mode == "hours_per_week" and target_value > 0:
         weeks_needed = hours_needed / target_value
         estimated_days = max(1, int(round(weeks_needed * 7)))
     else:

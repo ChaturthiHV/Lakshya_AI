@@ -53,11 +53,30 @@ function AppInner() {
   const isAdminAccount = ['college_admin', 'super_admin'].includes(user?.role)
 
   useEffect(() => {
-    if (!user || isAdminAccount) return // admins have no student profile: these are student-only endpoints (would 404)
+    if (!user) return
+    if (isAdminAccount) {
+      api('/api/admin/alerts')
+        .then((d) => setNotices(d.alerts || []))
+        .catch(() => { })
+      return
+    }
     api('/api/student/planning/dashboard')
       .then((d) => setNotices(d.notices || []))
-      .catch(() => {})
+      .catch(() => { })
   }, [user, pathname, isAdminAccount])
+
+  const unreadNoticesCount = isAdminAccount
+    ? notices.length
+    : notices.filter((n) => !n.is_read).length
+
+  const markAllStudentNoticesRead = async () => {
+    try {
+      await api('/api/student/planning/notices/read-all', { method: 'POST' })
+      setNotices((prev) => prev.map((n) => ({ ...n, is_read: true })))
+    } catch {
+      /* ignore */
+    }
+  }
 
   useEffect(() => {
     if (!user || isAdminAccount) return
@@ -72,7 +91,7 @@ function AppInner() {
           setCopMsgs(hist)
         }
       })
-      .catch(() => {})
+      .catch(() => { })
   }, [user, isAdminAccount])
 
   const askCopilot = async (qText) => {
@@ -118,7 +137,7 @@ function AppInner() {
           </button>
 
           <button type="button" className="pill" onClick={() => setAlertsOpen(true)}>
-            Alerts <b>{notices.length}</b>
+            Alerts <b>{unreadNoticesCount}</b>
           </button>
 
           <button type="button" className="pill" onClick={() => navigate('/profile')}>
@@ -190,16 +209,51 @@ function AppInner() {
         </button>
       </div>
 
-      <Modal open={alertsOpen} onClose={() => setAlertsOpen(false)} title="In-app Reminders & Notices">
-        {!notices.length && <p className="mut text-sm">No notifications yet.</p>}
-        {notices.map((n) => (
-          <div key={n.id} className="task">
-            <div className="flex-1">
-              <b>{n.title}</b>
-              <small className="mut block">{n.message}</small>
-            </div>
+      <Modal
+        open={alertsOpen}
+        onClose={() => setAlertsOpen(false)}
+        title={isAdminAccount ? 'Admin Action Alerts' : 'In-app Reminders & Notices'}
+      >
+        <div className="grid gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+            <small className="mut">
+              {isAdminAccount
+                ? 'Live counts of open student reports, pending skill/goal approvals, draft questions, and broken links.'
+                : 'Schedule updates, moved tasks, college calendar announcements, and exam reminders.'}
+            </small>
+            {!isAdminAccount && unreadNoticesCount > 0 && (
+              <button type="button" className="btn s g" onClick={markAllStudentNoticesRead}>
+                Mark all read
+              </button>
+            )}
           </div>
-        ))}
+          {!notices.length && <p className="mut text-sm mb-0">No active alerts right now.</p>}
+          {notices.map((n) => {
+            const targetRoute = n.route || (n.kind === 'plan_moved' ? '/day' : n.kind === 'calendar' ? '/calendar' : '/day')
+            return (
+              <div key={n.id} className="task items-start">
+                <div className="flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <b>{n.title}</b>
+                    {n.severity && <span className={`chip ${n.severity === 'high' ? 'bad' : n.severity === 'medium' ? 'warn' : ''}`}>{n.severity}</span>}
+                    {!isAdminAccount && n.is_read && <span className="chip">Read</span>}
+                  </div>
+                  <small className="mut block mt-0.5">{n.message}</small>
+                </div>
+                <button
+                  type="button"
+                  className="btn s g"
+                  onClick={() => {
+                    setAlertsOpen(false)
+                    navigate(targetRoute)
+                  }}
+                >
+                  Open &rarr;
+                </button>
+              </div>
+            )
+          })}
+        </div>
       </Modal>
 
       {toastMsg && <div className="toast">{toastMsg}</div>}
