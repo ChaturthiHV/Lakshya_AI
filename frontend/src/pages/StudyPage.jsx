@@ -205,7 +205,7 @@ export function StudyPage() {
     setProjSaving(true)
     try {
       const skillsArr = projForm.skills.split(',').map((s) => s.trim()).filter(Boolean)
-      const cp = detail.connected_project
+      const cp = detail.connected_project?.custom ? detail.connected_project : null
       await api(`/api/student/academic/subjects/${detail.id}/connect-project`, {
         method: 'POST',
         body: {
@@ -219,10 +219,10 @@ export function StudyPage() {
           duration: cp?.duration || '',
           hours: cp?.hours || 0,
           milestones: cp?.milestones || [],
-          custom: !cp || cp.custom,
+          custom: true,
         },
       })
-      toast('Project details saved!')
+      toast('Project saved!')
       setProjEditOpen(false)
       openSubject(detail.id, true)
       load()
@@ -238,16 +238,9 @@ export function StudyPage() {
     if (!detail || msg.length < 2) return
     setProjChatBusy(true)
     try {
-      const skillsArr = projForm.skills.split(',').map((s) => s.trim()).filter(Boolean)
       const res = await api(`/api/student/academic/subjects/${detail.id}/project-chat`, {
         method: 'POST',
-        body: {
-          message: msg,
-          title: projForm.title.trim() || detail.connected_project?.title || '',
-          problem_statement: projForm.problem_statement.trim() || detail.connected_project?.problem_statement || '',
-          description: projForm.description.trim() || detail.connected_project?.description || '',
-          skills: skillsArr.length ? skillsArr : (detail.connected_project?.skills || []),
-        },
+        body: { message: msg },
       })
       setProjChat(res.history || [])
       if (!questionText) setProjMsg('')
@@ -259,11 +252,11 @@ export function StudyPage() {
   }
 
   const clearProjectChat = async () => {
-    if (!detail || !window.confirm('Clear this project AI mentor chat history?')) return
+    if (!detail || !window.confirm('Clear this AI Project Guide chat?')) return
     try {
       await api(`/api/student/academic/subjects/${detail.id}/project-chat`, { method: 'DELETE' })
       setProjChat([])
-      toast('Project chat history cleared.')
+      toast('Guide chat cleared.')
     } catch (ex) {
       toast(ex.message)
     }
@@ -501,9 +494,11 @@ export function StudyPage() {
           </small>
         </div>
         <div className="flex gap-1.5 flex-wrap">
-          <button type="button" className="btn s" disabled={!!resBusy} onClick={() => runResourceExplain(r)}>
-            <Icon name="sparkles" /> {resBusy === `r${r.id}` ? 'Thinking...' : 'Explain with AI'}
-          </button>
+          {!detail.is_project_subject && (
+            <button type="button" className="btn s" disabled={!!resBusy} onClick={() => runResourceExplain(r)}>
+              <Icon name="sparkles" /> {resBusy === `r${r.id}` ? 'Thinking...' : 'Explain with AI'}
+            </button>
+          )}
           {r.preview_url && (
             <button type="button" className="btn s g" onClick={() => setFullscreenUrl(r.preview_url)}>
               View
@@ -1222,13 +1217,16 @@ export function StudyPage() {
                     {detail.connected_project && (
                       <small className="mut">
                         {[detail.connected_project.provider, detail.connected_project.level, detail.connected_project.duration].filter(Boolean).join(' · ')}
+                        {!detail.connected_project.custom ? ' · Chosen from Projects (cannot be edited)' : ''}
                       </small>
                     )}
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" className="btn s g" onClick={() => setProjEditOpen((v) => !v)}>
-                      {detail.connected_project ? (projEditOpen ? 'Close editor' : 'Edit title / problem statement / description') : (projEditOpen ? 'Hide form' : 'Write your own project')}
-                    </button>
+                    {detail.connected_project?.custom && (
+                      <button type="button" className="btn s g" onClick={() => setProjEditOpen((v) => !v)}>
+                        {projEditOpen ? 'Close editor' : 'Edit my project'}
+                      </button>
+                    )}
                     <button type="button" className="btn s g" onClick={() => navigate('/projects')}>
                       {detail.connected_project ? 'Change from Projects' : 'Browse Projects →'}
                     </button>
@@ -1240,11 +1238,11 @@ export function StudyPage() {
                   </div>
                 </div>
 
-                {(!detail.connected_project || projEditOpen) && (
+                {(!detail.connected_project || (detail.connected_project.custom && projEditOpen)) && (
                   <form className="grid gap-2.5 p-3 rounded-xl border border-[var(--bd)] bg-[var(--bg)]" onSubmit={saveCustomProject}>
-                    <b className="text-sm">{detail.connected_project ? 'Edit your project details' : 'Did not choose a catalog project? Add your own project title, problem statement & description'}</b>
+                    <b className="text-sm">{detail.connected_project ? 'Edit your project' : 'Add your own project (or pick one from Projects)'}</b>
                     <label className="grid gap-1 text-xs font-semibold">
-                      Project title *
+                      Title *
                       <input
                         type="text"
                         required
@@ -1254,18 +1252,20 @@ export function StudyPage() {
                       />
                     </label>
                     <label className="grid gap-1 text-xs font-semibold">
-                      Problem statement
+                      Problem statement *
                       <textarea
                         rows={2}
+                        required
                         placeholder="What exact problem are you solving, who faces it, and why does it matter?"
                         value={projForm.problem_statement}
                         onChange={(e) => setProjForm({ ...projForm, problem_statement: e.target.value })}
                       />
                     </label>
                     <label className="grid gap-1 text-xs font-semibold">
-                      Description &amp; scope
+                      Description *
                       <textarea
                         rows={3}
+                        required
                         placeholder="Describe key features, modules, users, and expected outcome..."
                         value={projForm.description}
                         onChange={(e) => setProjForm({ ...projForm, description: e.target.value })}
@@ -1282,7 +1282,7 @@ export function StudyPage() {
                     </label>
                     <div className="flex flex-wrap gap-2">
                       <button type="submit" className="btn s" disabled={projSaving}>
-                        {projSaving ? 'Saving...' : `Save project to ${detail.name}`}
+                        {projSaving ? 'Saving...' : 'Save project'}
                       </button>
                       {detail.connected_project && (
                         <button type="button" className="btn s g" onClick={() => setProjEditOpen(false)}>
@@ -1339,83 +1339,90 @@ export function StudyPage() {
                 )}
               </div>
 
-              {/* Continuous AI Mentor Chat with persistent chat history */}
-              <div className="card grid gap-3" style={{ borderLeft: '6px solid var(--ac)' }}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="mb-0">AI Project Mentor Chat</h3>
-                    <small className="mut">
-                      Ask continuously for architecture, problem-statement improvements, tech stack, milestones, or viva prep — your conversation history stays saved here.
-                    </small>
+              {/* The one AI Project Guide for this project: ideas and content guidance only */}
+              {detail.connected_project ? (
+                <div className="card grid gap-3" style={{ borderLeft: '6px solid var(--ac)' }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="mb-0">AI Project Guide</h3>
+                      <small className="mut">
+                        Ask for ideas and guidance on your project content. It gives short ideas, not code or flowcharts.
+                      </small>
+                    </div>
+                    {projChat.length > 0 && (
+                      <button type="button" className="btn s g" onClick={clearProjectChat}>
+                        Clear chat
+                      </button>
+                    )}
                   </div>
-                  {projChat.length > 0 && (
-                    <button type="button" className="btn s g" onClick={clearProjectChat}>
-                      Clear chat
-                    </button>
-                  )}
-                </div>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    'Improve my problem statement & scope',
-                    'Suggest system architecture, DB schema & APIs',
-                    'Break this project into weekly milestones',
-                    'What edge cases & viva questions should I prepare?',
-                  ].map((promptTxt) => (
-                    <button
-                      key={promptTxt}
-                      type="button"
-                      className="branch-pill"
-                      disabled={projChatBusy}
-                      onClick={() => sendProjectChat(promptTxt)}
-                    >
-                      <Icon name="sparkles" /> {promptTxt}
-                    </button>
-                  ))}
-                </div>
-
-                {projChat.length > 0 ? (
-                  <div className="grid gap-2.5 max-h-[380px] overflow-auto p-2 rounded-xl border border-[var(--ln)] bg-[var(--bg)]">
-                    {projChat.map((m) => (
-                      <div key={m.id} className="grid gap-1.5">
-                        <div className="justify-self-end max-w-[88%] px-3 py-2 rounded-xl border border-[var(--bd)] bg-[var(--pa)] text-sm font-semibold">
-                          {m.question}
-                        </div>
-                        <div className="justify-self-start max-w-[94%] px-3 py-2.5 rounded-xl border border-[var(--ln)] bg-[var(--bg)] text-sm grid gap-1">
-                          <CleanText text={m.answer} className="whitespace-pre-wrap" />
-                          <small className="mut">{m.label || 'AI-generated, please verify'}</small>
-                        </div>
-                      </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      'Ideas to improve my problem statement',
+                      'What features should I include?',
+                      'What should I write in each report section?',
+                      'What may they ask in viva?',
+                    ].map((promptTxt) => (
+                      <button
+                        key={promptTxt}
+                        type="button"
+                        className="branch-pill"
+                        disabled={projChatBusy}
+                        onClick={() => sendProjectChat(promptTxt)}
+                      >
+                        <Icon name="sparkles" /> {promptTxt}
+                      </button>
                     ))}
                   </div>
-                ) : (
-                  <div className="p-3 rounded-xl border border-dashed border-[var(--ln)] text-xs mut">
-                    No messages yet. Save your project title/problem statement above (or start right away) and ask the AI for continuous suggestions.
-                  </div>
-                )}
 
-                <form
-                  className="flex flex-wrap gap-2"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    sendProjectChat()
-                  }}
-                >
-                  <input
-                    type="text"
-                    className="flex-1 min-w-[200px]"
-                    placeholder="Ask a follow-up suggestion (e.g. Which dataset / ML model should I use?)"
-                    value={projMsg}
-                    onChange={(e) => setProjMsg(e.target.value)}
-                  />
-                  <button type="submit" className="btn s" disabled={projChatBusy || projMsg.trim().length < 2}>
-                    {projChatBusy ? 'Thinking...' : 'Ask AI'}
-                  </button>
-                </form>
-              </div>
+                  {projChat.length > 0 ? (
+                    <div className="grid gap-2.5 max-h-[380px] overflow-auto p-2 rounded-xl border border-[var(--ln)] bg-[var(--bg)]">
+                      {projChat.map((m) => (
+                        <div key={m.id} className="grid gap-1.5">
+                          <div className="justify-self-end max-w-[88%] px-3 py-2 rounded-xl border border-[var(--bd)] bg-[var(--pa)] text-sm font-semibold">
+                            {m.question}
+                          </div>
+                          <div className="justify-self-start max-w-[94%] px-3 py-2.5 rounded-xl border border-[var(--ln)] bg-[var(--bg)] text-sm grid gap-1">
+                            <CleanText text={m.answer} className="whitespace-pre-wrap" />
+                            <small className="mut">{m.label || 'AI-generated, please verify'}</small>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-xl border border-dashed border-[var(--ln)] text-xs mut">
+                      No messages yet. Tap a suggestion above or type your own question.
+                    </div>
+                  )}
+
+                  <form
+                    className="flex flex-wrap gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      sendProjectChat()
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="flex-1 min-w-[200px]"
+                      placeholder="Ask about your project (e.g. Which dataset should I use?)"
+                      value={projMsg}
+                      onChange={(e) => setProjMsg(e.target.value)}
+                    />
+                    <button type="submit" className="btn s" disabled={projChatBusy || projMsg.trim().length < 2}>
+                      {projChatBusy ? 'Thinking...' : 'Ask AI'}
+                    </button>
+                  </form>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl border border-dashed border-[var(--ln)] text-xs mut">
+                  Choose a project from Projects or add your own above. The AI Project Guide appears once a project is saved.
+                </div>
+              )}
               </>
             )}
 
+            {!detail.is_project_subject && (
             <div className="card grid gap-3">
               <div>
                 <h3 className="mb-0">Ask AI about {detail.name}</h3>
@@ -1448,8 +1455,9 @@ export function StudyPage() {
                 </button>
               </form>
             </div>
+            )}
 
-            {resultPanel}
+            {!detail.is_project_subject && resultPanel}
 
             {allRes.length ? (
               <div className="card grid gap-2">
@@ -1457,7 +1465,7 @@ export function StudyPage() {
                 <div className="grid gap-2">{allRes.map(resourceRow)}</div>
               </div>
             ) : (
-              <Empty t="No additional resources yet" d="Nothing has been added for this subject yet. You can still ask the AI above." />
+              <Empty t="No additional resources yet" d={detail.is_project_subject ? 'Nothing has been added for this subject yet.' : 'Nothing has been added for this subject yet. You can still ask the AI above.'} />
             )}
           </div>
         )}

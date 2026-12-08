@@ -1478,7 +1478,7 @@ async def recommend_projects(
                 prompt_text=f"Goal: {', '.join(scope['goal_names']) or 'General'} | Skills: {', '.join(scope['target_skill_names'])}",
                 response_text=summary_lines,
                 response_json=merged[:5],
-                source="AI Project Mentor",
+                source="AI Project Guide",
                 ai_used=bool(rec.get("ai_used", False)),
             )
         )

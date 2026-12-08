@@ -1439,6 +1439,18 @@ def _default_project_meta_for_sem(db: Session, prof: StudentProfile, kind_hint: 
     return None
 
 
+def _clear_project_chat(db: Session, user_id: int, subject_id: int) -> int:
+    return (
+        db.query(AIInteractionHistory)
+        .filter(
+            AIInteractionHistory.user_id == user_id,
+            AIInteractionHistory.subject_id == subject_id,
+            AIInteractionHistory.feature == "project_chat",
+        )
+        .delete(synchronize_session=False)
+    )
+
+
 def _save_project_on_subject(db: Session, user_id: int, sub: Subject, req: ConnectProjectReq) -> dict:
     st = db.query(StudentSubjectState).filter(
         StudentSubjectState.user_id == user_id, StudentSubjectState.subject_id == sub.id
@@ -1446,6 +1458,14 @@ def _save_project_on_subject(db: Session, user_id: int, sub: Subject, req: Conne
     if not st:
         st = StudentSubjectState(user_id=user_id, subject_id=sub.id, completed_module_ids=[])
         db.add(st)
+    # A project chosen from the Projects catalog is fixed: it can only be replaced by choosing another one
+    # from Projects, or by disconnecting it first and then writing your own. Editing it in place is refused.
+    cur = st.selected_project or {}
+    if req.custom and cur.get("title") and not cur.get("custom"):
+        raise HTTPException(
+            status_code=409,
+            detail="This project was chosen from Projects and cannot be edited. Disconnect it first to add your own project.",
+        )
     kind = _project_subject_kind(sub.name, sub.code) or ("mini" if int(sub.semester or 5) <= 5 else "major")
     default_milestones = (
         ["Problem statement & literature/requirements", "System architecture & schema design", "Core implementation", "Testing, report & demo"]
@@ -1466,6 +1486,9 @@ def _save_project_on_subject(db: Session, user_id: int, sub: Subject, req: Conne
         "milestones": [str(m).strip() for m in (req.milestones or []) if str(m).strip()] or default_milestones,
         "connected_at": datetime.now(timezone.utc).isoformat(),
     }
+    prev = dict(st.selected_project or {})
+    if prev.get("title") and prev.get("title") != project_payload["title"]:
+        _clear_project_chat(db, user_id, sub.id)  # each project gets its own fresh AI guide chat
     st.selected_project = project_payload
     db.commit()
     return {
@@ -1573,6 +1596,7 @@ def disconnect_project_from_subject(
     ).first()
     if st:
         st.selected_project = None
+        _clear_project_chat(db, user.id, subject_id)
         db.commit()
     return {"disconnected": True}
 
@@ -1631,7 +1655,7 @@ async def ask_project_advisor_chat(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Continuous multi-turn AI mentor chat for a Mini or Major Project subject with saved history."""
+    """The single AI Project Guide for a Mini or Major Project: content guidance and ideas only, with saved history."""
     prof = _get_profile(db, user)
     sub = db.query(Subject).filter(Subject.id == subject_id, Subject.is_deleted == False, Subject.status == "Published").first()  # noqa: E712
     if not sub:
@@ -1641,11 +1665,13 @@ async def ask_project_advisor_chat(
         StudentSubjectState.user_id == user.id, StudentSubjectState.subject_id == subject_id
     ).first()
     saved = dict(st.selected_project or {}) if st else {}
+    if not saved.get("title"):
+        raise HTTPException(status_code=400, detail="Choose a project from Projects or add your own project first, then ask the AI Project Guide.")
     project_ctx = {
-        "title": (req.title if req.title is not None else saved.get("title")) or "",
-        "description": (req.description if req.description is not None else saved.get("description")) or "",
-        "problem_statement": (req.problem_statement if req.problem_statement is not None else saved.get("problem_statement")) or "",
-        "skills": req.skills if req.skills is not None else (saved.get("skills") or []),
+        "title": saved.get("title") or "",
+        "description": saved.get("description") or "",
+        "problem_statement": saved.get("problem_statement") or "",
+        "skills": saved.get("skills") or [],
         "milestones": saved.get("milestones") or [],
     }
     branch = db.get(Branch, prof.branch_id) if prof.branch_id else None
@@ -1668,7 +1694,7 @@ async def ask_project_advisor_chat(
         title=f"{project_ctx['title'] or sub.name}: {req.message.strip()[:120]}",
         prompt_text=req.message.strip(),
         response_text=res["answer"],
-        source=res.get("model_used") or "AI Project Mentor",
+        source=res.get("model_used") or "AI Project Guide",
         ai_used=bool(res.get("ai_used", False)),
         subject_id=sub.id,
     )
@@ -1694,14 +1720,6 @@ def clear_project_chat_history(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    n = (
-        db.query(AIInteractionHistory)
-        .filter(
-            AIInteractionHistory.user_id == user.id,
-            AIInteractionHistory.subject_id == subject_id,
-            AIInteractionHistory.feature == "project_chat",
-        )
-        .delete(synchronize_session=False)
-    )
+    n = _clear_project_chat(db, user.id, subject_id)
     db.commit()
     return {"cleared": n}

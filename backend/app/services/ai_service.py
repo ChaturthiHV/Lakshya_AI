@@ -1924,6 +1924,21 @@ async def recommend_projects_with_ai(
     return result
 
 
+def _strip_code_and_diagrams(text: str) -> str:
+    """The project guide gives ideas only: drop any code blocks, ASCII diagrams, tables and flowchart syntax."""
+    if not text:
+        return ""
+    text = re.sub(r"```.*?```", "", text, flags=re.S)
+    text = re.sub(r"```.*", "", text, flags=re.S)
+    keep = []
+    for line in text.splitlines():
+        l = line.strip()
+        if re.search(r"(-->|==>|\u2192\s*\u2192|\+[-=]{3,}\+|^\|.*\|.*\|$|^graph\s+(TD|LR)|^flowchart\b|^sequenceDiagram)", l):
+            continue
+        keep.append(line)
+    return _clean_readable_text("\n".join(keep))
+
+
 async def project_advisor_chat(
     ai_enabled: bool,
     pseudonym_id: str,
@@ -1934,7 +1949,10 @@ async def project_advisor_chat(
     question: str,
     chat_history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Continuous multi-turn AI mentor chat for a student's Mini or Major Project."""
+    """The one AI Project Guide for a student's Mini or Major Project.
+
+    It gives content guidance and ideas only, in short plain points. No code, no flowcharts or diagrams,
+    no long notes-style explanations."""
     title = (project.get("title") or "").strip() or "Untitled Project Idea"
     problem = (project.get("problem_statement") or "").strip()
     desc = (project.get("description") or "").strip()
@@ -1958,11 +1976,11 @@ async def project_advisor_chat(
 
     if ai_enabled and not os.getenv("PYTEST_CURRENT_TEST"):
         hist_txt = "\n".join(
-            f"Student: {t.get('question', '')}\nAI Mentor: {t.get('answer', '')[:600]}"
+            f"Student: {t.get('question', '')}\nGuide: {t.get('answer', '')[:500]}"
             for t in (chat_history or [])[-6:]
         )
         prompt = (
-            "You are a practical engineering Mini/Major Project Mentor for college students.\n"
+            "You are the AI Project Guide for one college Mini/Major project. You give IDEAS and CONTENT GUIDANCE only.\n"
             f"Subject: {subject_name} | Branch: {branch_name} | Sem: {semester or 'N/A'}\n"
             f"Project Title: {title}\n"
             + (f"Problem Statement: {problem}\n" if problem else "")
@@ -1970,55 +1988,46 @@ async def project_advisor_chat(
             + (f"Tech Stack / Skills: {', '.join(skills)}\n" if skills else "")
             + (f"\nPrevious conversation:\n{hist_txt}\n" if hist_txt else "")
             + f"\nStudent asks now: {question}\n\n"
-            "Give actionable, concrete engineering suggestions directly tied to this project and follow-up question. "
-            "Use clear bullet points, include practical architecture/module/implementation/evaluation tips where relevant, "
-            "and end with 1 short suggested next question they can ask you. Do not invent fake metrics or links."
+            "RULES:\n"
+            "- Answer exactly what was asked, directly, about THIS project. Do not explain textbook theory or write study notes.\n"
+            "- Give ideas: what to include, what to choose, what to focus on, what to mention in the report or viva.\n"
+            "- NEVER write code, pseudo-code, commands, SQL, JSON, flowcharts, diagrams, ASCII art, arrows chains or tables.\n"
+            "- Plain text only, no markdown symbols. 4 to 7 short points, one or two lines each.\n"
+            "- Be specific to the project (real feature ideas, data sources, evaluation ideas), not generic advice.\n"
+            "- Do not invent fake metrics or links. No closing question, no preamble."
         )
-        raw, model_used = await _call_llm_rest(prompt, json_mode=False, temperature=0.35, max_output_tokens=1600)
-        if raw and raw.strip():
+        raw, model_used = await _call_llm_rest(prompt, json_mode=False, temperature=0.4, max_output_tokens=900)
+        cleaned = _strip_code_and_diagrams(raw or "")
+        if cleaned:
             return {
-                "answer": raw.strip(),
+                "answer": cleaned,
                 "ai_used": True,
                 "model_used": model_used,
                 "label": AI_LABEL,
                 "fallback_reason": "",
             }
 
-    # Deterministic structured fallback (keeps offline / test environments practical and context-aware)
+    # Offline fallback: short idea-style guidance (still no code or diagrams)
     q_l = question.lower()
     bullets: list[str] = []
     if any(k in q_l for k in ("problem", "statement", "scope", "idea", "improve", "refine")):
-        bullets.append(
-            f"- Sharpen the Problem Statement for '{title}': state WHO faces the issue, WHAT breaks today, and the measurable improvement (latency, accuracy, or hours saved)."
-        )
-        bullets.append(
-            "- Define clear v1 scope vs stretch goals so you can finish core features comfortably before viva/review."
-        )
+        bullets.append(f"• Sharpen the problem statement of '{title}': say who faces the problem, what goes wrong today, and what improvement you will show (time saved, accuracy, fewer errors).")
+        bullets.append("• Fix a small version-1 scope you can finish and demo, and list extra features separately as future work.")
     if any(k in q_l for k in ("arch", "stack", "tech", "schema", "database", "api", "design", "module")):
-        stack = ", ".join(skills[:4]) if skills else "Python/FastAPI + React + SQLite/PostgreSQL"
-        bullets.append(f"- Suggested Architecture for '{title}': 3-layer split (UI -> REST API service -> relational schema + background worker) using {stack}.")
-        bullets.append("- Core entities to model cleanly: Users/Roles, Primary Records, Activity Logs, and Evaluation Metrics.")
+        stack = ", ".join(skills[:4]) if skills else "tools you already know"
+        bullets.append(f"• Keep the technology simple: choose {stack} and justify each choice in one line in your report.")
+        bullets.append("• Split the project into 3 or 4 clear modules (users, main feature, data, reports) and give each module one owner and one demo output.")
     if any(k in q_l for k in ("milestone", "plan", "week", "step", "roadmap", "task", "phase")):
-        bullets.append("- Suggested Execution Phases: (1) Synopsis & DB schema -> (2) Core backend endpoints -> (3) UI & edge-case tests -> (4) Benchmark results, report & demo.")
+        bullets.append("• Plan in four phases: problem and requirements, design, core build, testing and report. Finish the core feature before adding extras.")
     if any(k in q_l for k in ("viva", "risk", "test", "edge", "question", "eval")):
-        bullets.append("- Common Viva & Review Checks: justify database normalization, failure/offline handling, time complexity/latency, and how you tested edge cases.")
+        bullets.append("• For viva, be ready to explain why this problem matters, why you chose your approach, what could fail, and how you checked that it works.")
     if not bullets:
-        bullets.append(
-            f"- Next concrete step for '{title}': break the problem statement into 2-3 testable user workflows and build a working vertical slice first."
-        )
-        bullets.append(
-            "- Document inputs, expected outputs, and evaluation criteria (accuracy, response time, or usability) for your project report."
-        )
+        bullets.append(f"• Next step for '{title}': pick the two most important user workflows and make them work end to end first.")
+        bullets.append("• Decide how you will judge success (accuracy, speed, or ease of use) and note it for your report.")
     if problem:
-        bullets.append(f"- Alignment check against your problem statement: verify every module directly addresses \"{problem[:120]}\".")
-    if desc and len(bullets) < 4:
-        bullets.append(f"- Scope note from your description: validate constraints early before adding extra integrations.")
+        bullets.append(f"• Check every feature against your problem statement: \"{problem[:120]}\".")
 
-    fallback_answer = (
-        f"Project Mentor Suggestions for {safe_ctx['project']['title']} ({subject_name}):\n"
-        + "\n".join(bullets)
-        + "\n\nFollow-up you can ask next: \"Design the database schema and API endpoints for this project.\""
-    )
+    fallback_answer = f"Guide for {safe_ctx['project']['title']}:\n" + "\n".join(bullets)
     return {
         "answer": fallback_answer,
         "ai_used": False,

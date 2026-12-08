@@ -324,6 +324,18 @@ def test_star_course_project_and_connect_to_sem_mini_major_project(db_and_client
 
     # 2b. Student writes their own custom title, problem statement & description and chats continuously with AI Mentor
     sid5 = c5["subject_id"]
+    # A project chosen from the Projects catalog is locked: editing it in place is refused
+    locked = client.post(
+        f"/api/student/academic/subjects/{sid5}/connect-project",
+        headers=h,
+        json={"title": "Campus Analytics Dashboard v2", "custom": True},
+    )
+    assert locked.status_code == 409
+    # The AI guide needs a saved project; disconnecting clears it so the student can write their own
+    assert client.delete(f"/api/student/academic/subjects/{sid5}/connect-project", headers=h).json()["disconnected"] is True
+    assert client.post(
+        f"/api/student/academic/subjects/{sid5}/project-chat", headers=h, json={"message": "Give me an idea"}
+    ).status_code == 400
     upd5 = client.post(
         f"/api/student/academic/subjects/{sid5}/connect-project",
         headers=h,
