@@ -398,15 +398,18 @@ main {
 .card.lift::before {
   content: '';
   position: absolute;
-  top: -13px;
+  top: -11px;
   left: 50%;
   width: 64px;
   height: 22px;
   margin-left: -32px;
-  background: rgba(255, 210, 63, 0.85);
+  box-sizing: border-box;
+  background: rgba(255, 210, 63, 0.95);
   border: 1px dashed rgba(14, 26, 79, 0.35);
   transform: rotate(-3deg);
   transition: transform 0.35s;
+  z-index: 5;
+  pointer-events: none;
 }
 
 .card.lift:hover::before {
@@ -873,6 +876,53 @@ tr.hid td:not(:last-child) {
   max-width: 720px;
   margin: 0 auto;
   padding: 24px 20px 56px;
+}
+
+.auth-head {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.auth-theme {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  font-family: 'Young Serif', Georgia, serif;
+  font-size: 40px;
+  line-height: 1;
+  color: var(--ink);
+}
+
+.auth-brand-logo {
+  height: 56px;
+  width: auto;
+  object-fit: contain;
+}
+
+.auth-title {
+  font-size: 26px;
+  margin: 0;
+  text-decoration: underline wavy var(--ac2) 3px;
+  text-underline-offset: 8px;
+}
+
+@media (max-width: 520px) {
+  .auth-brand { font-size: 30px; }
+  .auth-brand-logo { height: 44px; }
+  .auth-title { font-size: 22px; }
+  .auth-head { padding-top: 34px; }
 }
 
 .portal-row {

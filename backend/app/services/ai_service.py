@@ -1758,9 +1758,7 @@ async def recommend_courses_with_ai(
             "2. 'catalog_reasons': for each catalog course id a personal 1-sentence 'why' linking it to the wanted skills.\n"
             "3. 'suggested_courses': use web search to find up to 6 REAL, 100% FREE courses (NPTEL/SWAYAM, freeCodeCamp, Kaggle Learn, Microsoft Learn, "
             "Google Cloud Skills Boost, CS50, MIT OCW, etc.) that are available now or open for enrolment soon. Each needs the real course page URL copied from search results. "
-            "Give start_date (YYYY-MM-DD) ONLY if the page states an enrolment/start date, otherwise null. Never invent a course, URL or date. "
-            "STAY ON THE GOAL: every course must teach one of the skills listed above for this career goal, and skill_name must be exactly one of those skills. "
-            "Do not suggest general, trending or unrelated courses.\n"
+            "Give start_date (YYYY-MM-DD) ONLY if the page states an enrolment/start date, otherwise null. Never invent a course, URL or date.\n"
             "Return ONLY JSON: {\"ai_summary\": \"...\", \"catalog_reasons\": {\"<id>\": \"...\"}, \"suggested_courses\": [{\"title\": \"...\", \"platform\": \"...\", "
             "\"url\": \"https://...\", \"skill_name\": \"...\", \"level\": 1, \"duration_hours\": 10, \"is_free\": true, \"start_date\": null, \"why\": \"...\"}]}"
         )
@@ -1865,8 +1863,7 @@ async def recommend_projects_with_ai(
             f"Projects already on their list (do not repeat): {json.dumps(existing_titles)}.\n\n"
             f"Generate 4 resume-worthy project ideas for {goal_label}. They must be DIFFERENT in domain and size (one quick win under 15 hours, "
             "one medium, one ambitious), each directly practising the skills they still need, and each realistic for a student to finish and demo. "
-            "Be specific (real tech stack, real data source or API, concrete features), not generic. Plain text, no markdown symbols. "
-            "STAY ON THE GOAL: every project must be something a person in the target role would build, and skills_covered must use the skill names listed above.\n"
+            "Be specific (real tech stack, real data source or API, concrete features), not generic. Plain text, no markdown symbols.\n"
             "Return ONLY JSON: {\"projects\": [{\"title\": \"...\", \"description\": \"2-3 lines\", \"tech_stack\": [\"...\"], \"skills_covered\": [\"...\"], "
             "\"difficulty\": \"Beginner|Medium|Advanced\", \"estimated_hours\": 20, \"milestones\": [\"4-6 concrete steps\"], "
             "\"semester_guideline\": \"...\", \"why_it_fits\": \"...\", \"interview_tip\": \"what to show and say about it\"}]}"
@@ -1922,119 +1919,6 @@ async def recommend_projects_with_ai(
     if ai_used:
         _save_cache(db, key, "ai_projects", "English", h, result, model_used)
     return result
-
-
-def _strip_code_and_diagrams(text: str) -> str:
-    """The project guide gives ideas only: drop any code blocks, ASCII diagrams, tables and flowchart syntax."""
-    if not text:
-        return ""
-    text = re.sub(r"```.*?```", "", text, flags=re.S)
-    text = re.sub(r"```.*", "", text, flags=re.S)
-    keep = []
-    for line in text.splitlines():
-        l = line.strip()
-        if re.search(r"(-->|==>|\u2192\s*\u2192|\+[-=]{3,}\+|^\|.*\|.*\|$|^graph\s+(TD|LR)|^flowchart\b|^sequenceDiagram)", l):
-            continue
-        keep.append(line)
-    return _clean_readable_text("\n".join(keep))
-
-
-async def project_advisor_chat(
-    ai_enabled: bool,
-    pseudonym_id: str,
-    subject_name: str,
-    semester: int | None,
-    branch_name: str,
-    project: dict[str, Any],
-    question: str,
-    chat_history: list[dict[str, str]] | None = None,
-) -> dict[str, Any]:
-    """The one AI Project Guide for a student's Mini or Major Project.
-
-    It gives content guidance and ideas only, in short plain points. No code, no flowcharts or diagrams,
-    no long notes-style explanations."""
-    title = (project.get("title") or "").strip() or "Untitled Project Idea"
-    problem = (project.get("problem_statement") or "").strip()
-    desc = (project.get("description") or "").strip()
-    skills = [str(s).strip() for s in (project.get("skills") or []) if str(s).strip()]
-    milestones = [str(m).strip() for m in (project.get("milestones") or []) if str(m).strip()]
-
-    safe_ctx = sanitize_ai_payload({
-        "pseudonym_id": pseudonym_id,
-        "subject": subject_name,
-        "semester": semester,
-        "branch": branch_name,
-        "project": {
-            "title": title,
-            "problem_statement": problem,
-            "description": desc,
-            "skills": skills,
-            "milestones": milestones,
-        },
-        "recent_turns": (chat_history or [])[-8:],
-    })
-
-    if ai_enabled and not os.getenv("PYTEST_CURRENT_TEST"):
-        hist_txt = "\n".join(
-            f"Student: {t.get('question', '')}\nGuide: {t.get('answer', '')[:500]}"
-            for t in (chat_history or [])[-6:]
-        )
-        prompt = (
-            "You are the AI Project Guide for one college Mini/Major project. You give IDEAS and CONTENT GUIDANCE only.\n"
-            f"Subject: {subject_name} | Branch: {branch_name} | Sem: {semester or 'N/A'}\n"
-            f"Project Title: {title}\n"
-            + (f"Problem Statement: {problem}\n" if problem else "")
-            + (f"Description: {desc}\n" if desc else "")
-            + (f"Tech Stack / Skills: {', '.join(skills)}\n" if skills else "")
-            + (f"\nPrevious conversation:\n{hist_txt}\n" if hist_txt else "")
-            + f"\nStudent asks now: {question}\n\n"
-            "RULES:\n"
-            "- Answer exactly what was asked, directly, about THIS project. Do not explain textbook theory or write study notes.\n"
-            "- Give ideas: what to include, what to choose, what to focus on, what to mention in the report or viva.\n"
-            "- NEVER write code, pseudo-code, commands, SQL, JSON, flowcharts, diagrams, ASCII art, arrows chains or tables.\n"
-            "- Plain text only, no markdown symbols. 4 to 7 short points, one or two lines each.\n"
-            "- Be specific to the project (real feature ideas, data sources, evaluation ideas), not generic advice.\n"
-            "- Do not invent fake metrics or links. No closing question, no preamble."
-        )
-        raw, model_used = await _call_llm_rest(prompt, json_mode=False, temperature=0.4, max_output_tokens=900)
-        cleaned = _strip_code_and_diagrams(raw or "")
-        if cleaned:
-            return {
-                "answer": cleaned,
-                "ai_used": True,
-                "model_used": model_used,
-                "label": AI_LABEL,
-                "fallback_reason": "",
-            }
-
-    # Offline fallback: short idea-style guidance (still no code or diagrams)
-    q_l = question.lower()
-    bullets: list[str] = []
-    if any(k in q_l for k in ("problem", "statement", "scope", "idea", "improve", "refine")):
-        bullets.append(f"• Sharpen the problem statement of '{title}': say who faces the problem, what goes wrong today, and what improvement you will show (time saved, accuracy, fewer errors).")
-        bullets.append("• Fix a small version-1 scope you can finish and demo, and list extra features separately as future work.")
-    if any(k in q_l for k in ("arch", "stack", "tech", "schema", "database", "api", "design", "module")):
-        stack = ", ".join(skills[:4]) if skills else "tools you already know"
-        bullets.append(f"• Keep the technology simple: choose {stack} and justify each choice in one line in your report.")
-        bullets.append("• Split the project into 3 or 4 clear modules (users, main feature, data, reports) and give each module one owner and one demo output.")
-    if any(k in q_l for k in ("milestone", "plan", "week", "step", "roadmap", "task", "phase")):
-        bullets.append("• Plan in four phases: problem and requirements, design, core build, testing and report. Finish the core feature before adding extras.")
-    if any(k in q_l for k in ("viva", "risk", "test", "edge", "question", "eval")):
-        bullets.append("• For viva, be ready to explain why this problem matters, why you chose your approach, what could fail, and how you checked that it works.")
-    if not bullets:
-        bullets.append(f"• Next step for '{title}': pick the two most important user workflows and make them work end to end first.")
-        bullets.append("• Decide how you will judge success (accuracy, speed, or ease of use) and note it for your report.")
-    if problem:
-        bullets.append(f"• Check every feature against your problem statement: \"{problem[:120]}\".")
-
-    fallback_answer = f"Guide for {safe_ctx['project']['title']}:\n" + "\n".join(bullets)
-    return {
-        "answer": fallback_answer,
-        "ai_used": False,
-        "model_used": "offline-fallback",
-        "label": AI_LABEL,
-        "fallback_reason": _fallback_reason(ai_enabled),
-    }
 
 
 def get_last_ai_error() -> str:

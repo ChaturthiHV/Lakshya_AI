@@ -289,12 +289,10 @@ def build_day_layers(
     din_s = hhmm_to_min(r.get("dinner_time", "19:30"))
     din_e = din_s + int(r.get("dinner_mins", 45))
 
-    ft_s = hhmm_to_min(r.get("free_time_start") or "21:00")
-    ft_e = ft_s + int(r.get("free_time_mins") or 0)  # 0 (the default) = the student has not asked for a free-time block
-    if ft_s < din_e and din_s < ft_e:  # free time never sits on top of dinner
-        ft_s = din_e
     routine_saved = True if bare else bool(routine.get("saved", True))
     meal_ends: list[int] = []
+    ft_s = hhmm_to_min(r.get("free_time_start") or "21:00")
+    ft_e = ft_s + int(r.get("free_time_mins") or 0)  # 0 (the default) = the student has not asked for a free-time block
     routine_items = [
         (wake_m, min(wake_m + 10, bath_s), "Wake up"),
         (bath_s, bath_e, "Bath & get ready"),
@@ -302,7 +300,7 @@ def build_day_layers(
         (lunch_s, lunch_e, "Lunch"),
         (snk_s, snk_e, "Evening snacks"),
         (din_s, din_e, "Dinner"),
-        *([(ft_s, min(ft_e, sleep_m), "Free time")] if min(ft_e, sleep_m) > ft_s else []),
+        (ft_s, min(ft_e, sleep_m), "Free time"),
     ]
     # Until the student tells us their routine, nothing is invented: no meals, bath or commute blocks.
     for s, e, title in (routine_items if (routine_saved and not bare) else []):
@@ -326,11 +324,8 @@ def build_day_layers(
             elif etype in ("theory exam", "practical exam", "lab exam", "internal test"):
                 is_window = (ev.get("end_date") or ev["start_date"]) > ev["start_date"]
                 if not (is_window and target_date.weekday() == 6):
-                    # the student can stretch or shrink an exam block for one day (saved as event_windows in the day's overrides)
-                    win = (r.get("event_windows") or {}).get(str(ev.get("id") if ev.get("id") is not None else ev.get("title")))
-                    ex_s, ex_e = (int(win[0]), int(win[1])) if win and len(win) == 2 and 0 <= int(win[0]) < int(win[1]) <= 1440 else (540, 720)
-                    blocks.append(TimeBlock(ex_s, ex_e, f"{etype.title()}: {ev['title']}", "L5_calendar", {"event_id": ev.get("id"), "event_scope": ev.get("scope")}))
-                    fixed_intervals.append((ex_s, ex_e))
+                    blocks.append(TimeBlock(540, 720, f"{etype.title()}: {ev['title']}", "L5_calendar", {"event_id": ev.get("id"), "event_scope": ev.get("scope")}))
+                    fixed_intervals.append((540, 720))
 
     # Layer 3 & 4: Travel and Classes (only if not holiday and not weekend, unless special working day)
     special_working = any(
@@ -511,7 +506,8 @@ def _pack(
     break_minutes: int,
     min_block: int,
 ) -> dict[str, Any]:
-    """Place tasks one after another in the free slots, each in one piece, with a break between them."""
+    """Place tasks one after another in the free slots. A task that does not fit before a meal or class is split:
+    the rest continues in the next free slot (shown as "(cont.)") instead of being silently cut."""
     blocks: list[TimeBlock] = []
     placed: list[dict[str, Any]] = []
     unplaced: list[dict[str, Any]] = []
@@ -520,16 +516,53 @@ def _pack(
 
     for task in ordered:
         dur = int(task.get("duration_minutes", session_minutes))
-        # a task is never cut: it goes whole into the best-ranked slot that can hold it, or it is left for the student to move
-        j = next((j for j, (_, e) in enumerate(slots) if e - cur[j] >= dur), None)
-        if j is None or dur > usable_mins - used:
+        remaining = min(dur, max(0, usable_mins - used))
+        if remaining < min(min_block, dur):
             unplaced.append(task)
             continue
-        start, end_m = cur[j], cur[j] + dur
-        blocks.append(TimeBlock(start, end_m, task["title"], _task_layer(task), {"task": task}))
-        placed.append({**task, "start_time": min_to_hhmm(start), "end_time": min_to_hhmm(end_m), "duration_minutes": dur})
-        used += dur
-        cur[j] = end_m + break_minutes
+        # 1) keep a task in one piece: the best-ranked slot that can hold all of it
+        whole = next((j for j, (_, e) in enumerate(slots) if e - cur[j] >= remaining), None)
+        chunks: list[tuple[int, int]] = []
+        left = remaining
+        if whole is not None:
+            chunks.append((whole, remaining))
+            left = 0
+        else:
+            # 2) otherwise split across the best slots, never leaving a piece under 20-25 minutes
+            for j, (_, e) in enumerate(slots):
+                avail = e - cur[j]
+                if avail < max(min_block, 30):
+                    continue
+                chunk = min(left, avail)
+                if 0 < left - chunk < 20:
+                    chunk = left - 20
+                if chunk < min(left, min_block):
+                    continue
+                chunks.append((j, chunk))
+                left -= chunk
+                if left <= 0:
+                    break
+        if not chunks:
+            unplaced.append(task)
+            continue
+        chunks.sort(key=lambda c: slots[c[0]][0])
+        first_start: Optional[int] = None
+        last_end = 0
+        placed_total = 0
+        for j, chunk in chunks:
+            start = cur[j]
+            end_m = start + chunk
+            title = task["title"] if first_start is None else f"{task['title']} (cont.)"
+            blocks.append(TimeBlock(start, end_m, title, _task_layer(task), {"task": task}))
+            if first_start is None:
+                first_start = start
+            last_end = end_m
+            placed_total += chunk
+            used += chunk
+            cur[j] = end_m + break_minutes
+        placed.append({**task, "start_time": min_to_hhmm(first_start), "end_time": min_to_hhmm(last_end), "duration_minutes": placed_total})
+        if left > 0:  # part of it did not fit today
+            unplaced.append({**task, "duration_minutes": left})
     cursor = max(cur) if cur else 0
     return {"blocks": blocks, "placed": placed, "unplaced": unplaced, "used": used, "cursor": cursor}
 
@@ -568,13 +601,7 @@ def fill_free_slots_with_tasks(
         if t.get("fixed") and t.get("start_time") and t.get("end_time") and t.get("status") != "done":
             # the student put this task at an exact time: it stays there and every other task flows around it
             f_s, f_e = hhmm_to_min(t["start_time"]), hhmm_to_min(t["end_time"])
-            # ...unless sleep, a meal, a class or another fixed block now covers that time: then the whole task moves to free time
-            covered = any(
-                b.layer in ("L1_sleep", "L2_routine", "L3_travel", "L4_classes", "L5_calendar", "L6_life")
-                and not (b.meta or {}).get("non_blocking") and b.start_min < f_e and f_s < b.end_min
-                for b in day_info["fixed_blocks"]
-            )
-            if f_e > f_s and not covered:
+            if f_e > f_s:
                 blocks.append(TimeBlock(f_s, f_e, t["title"], _task_layer(t), {"task": t}))
                 placed_done.append({**t, "start_time": min_to_hhmm(f_s), "end_time": min_to_hhmm(f_e)})
                 done_iv.append((f_s, f_e))
@@ -818,11 +845,6 @@ def compute_time_budget_feasibility(
     if mode == "hours_per_week" and target_value > 0:
         weeks_needed = hours_needed / target_value
         estimated_days = max(1, int(round(weeks_needed * 7)))
-    elif mode == "hours_per_day" and target_value > 0:
-        estimated_days = max(1, int(-(-hours_needed // target_value)))
-        planned_at_daily_pace = round(days_count * target_value, 1)
-        if planned_at_daily_pace + 0.1 < hours_needed and status == "Feasible":
-            status = "Tight"
     else:
         estimated_days = days_count
 
@@ -830,24 +852,18 @@ def compute_time_budget_feasibility(
     if status != "Feasible":
         options = [
             "Extend the deadline (for soft targets)",
-            "Increase hours per day or use holidays and weekends",
+            "Add study hours or use holidays and weekends",
             "Reduce scope using minimum plan mode",
             "Drop a lower-priority target",
         ]
 
-    summary = (
-        f"Needs {hours_needed} h ({round(target_value, 1)} h/day across {days_count}d), you have {usable_hours} h available."
-        if mode == "hours_per_day" and target_value > 0
-        else f"Needs {hours_needed} h, you have {usable_hours} h available."
-    )
     return {
         "status": status,
         "hours_needed": hours_needed,
         "hours_available": usable_hours,
         "hours_per_day_needed": hours_per_day_needed,
-        "daily_hours": round(target_value, 2) if mode == "hours_per_day" else None,
         "estimated_days": estimated_days,
-        "summary": summary,
+        "summary": f"Needs {hours_needed} h, you have {usable_hours} h available.",
         "options": options,
     }
 

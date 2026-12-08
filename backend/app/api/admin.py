@@ -152,12 +152,18 @@ def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(g
     # Coverage to-do list (AD17, ACL4, ADP3)
     todo: list[dict[str, str]] = []
     subjects = db.query(Subject).filter(Subject.is_deleted == False).all()
+    mods_by_sub: dict[int, list] = {}
+    for m in db.query(Module).filter(Module.is_deleted == False).all():  # noqa: E712
+        mods_by_sub.setdefault(m.subject_id, []).append(m)
+    notes_by_sub: dict[int, set] = {}
+    for sid, mid in db.query(NoteResource.subject_id, NoteResource.module_id).filter(NoteResource.is_deleted == False).all():  # noqa: E712
+        notes_by_sub.setdefault(sid, set()).add(mid)
     for sub in subjects:
-        mods = db.query(Module).filter(Module.subject_id == sub.id, Module.is_deleted == False).all()
+        mods = mods_by_sub.get(sub.id, [])
         if not mods:
             todo.append({"type": "coverage", "message": f"{sub.name} ({sub.code}) has no modules yet"})
         else:
-            note_mod_ids = {n.module_id for n in db.query(NoteResource).filter(NoteResource.subject_id == sub.id, NoteResource.is_deleted == False).all()}
+            note_mod_ids = notes_by_sub.get(sub.id, set())
             missing_m = [m.module_number for m in mods if m.id not in note_mod_ids]
             if missing_m:
                 todo.append({"type": "notes", "message": f"{sub.name}: missing notes for module(s) {', '.join(map(str, missing_m))}"})

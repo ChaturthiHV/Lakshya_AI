@@ -169,8 +169,16 @@ export function AdminContentPage() {
 
   const load = async () => {
     if (!user || !['college_admin', 'super_admin'].includes(user.role)) return
-    setSubjects(await api('/api/admin/academic/subject-groups?include_deleted=true'))
-    setBranchList(await api('/api/admin/branches'))
+    try {
+      const [subs, brs] = await Promise.all([
+        api('/api/admin/academic/subject-groups?include_deleted=true'),
+        api('/api/admin/branches'),
+      ])
+      setSubjects(subs)
+      setBranchList(brs)
+    } catch (err) {
+      toast(err.message || 'Could not load subjects')
+    }
   }
 
   useEffect(() => {

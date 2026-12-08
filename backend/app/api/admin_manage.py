@@ -434,26 +434,43 @@ class GroupReq(BaseModel):
 _SHARED = ("code", "name", "semester", "credits", "description", "subject_type", "is_elective", "priority")
 
 
-def _group_out(db: Session, g: list[Subject]) -> dict:
-    primary = max(g, key=lambda x: (_content_score(db, x.id), -x.id))
-    br = {b.id: b.code for b in db.query(Branch).all()}
+def _content_counts(db: Session, subject_ids: list[int]) -> dict[int, tuple[int, int, int]]:
+    """(modules, notes, resources) per subject in 3 grouped queries instead of 3 per subject."""
+    out = {sid: [0, 0, 0] for sid in subject_ids}
+    if not subject_ids:
+        return {}
+    for i, model in enumerate((Module, NoteResource, SubjectResource)):
+        rows = (db.query(model.subject_id, func.count(model.id))
+                .filter(model.subject_id.in_(subject_ids), model.is_deleted == False)  # noqa: E712
+                .group_by(model.subject_id).all())
+        for sid, n in rows:
+            out[sid][i] = n
+    return {k: tuple(v) for k, v in out.items()}
+
+
+def _group_out(db: Session, g: list[Subject], counts: dict | None = None, br: dict | None = None) -> dict:
+    counts = counts if counts is not None else _content_counts(db, [x.id for x in g])
+    br = br if br is not None else {b.id: b.code for b in db.query(Branch).all()}
+    primary = max(g, key=lambda x: (sum(counts.get(x.id, (0, 0, 0))), -x.id))
     pid = primary.id
+    mods, notes, res = counts.get(pid, (0, 0, 0))
     return {
         "id": pid, "ids": [x.id for x in g], "code": primary.code, "name": primary.name, "semester": primary.semester,
         "credits": primary.credits, "description": primary.description, "subject_type": primary.subject_type,
         "is_elective": primary.is_elective, "priority": primary.priority, "status": primary.status,
         "is_deleted": primary.is_deleted,
         "branches": [{"subject_id": x.id, "branch_id": x.branch_id, "code": br.get(x.branch_id, "?")} for x in g],
-        "modules": db.query(Module).filter(Module.subject_id == pid, Module.is_deleted == False).count(),  # noqa: E712
-        "notes": db.query(NoteResource).filter(NoteResource.subject_id == pid, NoteResource.is_deleted == False).count(),  # noqa: E712
-        "resources": db.query(SubjectResource).filter(SubjectResource.subject_id == pid, SubjectResource.is_deleted == False).count(),  # noqa: E712
+        "modules": mods, "notes": notes, "resources": res,
     }
 
 
 @router.get("/academic/subject-groups")
 def list_subject_groups(include_deleted: bool = False, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     """Every subject once (by code), with the branches that share it."""
-    return [_group_out(db, g) for g in _groups(db, include_deleted)]
+    groups = _groups(db, include_deleted)
+    counts = _content_counts(db, [x.id for g in groups for x in g])
+    br = {b.id: b.code for b in db.query(Branch).all()}
+    return [_group_out(db, g, counts, br) for g in groups]
 
 
 @router.post("/academic/subject-groups")

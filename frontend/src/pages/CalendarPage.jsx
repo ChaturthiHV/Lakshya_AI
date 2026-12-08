@@ -76,12 +76,46 @@ const daysText = (n) => (n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `in ${n} day
 export function CalendarPage() {
   const { user, toast } = useApp()
   const [calData, setCalData] = useState(null)
+  const [filterType, setFilterType] = useState('all')
   const [form, setForm] = useState({ title: '', event_type: 'other', start_date: '', end_date: '', subject_code: '' })
   const [review, setReview] = useState(null) // { rows, window, window_note, dropped_before_commencement }
   const [picked, setPicked] = useState({})
   const [uploading, setUploading] = useState(false)
   const [editing, setEditing] = useState(null) // saved event being edited
   const [showAll, setShowAll] = useState(false)
+  const [advisor, setAdvisor] = useState(null)
+  const [advisorBusy, setAdvisorBusy] = useState(false)
+  const [applyingId, setApplyingId] = useState('')
+
+  const loadAdvisor = async (force = false) => {
+    setAdvisorBusy(true)
+    try {
+      const res = await api('/api/student/planning/calendar/ai-suggestions', { method: force ? 'POST' : 'GET' })
+      setAdvisor(res)
+    } catch {
+      /* optional advisor */
+    } finally {
+      setAdvisorBusy(false)
+    }
+  }
+
+  const applySuggestion = async (s) => {
+    if (!s.action_type) return
+    setApplyingId(s.id)
+    try {
+      const res = await api('/api/student/planning/calendar/ai-suggestions/apply', {
+        method: 'POST',
+        body: { action_type: s.action_type, action_payload: s.action_payload || {} },
+      })
+      toast(res.note || 'Suggestion applied!')
+      await Promise.all([load(), loadAdvisor(false)])
+    } catch (err) {
+      toast(err.message)
+    } finally {
+      setApplyingId('')
+    }
+  }
+
   const load = async () => {
     if (!user) return
     setCalData(await api('/api/student/planning/calendar'))
@@ -89,11 +123,12 @@ export function CalendarPage() {
 
   useEffect(() => {
     load()
+    if (user) loadAdvisor(false)
   }, [user])
 
   const events = useMemo(() => {
     if (!calData) return []
-    const base = [
+    const combined = [
       ...calData.events.map((e) => ({
         id: e.id,
         scope: e.scope,
@@ -104,9 +139,6 @@ export function CalendarPage() {
         allDay: true,
       })),
       ...calData.drives.map((d) => ({ title: d.title, type: 'drive', start: toDate(d.start_date), end: toDate(d.end_date), allDay: true })),
-    ]
-    return [
-      ...base,
       ...calData.tasks.map((t) => ({
         title: `Study: ${t.title}`,
         type: 'study',
@@ -115,7 +147,11 @@ export function CalendarPage() {
         allDay: true,
       })),
     ]
-  }, [calData])
+    if (filterType === 'academic') return combined.filter((x) => IMPORTANT.includes(x.type))
+    if (filterType === 'career') return combined.filter((x) => x.type === 'drive')
+    if (filterType === 'study') return combined.filter((x) => x.type === 'study')
+    return combined
+  }, [calData, filterType])
 
   // Class period (commencement -> last working day) from the saved calendar
   const period = useMemo(() => {
@@ -302,9 +338,20 @@ export function CalendarPage() {
 
       {/* 2. Calendar + side column */}
       <div className="grid xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)] gap-6 items-start">
-        <div className="card grid gap-4 xl:sticky xl:top-4 self-start">
+        <div className="card grid gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="mb-0">Calendar</h3>
+            <div className="tabs mb-0">
+              {[
+                ['all', 'All'],
+                ['academic', 'Academic'],
+                ['career', 'Drives'],
+                ['study', 'Study plan'],
+              ].map(([k, lbl]) => (
+                <button key={k} type="button" className={filterType === k ? 'on' : ''} onClick={() => setFilterType(k)}>
+                  {lbl}
+                </button>
+              ))}
+            </div>
             <a className="btn s g" href="/api/student/planning/calendar/export.ics" target="_blank" rel="noreferrer">
               Export .ics
             </a>
@@ -314,9 +361,8 @@ export function CalendarPage() {
           <Calendar
             localizer={localizer}
             events={events}
-            views={['month']}
-            defaultView="month"
-            style={{ height: 'min(700px, calc(100vh - 240px))', minHeight: 520 }}
+            views={['month', 'week']}
+            style={{ height: 700 }}
             popup
             showAllEvents={false}
             dayLayoutAlgorithm="no-overlap"
@@ -327,8 +373,6 @@ export function CalendarPage() {
                 border: 'none',
                 fontWeight: 600,
                 fontSize: 12,
-                opacity: e.done ? 0.55 : 1,
-                textDecoration: e.done ? 'line-through' : 'none',
               },
             })}
             onSelectEvent={openEdit}
@@ -346,6 +390,53 @@ export function CalendarPage() {
         </div>
 
         <div className="grid gap-6">
+          <div className="card grid gap-3" style={{ borderLeft: '6px solid var(--ac)' }}>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="mb-0">AI Calendar Advisor</h3>
+                <small className="mut">Analyzes your exams, weak subjects, drives, sleep, commute & overload</small>
+              </div>
+              <button type="button" className="btn s g" disabled={advisorBusy} onClick={() => loadAdvisor(true)}>
+                {advisorBusy ? 'Checking...' : 'Refresh'}
+              </button>
+            </div>
+            {!advisor ? (
+              <small className="mut">{advisorBusy ? 'Scanning your calendar and workload...' : 'Tap Refresh to get personalized calendar suggestions.'}</small>
+            ) : (
+              <>
+                <p className="text-sm mb-0">{advisor.summary}</p>
+                {(advisor.problems || []).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {advisor.problems.map((p) => (
+                      <span key={p.id} className={`clean-chip ${p.severity === 'high' ? 'bad' : p.severity === 'medium' ? 'warn' : ''}`} title={p.detail}>
+                        {p.title}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="grid gap-2">
+                  {(advisor.suggestions || []).map((s) => (
+                    <div key={s.id} className="p-2.5 rounded-xl border-2 border-[var(--ln)] bg-[var(--pa)] grid gap-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <b className="text-sm">{s.title}</b>
+                        <span className={`clean-chip ${s.severity === 'high' ? 'bad' : s.severity === 'medium' ? 'warn' : 'ok'}`}>{s.category}</span>
+                      </div>
+                      <small className="mut">{s.reason}</small>
+                      {s.action_type && (
+                        <div>
+                          <button type="button" className="btn s" disabled={applyingId === s.id} onClick={() => applySuggestion(s)}>
+                            {applyingId === s.id ? 'Applying...' : s.action_label || 'Apply suggestion'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <small className="mut">{advisor.label}</small>
+              </>
+            )}
+          </div>
+
           <div className="card grid gap-2">
             <h3 className="mb-0">Coming up</h3>
             {!upcoming.length && (

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
+import logoMark from '../assets/logo-mark.png'
 
 const BRANCH_LABELS = {
   CSE: 'CSE',
@@ -653,15 +654,15 @@ export function AuthPage() {
   return (
     <div className="min-h-screen">
       <div className="auth-shell">
-        <div className="top">
-          <div className="logo" style={{ padding: 0 }}>
-            <i />
-            Lakshya AI
-          </div>
-          <h1>{portal === 'admin' ? 'Admin' : 'Student'} {MODE_TITLE[mode]}</h1>
-          <button type="button" className="pill" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+        <div className="auth-head">
+          <button type="button" className="pill auth-theme" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
             {theme === 'dark' ? 'Light' : 'Dark'}
           </button>
+          <div className="auth-brand">
+            <img src={logoMark} alt="" className="auth-brand-logo" />
+            <span>Lakshya AI</span>
+          </div>
+          <h1 className="auth-title">{portal === 'admin' ? 'Admin' : 'Student'} {MODE_TITLE[mode]}</h1>
         </div>
 
         {/* One row, 2 columns: Student and Admin */}

@@ -50,15 +50,17 @@ function AppInner() {
   const [copMsgs, setCopMsgs] = useState([{ who: 'ai', text: 'Ask me what to study today. I answer from your saved plan (pseudonym ID only).' }])
   const [copInput, setCopInput] = useState('')
 
+  const isAdminAccount = ['college_admin', 'super_admin'].includes(user?.role)
+
   useEffect(() => {
-    if (!user) return
+    if (!user || isAdminAccount) return // admins have no student profile: these are student-only endpoints (would 404)
     api('/api/student/planning/dashboard')
       .then((d) => setNotices(d.notices || []))
       .catch(() => {})
-  }, [user, pathname])
+  }, [user, pathname, isAdminAccount])
 
   useEffect(() => {
-    if (!user) return
+    if (!user || isAdminAccount) return
     api('/api/student/planning/copilot/history?limit=15')
       .then((rows) => {
         if (Array.isArray(rows) && rows.length) {
@@ -71,7 +73,7 @@ function AppInner() {
         }
       })
       .catch(() => {})
-  }, [user])
+  }, [user, isAdminAccount])
 
   const askCopilot = async (qText) => {
     const q = (qText || copInput).trim()
@@ -178,7 +180,12 @@ function AppInner() {
             </form>
           </div>
         )}
-        <button type="button" aria-label="Open copilot" onClick={() => setCopOpen(!copOpen)}>
+        <button
+          type="button"
+          aria-label="Open StudyDesk"
+          title="Open StudyDesk"
+          onClick={() => window.open('https://studydesksd.vercel.app', '_blank', 'noopener,noreferrer')}
+        >
           <Icon name="sparkles" size={20} />
         </button>
       </div>

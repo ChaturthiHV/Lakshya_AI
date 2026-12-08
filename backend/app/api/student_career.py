@@ -870,8 +870,6 @@ def list_on_campus_drives(user: User = Depends(get_current_user), db: Session = 
     drives = q.all()
     regs = {r.drive_id for r in db.query(StudentDriveRegistration).filter(StudentDriveRegistration.user_id == user.id).all()}
 
-    my_goals = _selected_goal_ids(prof)
-    goal_skill_ids = _goal_skill_ids_of(db, my_goals)
     drive_cards = []
     goal_match_count = 0
     pkg_match_count = 0
@@ -880,10 +878,6 @@ def list_on_campus_drives(user: User = Depends(get_current_user), db: Session = 
     for d in drives:
         groups, unmapped = _drive_requirements(d, skill_list)
         gap = compute_requirement_gap(groups, skills_by_id, effective, edges, status_by_skill=status_by_skill, unmapped=unmapped)
-        if my_goals:  # only drives for the student's career goal: the drive is tied to it, or it asks for skills the goal needs
-            needs = {sid for g in groups for sid in g["skill_ids"]}
-            if not ((d.goal_id and d.goal_id in my_goals) or (needs & goal_skill_ids)):
-                continue
         d_left = days_until(d.drive_date)
 
         eligible = True
@@ -928,13 +922,13 @@ def list_on_campus_drives(user: User = Depends(get_current_user), db: Session = 
         })
 
     summary_text = (
-        f"{goal_match_count} of {len(drive_cards)} drives match your goal, "
+        f"{goal_match_count} of {len(drives)} drives match your goal, "
         f"{pkg_match_count} meet your target package, and you are eligible for {eligible_count}."
     )
 
     return {
         "campus_fit": {
-            "total_drives": len(drive_cards),
+            "total_drives": len(drives),
             "goal_matches": goal_match_count,
             "package_matches": pkg_match_count,
             "eligible_count": eligible_count,
@@ -988,7 +982,6 @@ def list_off_campus_openings(goal_id: Optional[int] = None, user: User = Depends
         OffCampusOpening.is_deleted == False, OffCampusOpening.status == "Published"
     ).all()
     out = []
-    goal_skill_ids = _goal_skill_ids_of(db, goal_ids)
     for o in rows:
         if o.goal_id and goal_ids and o.goal_id not in goal_ids:
             continue  # tied to a different goal
@@ -1001,8 +994,6 @@ def list_off_campus_openings(goal_id: Optional[int] = None, user: User = Depends
         if not groups:  # posting lists no skills: use ids extracted from it, else match its text
             ids = o.extracted_skill_ids or extract_skills_with_rapidfuzz(o.description + " " + o.title, skill_list)["matched_skill_ids"]
             groups = _singleton_groups(list(ids), skills_by_id)
-        if goal_ids and not (o.goal_id and o.goal_id in goal_ids) and not ({sid for g in groups for sid in g["skill_ids"]} & goal_skill_ids):
-            continue  # not tied to the goal and asks for none of its skills
         gap = compute_requirement_gap(groups, skills_by_id, effective, edges, status_by_skill=status_by_skill, unmapped=resolved["unmapped"])
         created = o.created_at if o.created_at.tzinfo else o.created_at.replace(tzinfo=timezone.utc)
         out.append({
@@ -1085,13 +1076,6 @@ class CustomCoursePlanReq(BaseModel):
     title: str = Field(min_length=2, max_length=200)
     duration_hours: float = 10.0
     weeks: int = Field(default=3, ge=1, le=12)
-
-
-def _goal_skill_ids_of(db: Session, goal_ids: list[int]) -> set[int]:
-    """Every skill the student's career goal(s) need: the one list that courses, projects and jobs are matched against."""
-    if not goal_ids:
-        return set()
-    return {r.skill_id for r in db.query(GoalSkillReq).filter(GoalSkillReq.goal_id.in_(goal_ids), GoalSkillReq.is_deleted == False).all()}  # noqa: E712
 
 
 def _goal_scope_and_skills(
@@ -1288,13 +1272,6 @@ async def suggest_top_courses(
             "is_upcoming": is_up,
         })
 
-    # A course must teach a skill the career goal needs. Nothing outside the goal is shown, and an AI-suggested course
-    # is kept only when the skill it teaches is one of the goal's skills.
-    goal_skill_names_l = {str(g["name"]).strip().lower() for g in scope["goal_skills"]}
-    if goal_skill_names_l:
-        scored = [c for c in scored if c["matches_gap"]]
-        extra_courses = [c for c in extra_courses if str(c.get("skill_name", "")).strip().lower() in goal_skill_names_l]
-
     # Merge, enforce FREE-only, deduplicate by title, and strictly cap at 10 courses total
     merged = sorted(scored + extra_courses, key=lambda x: (-x["score"], x["duration_hours"]))
     deduped: list[dict] = []
@@ -1421,9 +1398,9 @@ async def recommend_projects(
     for p in projects:
         sids = p.skill_ids or []
         role_match = (not scope["active_goal_ids"]) or (p.goal_id in scope["active_goal_ids"])
-        skill_hits = [sid for sid in sids if sid in scope["target_skill_ids"] or sid in scope["goal_skill_ids"]]
-        if scope["active_goal_ids"] and not role_match and not skill_hits:
-            continue  # a project that neither belongs to the goal nor builds one of its skills is not shown
+        skill_hits = [sid for sid in sids if sid in scope["target_skill_ids"]]
+        if scope["active_goal_id"] and not role_match and not skill_hits:
+            continue
         gap_hits = [sid for sid in sids if effective.get(sid, 0) < KNOWN_LEVEL_THRESHOLD]
         existing_out.append({
             "id": p.id,
@@ -1462,9 +1439,6 @@ async def recommend_projects(
         projects_fingerprint=projects_fingerprint,
     )
     merged = rec.get("projects", existing_out)
-    goal_names_l = {str(g["name"]).strip().lower() for g in scope["goal_skills"]}
-    if goal_names_l:  # AI-made projects must build at least one skill of the goal
-        merged = [m for m in merged if not m.get("ai_generated") or not m.get("skills_covered") or any(str(x).strip().lower() in goal_names_l for x in m["skills_covered"])]
 
     if refresh or not db.query(AIInteractionHistory).filter(
         AIInteractionHistory.user_id == user.id, AIInteractionHistory.feature == "projects"
@@ -1478,7 +1452,7 @@ async def recommend_projects(
                 prompt_text=f"Goal: {', '.join(scope['goal_names']) or 'General'} | Skills: {', '.join(scope['target_skill_names'])}",
                 response_text=summary_lines,
                 response_json=merged[:5],
-                source="AI Project Guide",
+                source="AI Project Mentor",
                 ai_used=bool(rec.get("ai_used", False)),
             )
         )
