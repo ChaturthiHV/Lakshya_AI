@@ -2024,27 +2024,32 @@ def _late_bedtime_min(db: Session, user: User, d: date) -> int:
     events = _all_calendar_events(db, user.id, _get_profile(db, user))
     row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == d.isoformat()).first()
     r = _routine_dict(db, user.id, routine_kind_for(d, events))
+    # 1. Explicit per-day override for d always wins
     if row and (row.overrides or {}).get("sleep_time"):
         merged = {**r, **row.overrides}
         sleep, wake = _hm(str(merged.get("sleep_time", "22:30"))), _hm(str(merged.get("wake_time", "06:30")))
         return sleep if 0 < sleep < 240 and sleep < wake else 0
-    if r.get("saved"):
-        merged = {**r, **(row.overrides if row else {})}
-        sleep, wake = _hm(str(merged.get("sleep_time", "22:30"))), _hm(str(merged.get("wake_time", "06:30")))
-        if 0 < sleep < 240 and sleep < wake:
-            return sleep
-        return 0
-    # Fallback: if d's routine kind (e.g. weekend) wasn't saved yet, check yesterday's bedtime (e.g. college night -> Saturday morning 00:30 AM)
+
+    # 2. The night ending on `d` morning belongs to yesterday (`prev`), e.g. Friday late night (`college_day` 00:30) -> Saturday 00:00-00:30
     prev = d - timedelta(days=1)
     prev_row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == prev.isoformat()).first()
     prev_r = _routine_dict(db, user.id, routine_kind_for(prev, events))
     if prev_row and (prev_row.overrides or {}).get("sleep_time"):
         merged = {**prev_r, **prev_row.overrides}
         sleep, wake = _hm(str(merged.get("sleep_time", "22:30"))), _hm(str(merged.get("wake_time", "06:30")))
-        return sleep if 0 < sleep < 240 and sleep < wake else 0
+        if 0 < sleep < 240 and sleep < wake:
+            return sleep
     if prev_r.get("saved"):
         sleep, wake = _hm(str(prev_r.get("sleep_time", "22:30"))), _hm(str(prev_r.get("wake_time", "06:30")))
-        return sleep if 0 < sleep < 240 and sleep < wake else 0
+        if 0 < sleep < 240 and sleep < wake:
+            return sleep
+
+    # 3. Fallback to d's own routine profile
+    if r.get("saved"):
+        merged = {**r, **(row.overrides if row else {})}
+        sleep, wake = _hm(str(merged.get("sleep_time", "22:30"))), _hm(str(merged.get("wake_time", "06:30")))
+        if 0 < sleep < 240 and sleep < wake:
+            return sleep
     return 0
 
 

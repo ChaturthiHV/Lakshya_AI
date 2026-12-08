@@ -236,7 +236,7 @@ def clear_history(
 
 # ---------------------------------------------------------------- Starred items
 
-STAR_TYPES = {"doubt", "quiz_question", "flashcard"}
+STAR_TYPES = {"doubt", "quiz_question", "flashcard", "course", "project"}
 
 
 class StarToggleReq(BaseModel):
@@ -304,7 +304,7 @@ def toggle_starred(
 ):
     """Star the item if it is not starred yet, otherwise un-star it."""
     if req.item_type not in STAR_TYPES:
-        raise HTTPException(status_code=422, detail="item_type must be doubt, quiz_question or flashcard")
+        raise HTTPException(status_code=422, detail="item_type must be doubt, quiz_question, flashcard, course or project")
     existing = db.query(StarredItem).filter(
         StarredItem.user_id == user.id, StarredItem.ref_key == req.ref_key
     ).first()

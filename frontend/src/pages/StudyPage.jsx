@@ -1,4 +1,4 @@
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
@@ -6,7 +6,7 @@ import { QuizRunner } from '../components/QuizRunner'
 import { ChapterHistory } from '../components/ChapterHistory'
 import { StarButton } from '../components/StarButton'
 import { StarredPanel } from '../components/StarredPanel'
-import { AIBox, AIStatus, Bar, Empty, ExplainCard, Icon, Modal } from '../ui'
+import { AIBox, AIStatus, Bar, CleanText, Empty, ExplainCard, Icon, Modal } from '../ui'
 
 const CARD_TYPE_LABEL = {
   qa: 'Question',
@@ -50,6 +50,7 @@ const CHAPTER_TABS = [
 export function StudyPage() {
   const { user, toast } = useApp()
   const location = useLocation()
+  const navigate = useNavigate()
   const [subjects, setSubjects] = useState([])
   const [detail, setDetail] = useState(null)
   const [activeModIdx, setActiveModIdx] = useState(0)
@@ -95,6 +96,14 @@ export function StudyPage() {
   const [histBusy, setHistBusy] = useState(false)
   const [scanInfo, setScanInfo] = useState(null) // question papers scanned ahead of time
 
+  // Custom Mini/Major project details + continuous AI mentor chat
+  const [projEditOpen, setProjEditOpen] = useState(false)
+  const [projForm, setProjForm] = useState({ title: '', problem_statement: '', description: '', skills: '' })
+  const [projSaving, setProjSaving] = useState(false)
+  const [projChat, setProjChat] = useState([])
+  const [projMsg, setProjMsg] = useState('')
+  const [projChatBusy, setProjChatBusy] = useState(false)
+
   const load = async () => {
     if (!user) return
     const rows = await api('/api/student/academic/subjects')
@@ -108,6 +117,14 @@ export function StudyPage() {
   const openSubject = async (id, keepModIdx = false) => {
     const d = await api(`/api/student/academic/subjects/${id}`)
     setDetail(d)
+    setProjChat(Array.isArray(d.project_chat) ? d.project_chat : [])
+    const cp = d.connected_project
+    setProjForm({
+      title: cp?.title || '',
+      problem_statement: cp?.problem_statement || '',
+      description: cp?.description || '',
+      skills: Array.isArray(cp?.skills) ? cp.skills.join(', ') : '',
+    })
     setScanInfo(null)
     if (d.question_bank_available) {
       api(`/api/student/academic/ai/scan-papers/${d.id}`).then(setScanInfo).catch(() => {}) // warm up so the mock paper is instant
@@ -115,6 +132,8 @@ export function StudyPage() {
     if (!keepModIdx) {
       setInChapter(false)
       setSubTab(d.modules?.length ? 'chapters' : 'resources')
+      setProjEditOpen(false)
+      setProjMsg('')
       setResOut(null)
       setSubjectTopic('')
       setActiveModIdx(0)
@@ -166,6 +185,89 @@ export function StudyPage() {
       })
       .catch((ex) => toast(ex.message))
   }, [user, location.key])
+
+  const disconnectProject = async () => {
+    if (!detail) return
+    try {
+      await api(`/api/student/academic/subjects/${detail.id}/connect-project`, { method: 'DELETE' })
+      toast('Disconnected project from this subject.')
+      setProjEditOpen(false)
+      openSubject(detail.id, true)
+      load()
+    } catch (ex) {
+      toast(ex.message)
+    }
+  }
+
+  const saveCustomProject = async (e) => {
+    e.preventDefault()
+    if (!detail || !projForm.title.trim()) return
+    setProjSaving(true)
+    try {
+      const skillsArr = projForm.skills.split(',').map((s) => s.trim()).filter(Boolean)
+      const cp = detail.connected_project
+      await api(`/api/student/academic/subjects/${detail.id}/connect-project`, {
+        method: 'POST',
+        body: {
+          title: projForm.title.trim(),
+          problem_statement: projForm.problem_statement.trim(),
+          description: projForm.description.trim(),
+          skills: skillsArr.length ? skillsArr : (cp?.skills || []),
+          provider: cp?.provider || 'Custom Idea',
+          url: cp?.url || '',
+          level: cp?.level || '',
+          duration: cp?.duration || '',
+          hours: cp?.hours || 0,
+          milestones: cp?.milestones || [],
+          custom: !cp || cp.custom,
+        },
+      })
+      toast('Project details saved!')
+      setProjEditOpen(false)
+      openSubject(detail.id, true)
+      load()
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setProjSaving(false)
+    }
+  }
+
+  const sendProjectChat = async (questionText) => {
+    const msg = (questionText ?? projMsg).trim()
+    if (!detail || msg.length < 2) return
+    setProjChatBusy(true)
+    try {
+      const skillsArr = projForm.skills.split(',').map((s) => s.trim()).filter(Boolean)
+      const res = await api(`/api/student/academic/subjects/${detail.id}/project-chat`, {
+        method: 'POST',
+        body: {
+          message: msg,
+          title: projForm.title.trim() || detail.connected_project?.title || '',
+          problem_statement: projForm.problem_statement.trim() || detail.connected_project?.problem_statement || '',
+          description: projForm.description.trim() || detail.connected_project?.description || '',
+          skills: skillsArr.length ? skillsArr : (detail.connected_project?.skills || []),
+        },
+      })
+      setProjChat(res.history || [])
+      if (!questionText) setProjMsg('')
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setProjChatBusy(false)
+    }
+  }
+
+  const clearProjectChat = async () => {
+    if (!detail || !window.confirm('Clear this project AI mentor chat history?')) return
+    try {
+      await api(`/api/student/academic/subjects/${detail.id}/project-chat`, { method: 'DELETE' })
+      setProjChat([])
+      toast('Project chat history cleared.')
+    } catch (ex) {
+      toast(ex.message)
+    }
+  }
 
   const toggleMod = async (mod) => {
     await api(`/api/student/academic/subjects/${detail.id}/modules/toggle`, {
@@ -1106,6 +1208,214 @@ export function StudyPage() {
         {/* Additional resources of the whole subject: the main place to learn labs, projects, internships and NSS/Yoga */}
         {!inChapter && subTab === 'resources' && (
           <div className="grid gap-4">
+            {detail.is_project_subject && (
+              <>
+              <div className="card grid gap-3" style={{ borderLeft: '6px solid var(--ok)' }}>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <span className="clean-chip ok font-semibold">
+                      {detail.project_kind === 'mini' ? 'Mini Project' : 'Major Project'} · Semester {detail.semester || ''}
+                    </span>
+                    <h3 className="mb-0 mt-1">
+                      {detail.connected_project ? detail.connected_project.title : `Your ${detail.name} Idea`}
+                    </h3>
+                    {detail.connected_project && (
+                      <small className="mut">
+                        {[detail.connected_project.provider, detail.connected_project.level, detail.connected_project.duration].filter(Boolean).join(' · ')}
+                      </small>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className="btn s g" onClick={() => setProjEditOpen((v) => !v)}>
+                      {detail.connected_project ? (projEditOpen ? 'Close editor' : 'Edit title / problem statement / description') : (projEditOpen ? 'Hide form' : 'Write your own project')}
+                    </button>
+                    <button type="button" className="btn s g" onClick={() => navigate('/projects')}>
+                      {detail.connected_project ? 'Change from Projects' : 'Browse Projects →'}
+                    </button>
+                    {detail.connected_project && (
+                      <button type="button" className="btn s g" onClick={disconnectProject}>
+                        Disconnect
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {(!detail.connected_project || projEditOpen) && (
+                  <form className="grid gap-2.5 p-3 rounded-xl border border-[var(--bd)] bg-[var(--bg)]" onSubmit={saveCustomProject}>
+                    <b className="text-sm">{detail.connected_project ? 'Edit your project details' : 'Did not choose a catalog project? Add your own project title, problem statement & description'}</b>
+                    <label className="grid gap-1 text-xs font-semibold">
+                      Project title *
+                      <input
+                        type="text"
+                        required
+                        placeholder="e.g. Smart Campus Attendance & Energy Monitor"
+                        value={projForm.title}
+                        onChange={(e) => setProjForm({ ...projForm, title: e.target.value })}
+                      />
+                    </label>
+                    <label className="grid gap-1 text-xs font-semibold">
+                      Problem statement
+                      <textarea
+                        rows={2}
+                        placeholder="What exact problem are you solving, who faces it, and why does it matter?"
+                        value={projForm.problem_statement}
+                        onChange={(e) => setProjForm({ ...projForm, problem_statement: e.target.value })}
+                      />
+                    </label>
+                    <label className="grid gap-1 text-xs font-semibold">
+                      Description &amp; scope
+                      <textarea
+                        rows={3}
+                        placeholder="Describe key features, modules, users, and expected outcome..."
+                        value={projForm.description}
+                        onChange={(e) => setProjForm({ ...projForm, description: e.target.value })}
+                      />
+                    </label>
+                    <label className="grid gap-1 text-xs font-semibold">
+                      Tech stack / Skills (comma-separated, optional)
+                      <input
+                        type="text"
+                        placeholder="e.g. Python, FastAPI, React, SQL"
+                        value={projForm.skills}
+                        onChange={(e) => setProjForm({ ...projForm, skills: e.target.value })}
+                      />
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="submit" className="btn s" disabled={projSaving}>
+                        {projSaving ? 'Saving...' : `Save project to ${detail.name}`}
+                      </button>
+                      {detail.connected_project && (
+                        <button type="button" className="btn s g" onClick={() => setProjEditOpen(false)}>
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
+
+                {detail.connected_project && !projEditOpen && (
+                  <>
+                    {detail.connected_project.problem_statement && (
+                      <div className="p-2.5 rounded-xl border border-[var(--bd)] bg-[var(--bg)] text-sm">
+                        <small className="font-bold uppercase tracking-wide mut block">Problem Statement</small>
+                        <p className="mb-0 mt-1">{detail.connected_project.problem_statement}</p>
+                      </div>
+                    )}
+                    {detail.connected_project.description && (
+                      <div className="text-sm">
+                        <small className="font-bold uppercase tracking-wide mut block">Description</small>
+                        <p className="mb-0 mt-0.5">{detail.connected_project.description}</p>
+                      </div>
+                    )}
+                    {detail.connected_project.skills?.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 items-center">
+                        <span className="text-xs font-bold mut">Tech stack / Skills:</span>
+                        {detail.connected_project.skills.map((sk) => (
+                          <span key={sk} className="clean-chip">{sk}</span>
+                        ))}
+                      </div>
+                    )}
+                    {detail.connected_project.milestones?.length > 0 && (
+                      <div className="grid gap-1 p-2.5 rounded-xl border border-[var(--ln)] bg-[var(--pa)] text-xs">
+                        <b className="uppercase tracking-wide mut">Project stages / milestones</b>
+                        {detail.connected_project.milestones.map((ms, idx) => (
+                          <div key={idx}>
+                            {idx + 1}. {ms}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      {/^https?:/.test(detail.connected_project.url || '') && (
+                        <a className="btn s" href={detail.connected_project.url} target="_blank" rel="noopener noreferrer">
+                          Open project guide ↗
+                        </a>
+                      )}
+                      <button type="button" className="btn s g" onClick={() => navigate('/day')}>
+                        Open Daily Plan →
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Continuous AI Mentor Chat with persistent chat history */}
+              <div className="card grid gap-3" style={{ borderLeft: '6px solid var(--ac)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="mb-0">AI Project Mentor Chat</h3>
+                    <small className="mut">
+                      Ask continuously for architecture, problem-statement improvements, tech stack, milestones, or viva prep — your conversation history stays saved here.
+                    </small>
+                  </div>
+                  {projChat.length > 0 && (
+                    <button type="button" className="btn s g" onClick={clearProjectChat}>
+                      Clear chat
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'Improve my problem statement & scope',
+                    'Suggest system architecture, DB schema & APIs',
+                    'Break this project into weekly milestones',
+                    'What edge cases & viva questions should I prepare?',
+                  ].map((promptTxt) => (
+                    <button
+                      key={promptTxt}
+                      type="button"
+                      className="branch-pill"
+                      disabled={projChatBusy}
+                      onClick={() => sendProjectChat(promptTxt)}
+                    >
+                      <Icon name="sparkles" /> {promptTxt}
+                    </button>
+                  ))}
+                </div>
+
+                {projChat.length > 0 ? (
+                  <div className="grid gap-2.5 max-h-[380px] overflow-auto p-2 rounded-xl border border-[var(--ln)] bg-[var(--bg)]">
+                    {projChat.map((m) => (
+                      <div key={m.id} className="grid gap-1.5">
+                        <div className="justify-self-end max-w-[88%] px-3 py-2 rounded-xl border border-[var(--bd)] bg-[var(--pa)] text-sm font-semibold">
+                          {m.question}
+                        </div>
+                        <div className="justify-self-start max-w-[94%] px-3 py-2.5 rounded-xl border border-[var(--ln)] bg-[var(--bg)] text-sm grid gap-1">
+                          <CleanText text={m.answer} className="whitespace-pre-wrap" />
+                          <small className="mut">{m.label || 'AI-generated, please verify'}</small>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-xl border border-dashed border-[var(--ln)] text-xs mut">
+                    No messages yet. Save your project title/problem statement above (or start right away) and ask the AI for continuous suggestions.
+                  </div>
+                )}
+
+                <form
+                  className="flex flex-wrap gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    sendProjectChat()
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="flex-1 min-w-[200px]"
+                    placeholder="Ask a follow-up suggestion (e.g. Which dataset / ML model should I use?)"
+                    value={projMsg}
+                    onChange={(e) => setProjMsg(e.target.value)}
+                  />
+                  <button type="submit" className="btn s" disabled={projChatBusy || projMsg.trim().length < 2}>
+                    {projChatBusy ? 'Thinking...' : 'Ask AI'}
+                  </button>
+                </form>
+              </div>
+              </>
+            )}
+
             <div className="card grid gap-3">
               <div>
                 <h3 className="mb-0">Ask AI about {detail.name}</h3>
@@ -1350,7 +1660,20 @@ export function StudyPage() {
                     <Bar pct={pct} color="var(--ok)" />
                   </>
                 ) : (
-                  <div className="text-xs mut">No chapters: learn it from the additional resources and the AI.</div>
+                  <div className="grid gap-1">
+                    {s.is_project_subject && s.connected_project ? (
+                      <div className="p-2 rounded-lg border border-[var(--ok)] bg-[var(--pa)] text-xs">
+                        <b className="block truncate">Selected project: {s.connected_project.title}</b>
+                        {s.connected_project.skills?.length > 0 && (
+                          <span className="mut block truncate">{s.connected_project.skills.slice(0, 4).join(' · ')}</span>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-xs mut">
+                        {s.is_project_subject ? 'Pick a project from Projects and continue to this subject.' : 'No chapters: learn it from the additional resources and the AI.'}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 

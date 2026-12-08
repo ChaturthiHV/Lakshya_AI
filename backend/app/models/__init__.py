@@ -264,6 +264,7 @@ class StudentSubjectState(Base):
     completed_module_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     weak_topics: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     quiz_accuracy: Mapped[float | None] = mapped_column(Float, nullable=True)
+    selected_project: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 # --- Career, Skills, Goals, Drives, Courses, Projects ---

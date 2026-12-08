@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
-import { Modal } from '../ui'
+import { starKey, toggleStar, useStarKeys, useStarredList } from '../stars'
+import { Icon, Modal } from '../ui'
 
 const localISO = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 const addDaysISO = (s, n) => {
@@ -41,9 +42,15 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
   const { user, toast } = useApp()
   const navigate = useNavigate()
   const today = localISO(new Date())
+  const starType = kind === 'course' || kind === 'project' ? kind : null
+  const starKeys = useStarKeys()
+  const starredRows = useStarredList(starType)
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(false)
   const [added, setAdded] = useState({})
+  const [starOnly, setStarOnly] = useState(false)
+  const [projSubs, setProjSubs] = useState(null) // { semester, subjects: [...], suggested }
+  const [connectingKey, setConnectingKey] = useState('')
   const [planItem, setPlanItem] = useState(null)
   const [planForm, setPlanForm] = useState({ deadline: addDaysISO(today, 14), deadlineTime: '21:00', hoursPerDay: 1.5, totalHours: 12 })
   const [planSaving, setPlanSaving] = useState(false)
@@ -58,12 +65,14 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
       const q = new URLSearchParams({ kind: k })
       if (goalId) q.set('goal_id', String(goalId))
       if (focusKey) q.set('focus_skills', focusKey)
-      const [res, tgs] = await Promise.all([
+      const [res, tgs, pSubs] = await Promise.all([
         api(`/api/student/opportunities?${q.toString()}`),
         k === 'course' || k === 'project' ? api('/api/student/planning/targets').catch(() => []) : Promise.resolve([]),
+        k === 'project' ? api('/api/student/academic/project-subjects').catch(() => null) : Promise.resolve(null),
       ])
       if (my === reqId.current) {
         setData(res) // a slower answer for a page/filter we already left must not overwrite this list
+        if (k === 'project' && pSubs) setProjSubs(pSubs)
         if (Array.isArray(tgs) && tgs.length) {
           const map = {}
           const byTitle = new Set(tgs.map((t) => String(t.title || '').trim().toLowerCase()))
@@ -107,6 +116,63 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
       toast(ex.message)
     } finally {
       setBusy(false)
+    }
+  }
+
+  const itemRefKey = (it) => starKey(starType || kind, 0, `${it.title || ''}|${it.url || it.provider || ''}`)
+
+  const toggleItemStar = async (it) => {
+    if (!starType) return
+    const ref_key = itemRefKey(it)
+    try {
+      const nowOn = await toggleStar({
+        item_type: starType,
+        ref_key,
+        subject_id: null,
+        module_id: null,
+        title: String(it.title || '').slice(0, 280),
+        payload: {
+          title: it.title,
+          provider: it.provider || '',
+          url: it.url || '',
+          description: it.description || '',
+          skills: it.skills || [],
+          level: it.level || '',
+          duration: it.duration || '',
+          hours: it.hours || 0,
+        },
+      })
+      toast(nowOn ? `Starred ${starType}. Shown in Starred ${TITLE[kind]}.` : `Removed ${starType} star`)
+    } catch (ex) {
+      toast(ex.message || 'Could not update star')
+    }
+  }
+
+  const continueToProjectSubject = async (it, targetSub = null, suggestedKind = null) => {
+    const key = `${it.title}:${targetSub?.id || suggestedKind || 'auto'}`
+    setConnectingKey(key)
+    try {
+      const res = await api('/api/student/academic/project-subjects/connect', {
+        method: 'POST',
+        body: {
+          subject_id: targetSub?.id || null,
+          project_kind: suggestedKind || targetSub?.project_kind || null,
+          title: it.title,
+          description: it.description || '',
+          provider: it.provider || '',
+          url: it.url || '',
+          skills: it.skills || [],
+          level: it.level || '',
+          duration: it.duration || '',
+          hours: Number(it.hours || 0),
+        },
+      })
+      toast(`Connected to ${res.subject_name} (Sem ${res.semester}). Opening subject details...`)
+      navigate(`/study?subject=${res.subject_id}`)
+    } catch (ex) {
+      toast(ex.message)
+    } finally {
+      setConnectingKey('')
     }
   }
 
@@ -183,9 +249,81 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
         </button>
       </div>
 
-      {!data && <div className="card">Loading...</div>}
+      {starType && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={`branch-pill ${!starOnly ? 'on' : ''}`} onClick={() => setStarOnly(false)}>
+            All {TITLE[kind]} {data ? `(${data.count})` : ''}
+          </button>
+          <button type="button" className={`branch-pill ${starOnly ? 'on' : ''}`} onClick={() => setStarOnly(true)}>
+            ★ Starred {TITLE[kind]} ({starredRows.length})
+          </button>
+        </div>
+      )}
 
-      {data && !data.items.length && (
+      {starType && starredRows.length > 0 && (
+        <div className="card grid gap-2.5" style={{ borderLeft: '6px solid #f59f00' }}>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <b className="text-sm">★ Starred {TITLE[kind]} ({starredRows.length}) — instant access</b>
+            <small className="mut">Saved locally &amp; synced so your starred {kind}s load immediately</small>
+          </div>
+          <div className="grid md:grid-cols-2 gap-2">
+            {starredRows.map((sr) => {
+              const p = sr.payload || {}
+              const item = { id: `star-${sr.id}`, title: p.title || sr.title, provider: p.provider || '', url: p.url || '', description: p.description || '', skills: p.skills || [], level: p.level || '', duration: p.duration || '', hours: p.hours || 0 }
+              return (
+                <div key={sr.ref_key} className="p-2.5 rounded-xl border border-[var(--ln)] bg-[var(--pa)] grid gap-1.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <b className="text-sm block truncate">{item.title}</b>
+                      <small className="mut">
+                        {item.provider}
+                        {item.level ? ` · ${item.level}` : ''}
+                        {item.duration ? ` · ${item.duration}` : ''}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn s shrink-0"
+                      style={{ background: '#ffd43b', color: '#0e1a4f' }}
+                      aria-label={`Unstar ${item.title}`}
+                      onClick={() => toggleStar({ item_type: starType, ref_key: sr.ref_key, title: item.title, payload: p }).catch((ex) => toast(ex.message))}
+                    >
+                      <Icon name="star" fill /> Starred
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {/^https?:/.test(item.url || '') && (
+                      <a className="btn s" href={item.url} target="_blank" rel="noopener noreferrer">
+                        Open ↗
+                      </a>
+                    )}
+                    <button type="button" className="btn s g" onClick={() => openConnectModal(item)}>
+                      Add to daily plan
+                    </button>
+                    {kind === 'project' && (projSubs?.subjects?.length > 0 || projSubs?.suggested) && (
+                      (projSubs.subjects?.length ? projSubs.subjects : [{ id: null, name: projSubs.suggested.name, semester: projSubs.semester, project_kind: projSubs.suggested.kind }]).map((sub) => (
+                        <button
+                          key={sub.id || sub.name}
+                          type="button"
+                          className="btn s"
+                          disabled={!!connectingKey}
+                          onClick={() => continueToProjectSubject(item, sub.id ? sub : null, sub.project_kind)}
+                        >
+                          Continue to {sub.name} (Sem {sub.semester}) →
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {!starOnly && !data && <div className="card">Loading...</div>}
+
+      {!starOnly && data && !data.items.length && (
         <div className="card text-sm mut">
           {data.ai_configured
             ? data.refreshing
@@ -197,14 +335,22 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
         </div>
       )}
 
-      {data && data.items.length > 0 && data.count < data.target && (
+      {!starOnly && data && data.items.length > 0 && data.count < data.target && (
         <small className="mut px-1">
           Showing {data.count} of {data.target}. {data.refreshing ? 'Finding more right now, they appear here as soon as they are found.' : kind === 'project' ? 'More ideas are added every hour.' : 'We only list real items whose link opens, so a short list means the rest are still being found.'}
         </small>
       )}
 
+      {starOnly && !starredRows.length && (
+        <div className="card text-sm mut">No starred {kind}s yet. Tap ☆ Star on any {kind} below to keep it here for instant access.</div>
+      )}
+
+      {!starOnly && (
       <div className="grid md:grid-cols-2 gap-3">
-        {data?.items.map((it) => (
+        {data?.items.map((it) => {
+          const rKey = starType ? itemRefKey(it) : ''
+          const isStarred = starType ? rKey in starKeys : false
+          return (
           <div key={it.id} className="card grid gap-2 content-start">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
@@ -215,6 +361,19 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
                   {it.duration ? ` · ${it.duration}` : ''}
                 </small>
               </div>
+              {starType && (
+                <button
+                  type="button"
+                  className={`btn s ${isStarred ? '' : 'g'} shrink-0`}
+                  style={isStarred ? { background: '#ffd43b', color: '#0e1a4f' } : undefined}
+                  aria-pressed={isStarred}
+                  aria-label={isStarred ? `Remove star from ${it.title}` : `Star ${it.title}`}
+                  onClick={() => toggleItemStar(it)}
+                >
+                  <Icon name="star" fill={isStarred} />
+                  {isStarred ? ' Starred' : ' Star'}
+                </button>
+              )}
             </div>
             {it.recommended && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -264,6 +423,26 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
                   {added[it.id] ? 'In daily plan ✓ · Re-plan' : 'Add to daily plan'}
                 </button>
               )}
+              {kind === 'project' && (projSubs?.subjects?.length > 0 || projSubs?.suggested) && (
+                (projSubs.subjects?.length ? projSubs.subjects : [{ id: null, name: projSubs.suggested.name, semester: projSubs.semester, project_kind: projSubs.suggested.kind }]).map((sub) => {
+                  const activeHere = sub.connected_project?.title === it.title
+                  return activeHere ? (
+                    <button key={sub.id || sub.name} type="button" className="btn s" onClick={() => navigate(`/study?subject=${sub.id}`)}>
+                      ✓ In {sub.name} (Sem {sub.semester}) · Open →
+                    </button>
+                  ) : (
+                    <button
+                      key={sub.id || sub.name}
+                      type="button"
+                      className="btn s"
+                      disabled={!!connectingKey}
+                      onClick={() => continueToProjectSubject(it, sub.id ? sub : null, sub.project_kind)}
+                    >
+                      Continue to {sub.name} (Sem {sub.semester}) →
+                    </button>
+                  )
+                })
+              )}
               {kind === 'project' && onVerifyProject && (
                 <button type="button" className="btn s g" onClick={() => onVerifyProject({ title: it.title, description: it.description, skills_covered: it.skills })}>
                   Verify &amp; upgrade skills
@@ -272,8 +451,10 @@ export function FreeOpportunities({ kind, goalId = null, focusSkills = [], onVer
               <small className="mut ml-auto">{/^https?:/.test(it.url || '') ? `Link checked ${ago(it.verified_at)}` : 'Recommended project idea'}</small>
             </div>
           </div>
-        ))}
+          )
+        })}
       </div>
+      )}
 
       <Modal open={!!planItem} onClose={() => setPlanItem(null)} title={planItem ? `Connect ${kind === 'project' ? 'Project' : 'Course'} to Daily Plan` : ''}>
         {planItem && (

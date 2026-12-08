@@ -1924,6 +1924,110 @@ async def recommend_projects_with_ai(
     return result
 
 
+async def project_advisor_chat(
+    ai_enabled: bool,
+    pseudonym_id: str,
+    subject_name: str,
+    semester: int | None,
+    branch_name: str,
+    project: dict[str, Any],
+    question: str,
+    chat_history: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Continuous multi-turn AI mentor chat for a student's Mini or Major Project."""
+    title = (project.get("title") or "").strip() or "Untitled Project Idea"
+    problem = (project.get("problem_statement") or "").strip()
+    desc = (project.get("description") or "").strip()
+    skills = [str(s).strip() for s in (project.get("skills") or []) if str(s).strip()]
+    milestones = [str(m).strip() for m in (project.get("milestones") or []) if str(m).strip()]
+
+    safe_ctx = sanitize_ai_payload({
+        "pseudonym_id": pseudonym_id,
+        "subject": subject_name,
+        "semester": semester,
+        "branch": branch_name,
+        "project": {
+            "title": title,
+            "problem_statement": problem,
+            "description": desc,
+            "skills": skills,
+            "milestones": milestones,
+        },
+        "recent_turns": (chat_history or [])[-8:],
+    })
+
+    if ai_enabled and not os.getenv("PYTEST_CURRENT_TEST"):
+        hist_txt = "\n".join(
+            f"Student: {t.get('question', '')}\nAI Mentor: {t.get('answer', '')[:600]}"
+            for t in (chat_history or [])[-6:]
+        )
+        prompt = (
+            "You are a practical engineering Mini/Major Project Mentor for college students.\n"
+            f"Subject: {subject_name} | Branch: {branch_name} | Sem: {semester or 'N/A'}\n"
+            f"Project Title: {title}\n"
+            + (f"Problem Statement: {problem}\n" if problem else "")
+            + (f"Description: {desc}\n" if desc else "")
+            + (f"Tech Stack / Skills: {', '.join(skills)}\n" if skills else "")
+            + (f"\nPrevious conversation:\n{hist_txt}\n" if hist_txt else "")
+            + f"\nStudent asks now: {question}\n\n"
+            "Give actionable, concrete engineering suggestions directly tied to this project and follow-up question. "
+            "Use clear bullet points, include practical architecture/module/implementation/evaluation tips where relevant, "
+            "and end with 1 short suggested next question they can ask you. Do not invent fake metrics or links."
+        )
+        raw, model_used = await _call_llm_rest(prompt, json_mode=False, temperature=0.35, max_output_tokens=1600)
+        if raw and raw.strip():
+            return {
+                "answer": raw.strip(),
+                "ai_used": True,
+                "model_used": model_used,
+                "label": AI_LABEL,
+                "fallback_reason": "",
+            }
+
+    # Deterministic structured fallback (keeps offline / test environments practical and context-aware)
+    q_l = question.lower()
+    bullets: list[str] = []
+    if any(k in q_l for k in ("problem", "statement", "scope", "idea", "improve", "refine")):
+        bullets.append(
+            f"- Sharpen the Problem Statement for '{title}': state WHO faces the issue, WHAT breaks today, and the measurable improvement (latency, accuracy, or hours saved)."
+        )
+        bullets.append(
+            "- Define clear v1 scope vs stretch goals so you can finish core features comfortably before viva/review."
+        )
+    if any(k in q_l for k in ("arch", "stack", "tech", "schema", "database", "api", "design", "module")):
+        stack = ", ".join(skills[:4]) if skills else "Python/FastAPI + React + SQLite/PostgreSQL"
+        bullets.append(f"- Suggested Architecture for '{title}': 3-layer split (UI -> REST API service -> relational schema + background worker) using {stack}.")
+        bullets.append("- Core entities to model cleanly: Users/Roles, Primary Records, Activity Logs, and Evaluation Metrics.")
+    if any(k in q_l for k in ("milestone", "plan", "week", "step", "roadmap", "task", "phase")):
+        bullets.append("- Suggested Execution Phases: (1) Synopsis & DB schema -> (2) Core backend endpoints -> (3) UI & edge-case tests -> (4) Benchmark results, report & demo.")
+    if any(k in q_l for k in ("viva", "risk", "test", "edge", "question", "eval")):
+        bullets.append("- Common Viva & Review Checks: justify database normalization, failure/offline handling, time complexity/latency, and how you tested edge cases.")
+    if not bullets:
+        bullets.append(
+            f"- Next concrete step for '{title}': break the problem statement into 2-3 testable user workflows and build a working vertical slice first."
+        )
+        bullets.append(
+            "- Document inputs, expected outputs, and evaluation criteria (accuracy, response time, or usability) for your project report."
+        )
+    if problem:
+        bullets.append(f"- Alignment check against your problem statement: verify every module directly addresses \"{problem[:120]}\".")
+    if desc and len(bullets) < 4:
+        bullets.append(f"- Scope note from your description: validate constraints early before adding extra integrations.")
+
+    fallback_answer = (
+        f"Project Mentor Suggestions for {safe_ctx['project']['title']} ({subject_name}):\n"
+        + "\n".join(bullets)
+        + "\n\nFollow-up you can ask next: \"Design the database schema and API endpoints for this project.\""
+    )
+    return {
+        "answer": fallback_answer,
+        "ai_used": False,
+        "model_used": "offline-fallback",
+        "label": AI_LABEL,
+        "fallback_reason": _fallback_reason(ai_enabled),
+    }
+
+
 def get_last_ai_error() -> str:
     """Last reason an AI call failed (shown to the student so fallbacks never pass as AI)."""
     return _LAST_AI_ERROR
