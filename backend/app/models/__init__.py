@@ -86,6 +86,8 @@ class StudentRoster(Base):
     batch_year: Mapped[int] = mapped_column(Integer, nullable=False)
     semester: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     branch: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    # Admin-assigned scheme (VTU 2022 or Autonomous 2025). Students cannot change it.
+    scheme_id: Mapped[int | None] = mapped_column(ForeignKey("schemes.id"), nullable=True)
     usn: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     phone: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -110,8 +112,6 @@ class StudentProfile(Base):
     lab_batch: Mapped[str] = mapped_column(String(20), default="B1", nullable=False)
     elective_subject_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
 
-    preferred_language: Mapped[str] = mapped_column(String(40), default="English", nullable=False)
-    keep_tech_terms_english: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     weekly_study_hours: Mapped[float] = mapped_column(Float, default=24.0, nullable=False)
 
     cgpa: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -120,7 +120,6 @@ class StudentProfile(Base):
     placement_mode: Mapped[str] = mapped_column(String(20), default="both", nullable=False)  # on-campus | off-campus | both
     career_goal_id: Mapped[int | None] = mapped_column(ForeignKey("career_goals.id"), nullable=True)
     career_goal_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
-    target_package_lpa: Mapped[float | None] = mapped_column(Float, nullable=True)
     ics_token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     profile_completed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 

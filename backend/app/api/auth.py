@@ -9,7 +9,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ..core.config import SUPPORTED_LANGUAGES
 from ..core.config import get_settings
 from ..core.database import Base, get_db
 from ..core.security import (
@@ -31,7 +30,7 @@ from ..models import (
 )
 from ..services.email_service import check_otp, issue_otp, mask_email
 from ..services.graph_matching import match_goal_by_text
-from .deps import limiter
+from .deps import limiter, resolve_scheme_branch
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -109,7 +108,7 @@ class ConsentReq(BaseModel):
 
 
 class AccountUpdateReq(BaseModel):
-    """Basic details every user (student or admin) can edit. Email and USN are fixed: they identify the account."""
+    """Basic details an admin can edit on their own account. Students cannot: the college list is the source."""
     name: Optional[str] = Field(default=None, min_length=2, max_length=120)
     phone: Optional[str] = Field(default=None, max_length=20)
 
@@ -121,15 +120,10 @@ class PasswordChangeReq(BaseModel):
 
 
 class ProfileUpdateReq(BaseModel):
-    scheme_id: Optional[int] = None
-    college_id: Optional[int] = None
-    branch_id: Optional[int] = None
-    semester: Optional[int] = Field(default=None, ge=1, le=8)
+    # scheme, branch and semester are NOT here: the admin sets them on the college list.
     section: Optional[str] = None
     lab_batch: Optional[str] = None
     elective_subject_ids: Optional[list[int]] = None
-    preferred_language: Optional[str] = None
-    keep_tech_terms_english: Optional[bool] = None
     weekly_study_hours: Optional[float] = Field(default=None, ge=1, le=80)
     cgpa: Optional[float] = Field(default=None, ge=0, le=10)
     backlogs: Optional[int] = Field(default=None, ge=0, le=30)
@@ -137,7 +131,6 @@ class ProfileUpdateReq(BaseModel):
     career_goal_id: Optional[int] = None
     career_goal_ids: Optional[list[int]] = None
     career_goal_text: Optional[str] = None
-    target_package_lpa: Optional[float] = Field(default=None, ge=0, le=200)
     profile_completed: Optional[bool] = None
 
 
@@ -162,15 +155,12 @@ def _user_payload(user: User, db: Session) -> dict:
             "section": prof.section,
             "lab_batch": prof.lab_batch,
             "elective_subject_ids": prof.elective_subject_ids,
-            "preferred_language": prof.preferred_language,
-            "keep_tech_terms_english": prof.keep_tech_terms_english,
             "weekly_study_hours": prof.weekly_study_hours,
             "cgpa": prof.cgpa,
             "backlogs": prof.backlogs,
             "placement_mode": prof.placement_mode,
             "career_goal_id": prof.career_goal_id,
             "career_goal_ids": prof.career_goal_ids if prof.career_goal_ids else ([prof.career_goal_id] if prof.career_goal_id else []),
-            "target_package_lpa": prof.target_package_lpa,
             "ics_token": prof.ics_token,
             "profile_completed": prof.profile_completed,
         }
@@ -188,7 +178,6 @@ def public_meta(db: Session = Depends(get_db)):
     goals = db.query(CareerGoal).filter(CareerGoal.is_deleted == False, CareerGoal.status == "Published").all()
     return {
         "consent_text": CONSENT_TEXT,
-        "languages": SUPPORTED_LANGUAGES,
         "colleges": [{"id": c.id, "name": c.name, "code": c.code, "university_type": c.university_type} for c in colleges],
         "schemes": [{"id": s.id, "name": s.name, "kind": s.kind, "college_id": s.college_id, "scheme_year": s.scheme_year} for s in schemes],
         "branches": [{"id": b.id, "scheme_id": b.scheme_id, "code": b.code, "name": b.name, "cycle": b.cycle} for b in branches],
@@ -328,17 +317,7 @@ def register_student(request: Request, req: StudentRegisterReq = Body(...), db: 
 
     default_college = db.query(College).filter(College.is_deleted == False).first()
     college_id = default_college.id if default_college else None
-    branch = db.query(Branch).filter(Branch.code == r.branch, Branch.is_deleted == False).first()
-    if not branch:
-        scheme = db.query(Scheme).filter(Scheme.kind == "VTU", Scheme.is_deleted == False).first() or \
-            db.query(Scheme).filter(Scheme.is_deleted == False).first()
-        if scheme:
-            branch = Branch(scheme_id=scheme.id, code=r.branch, name=r.branch)
-            db.add(branch)
-            db.flush()
-    if not branch:
-        branch = db.query(Branch).filter(Branch.is_deleted == False).first()
-    scheme_id = branch.scheme_id if branch else None
+    scheme_id, branch = resolve_scheme_branch(db, r.scheme_id, r.branch)
 
     user = User(
         email=r.email,
@@ -525,7 +504,12 @@ def update_consent(req: ConsentReq, user: User = Depends(get_current_user), db: 
 
 @router.put("/account")
 def update_account(req: AccountUpdateReq, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Edit name and phone (students and admins). The college list entry is kept in step for students."""
+    """Admins can edit their own name and phone. Students cannot: their details come from the college list."""
+    if user.role == "student":
+        raise HTTPException(
+            status_code=403,
+            detail="Your name, phone and email are set by the college admin. Ask the admin to change them.",
+        )
     data = req.model_dump(exclude_unset=True)
     if "name" in data and data["name"] is not None:
         name = " ".join(data["name"].split())
@@ -537,12 +521,6 @@ def update_account(req: AccountUpdateReq, user: User = Depends(get_current_user)
         if digits and not (10 <= len(digits) <= 13):
             raise HTTPException(status_code=400, detail="Enter a valid phone number (10 digits)")
         user.phone = digits[-10:] if digits else None
-    if user.role == "student":
-        row = db.query(StudentRoster).filter(StudentRoster.registered_user_id == user.id).first()
-        if row:
-            row.name = user.name
-            if user.phone:
-                row.phone = user.phone
     db.commit()
     return _user_payload(user, db)
 

@@ -102,13 +102,20 @@ def test_student_profile_edit_and_roster_sync(db_and_client):
     reg = client.post("/api/auth/student/register", json={"roster_id": hit["id"], "otp": student_otp(client, hit["id"]), "password": "Passw0rd!", "confirm_password": "Passw0rd!"})
     h = {"Authorization": f"Bearer {reg.json()['access_token']}"}
 
-    r = client.put("/api/auth/account", headers=h, json={"name": "  Ankitha   K ", "phone": "9000000001"})
-    assert r.status_code == 200 and r.json()["name"] == "Ankitha K"
-    prof = client.put("/api/auth/profile", headers=h, json={"section": "B", "lab_batch": "B2", "cgpa": 8.4, "backlogs": 1, "semester": 5}).json()["profile"]
-    assert (prof["section"], prof["lab_batch"], prof["cgpa"], prof["backlogs"], prof["semester"]) == ("B", "B2", 8.4, 1, 5)
+    # Students cannot edit name/phone, nor scheme, branch or semester: only the admin does (via the college list).
+    assert client.put("/api/auth/account", headers=h, json={"name": "Someone Else", "phone": "9000000001"}).status_code == 403
+    before = client.get("/api/auth/me", headers=h).json()
+    assert "preferred_language" not in before["profile"] and "target_package_lpa" not in before["profile"]
+    prof = client.put(
+        "/api/auth/profile", headers=h,
+        json={"section": "B", "lab_batch": "B2", "cgpa": 8.4, "backlogs": 1, "semester": 5, "scheme_id": 999, "branch_id": 999},
+    ).json()["profile"]
+    assert (prof["section"], prof["lab_batch"], prof["cgpa"], prof["backlogs"]) == ("B", "B2", 8.4, 1)
+    assert prof["semester"] == before["profile"]["semester"] == 7
+    assert prof["scheme_id"] == before["profile"]["scheme_id"] and prof["branch_id"] == before["profile"]["branch_id"]
     db = Session()
     from app.models import StudentRoster
 
     row = db.query(StudentRoster).filter(StudentRoster.id == hit["id"]).first()
-    assert row.name == "Ankitha K" and row.phone == "9000000001"
+    assert row.name == before["name"] and row.semester == 7
     db.close()

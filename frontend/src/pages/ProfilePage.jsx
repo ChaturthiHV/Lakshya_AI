@@ -11,15 +11,9 @@ function accountFormFrom(user) {
 
 function academicFormFrom(p = {}) {
   return {
-    scheme_id: p.scheme_id || '',
-    branch_id: p.branch_id || '',
-    semester: p.semester || 1,
-    preferred_language: p.preferred_language || 'English',
-    keep_tech_terms_english: p.keep_tech_terms_english ?? true,
     weekly_study_hours: p.weekly_study_hours || 24,
     placement_mode: p.placement_mode || 'both',
     career_goal_ids: p.career_goal_ids?.length ? p.career_goal_ids : p.career_goal_id ? [p.career_goal_id] : [],
-    target_package_lpa: p.target_package_lpa ?? '',
   }
 }
 
@@ -40,7 +34,8 @@ export function ProfilePage() {
     setAcad(academicFormFrom(user?.profile || {}))
   }, [user])
 
-  const dirtyAccount = account.name !== (user?.name || '') || account.phone !== (user?.phone || '')
+  // Students' name, phone, email, USN, scheme, branch and semester come from the college list (admin only).
+  const dirtyAccount = !isStudent && (account.name !== (user?.name || '') || account.phone !== (user?.phone || ''))
 
   const run = async (key, fn, okMsg) => {
     setBusy(key)
@@ -75,15 +70,9 @@ export function ProfilePage() {
         await api('/api/auth/profile', {
           method: 'PUT',
           body: {
-            scheme_id: acad.scheme_id ? Number(acad.scheme_id) : null,
-            branch_id: acad.branch_id ? Number(acad.branch_id) : null,
-            semester: Number(acad.semester),
-            preferred_language: acad.preferred_language,
-            keep_tech_terms_english: acad.keep_tech_terms_english,
             weekly_study_hours: Number(acad.weekly_study_hours),
             placement_mode: acad.placement_mode,
             career_goal_ids: acad.career_goal_ids,
-            target_package_lpa: acad.target_package_lpa === '' ? null : Number(acad.target_package_lpa),
           },
         })
         await refreshMe()
@@ -125,7 +114,6 @@ export function ProfilePage() {
     }))
 
   if (!user) return null
-  const branchesForScheme = (meta.branches || []).filter((b) => !acad.scheme_id || b.scheme_id === Number(acad.scheme_id))
   const initials = (user.name || '?').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase()
 
   return (
@@ -156,11 +144,11 @@ export function ProfilePage() {
           <div className="grid sm:grid-cols-2 gap-3">
             <label className={field}>
               Full name
-              <input type="text" required minLength={2} maxLength={120} value={account.name} onChange={(e) => setAccount({ ...account, name: e.target.value })} />
+              <input type="text" required minLength={2} maxLength={120} disabled={isStudent} value={account.name} onChange={(e) => setAccount({ ...account, name: e.target.value })} />
             </label>
             <label className={field}>
               Phone
-              <input type="tel" inputMode="numeric" placeholder="10-digit mobile number" value={account.phone} onChange={(e) => setAccount({ ...account, phone: e.target.value })} />
+              <input type="tel" inputMode="numeric" placeholder="10-digit mobile number" disabled={isStudent} value={account.phone} onChange={(e) => setAccount({ ...account, phone: e.target.value })} />
             </label>
             <label className={field}>
               Email (sign-in ID)
@@ -173,52 +161,39 @@ export function ProfilePage() {
               </label>
             )}
           </div>
-          <div>
-            <button className="btn" disabled={busy === 'account' || !dirtyAccount}>
-              {busy === 'account' ? 'Saving…' : 'Save'}
-            </button>
-          </div>
+          {isStudent ? (
+            <small className="mut">These details are set by your college admin. Ask the admin if something needs to change.</small>
+          ) : (
+            <div>
+              <button className="btn" disabled={busy === 'account' || !dirtyAccount}>
+                {busy === 'account' ? 'Saving…' : 'Save'}
+              </button>
+            </div>
+          )}
         </form>
       </section>
 
       {isStudent && (
         <section className="card">
           <h3>Academic &amp; study details</h3>
+          <small className="mut">Scheme, branch and semester are set by your college admin. When a new semester starts, the admin moves you up.</small>
           <form className="grid gap-3" onSubmit={saveAcademic}>
             <div className="grid sm:grid-cols-2 gap-3">
               <label className={field}>
                 Scheme
-                <select value={acad.scheme_id} onChange={(e) => setAcad({ ...acad, scheme_id: e.target.value, branch_id: '' })}>
-                  <option value="">Select scheme</option>
-                  {(meta.schemes || []).map((s) => (
-                    <option key={s.id} value={s.id}>{s.name} ({s.kind})</option>
-                  ))}
-                </select>
+                <input type="text" disabled readOnly value={(meta.schemes || []).find((x) => x.id === user.profile?.scheme_id)?.name || 'Not assigned yet'} />
               </label>
               <label className={field}>
                 Branch / department
-                <select value={acad.branch_id} onChange={(e) => setAcad({ ...acad, branch_id: e.target.value })}>
-                  <option value="">Select branch</option>
-                  {branchesForScheme.map((b) => (
-                    <option key={b.id} value={b.id}>{b.code} — {b.name}</option>
-                  ))}
-                </select>
+                <input type="text" disabled readOnly value={(meta.branches || []).find((x) => x.id === user.profile?.branch_id)?.name || 'Not assigned yet'} />
               </label>
               <label className={field}>
-                Semester (1-8)
-                <input type="number" min={1} max={8} value={acad.semester} onChange={(e) => setAcad({ ...acad, semester: e.target.value })} />
+                Semester
+                <input type="text" disabled readOnly value={user.profile?.semester ? `Semester ${user.profile.semester}` : 'Not assigned yet'} />
               </label>
               <label className={field}>
                 Weekly study hours
                 <input type="number" min={1} max={80} value={acad.weekly_study_hours} onChange={(e) => setAcad({ ...acad, weekly_study_hours: e.target.value })} />
-              </label>
-              <label className={field}>
-                Preferred language
-                <select value={acad.preferred_language} onChange={(e) => setAcad({ ...acad, preferred_language: e.target.value })}>
-                  {(meta.languages?.length ? meta.languages : ['English', 'Kannada', 'Hindi']).map((l) => (
-                    <option key={l}>{l}</option>
-                  ))}
-                </select>
               </label>
               <label className={field}>
                 Placement mode
@@ -227,10 +202,6 @@ export function ProfilePage() {
                   <option value="on-campus">On-campus only</option>
                   <option value="off-campus">Off-campus only</option>
                 </select>
-              </label>
-              <label className={field}>
-                Target package (LPA)
-                <input type="number" step="0.5" min={0} value={acad.target_package_lpa} onChange={(e) => setAcad({ ...acad, target_package_lpa: e.target.value })} />
               </label>
             </div>
 

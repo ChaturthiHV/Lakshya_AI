@@ -321,7 +321,7 @@ export function ModuleEditor({ subject, onChanged }) {
 /* Students, branches and semesters                                    */
 /* ------------------------------------------------------------------ */
 
-const blankStudent = { batch_year: new Date().getFullYear(), semester: 1, branch: '', usn: '', name: '', phone: '', email: '' }
+const blankStudent = { batch_year: new Date().getFullYear(), semester: 1, branch: '', usn: '', name: '', phone: '', email: '', scheme_id: '' }
 
 export function AdminStudentsPage() {
   const { user, toast } = useApp()
@@ -335,15 +335,21 @@ export function AdminStudentsPage() {
   const [form, setForm] = useState(null) // student being added/edited
   const [brForm, setBrForm] = useState(null)
   const [move, setMove] = useState({ from: 1, to: 2 })
+  const [schemes, setSchemes] = useState([])
+  const [batches, setBatches] = useState([])
+  const [schemeFilter, setSchemeFilter] = useState('')
 
   const loadMeta = async () => {
     setBranches(await api('/api/admin/branches'))
     setSems(await api('/api/admin/semesters'))
+    setSchemes(await api('/api/admin/schemes'))
+    setBatches(await api('/api/admin/batches'))
   }
   const loadRows = async () => {
     const p = new URLSearchParams()
     if (sem) p.set('semester', sem)
     if (branch) p.set('branch', branch)
+    if (schemeFilter) p.set('scheme_id', schemeFilter)
     if (q.trim()) p.set('q', q.trim())
     const res = await api(`/api/admin/students?${p}`)
     setRows(res.students)
@@ -358,7 +364,7 @@ export function AdminStudentsPage() {
     if (!isAdmin(user)) return
     const t = setTimeout(loadRows, 250)
     return () => clearTimeout(t)
-  }, [user, sem, branch, q])
+  }, [user, sem, branch, schemeFilter, q])
 
   if (!isAdmin(user)) return <Empty t="Admin access required" d="Sign in with an admin account." />
 
@@ -374,7 +380,7 @@ export function AdminStudentsPage() {
 
   const saveStudent = (e) => {
     e.preventDefault()
-    const body = { ...form, semester: Number(form.semester), batch_year: Number(form.batch_year) }
+    const body = { ...form, semester: Number(form.semester), batch_year: Number(form.batch_year), scheme_id: form.scheme_id ? Number(form.scheme_id) : null }
     run(async () => {
       await api(form.id ? `/api/admin/students/${form.id}` : '/api/admin/students', { method: form.id ? 'PUT' : 'POST', body })
       setForm(null)
@@ -418,6 +424,29 @@ export function AdminStudentsPage() {
     reload()
   }
 
+  const schemeName = (id) => schemes.find((x) => x.id === id)?.name || '-'
+
+  // Grant a whole batch the next semester (every student in it goes up by one).
+  const promoteBatch = (b) => {
+    if (b.semester >= 8) return toast('This batch is already in semester 8.')
+    if (!window.confirm(`Move ${b.students} student(s) of batch ${b.batch_year} (${b.scheme_name || 'no scheme'}) from semester ${b.semester} to semester ${b.semester + 1}?`)) return
+    run(async () => {
+      const p = new URLSearchParams({ batch_year: b.batch_year })
+      if (b.scheme_id) p.set('scheme_id', b.scheme_id)
+      const r = await api(`/api/admin/students/promote?${p}`, { method: 'POST' })
+      toast(`${r.promoted} student(s) moved up a semester`)
+    })
+  }
+
+  const setBatchScheme = (b, schemeId) => {
+    if (!schemeId || Number(schemeId) === b.scheme_id) return
+    if (!window.confirm(`Put all ${b.students} student(s) of batch ${b.batch_year}, semester ${b.semester} on ${schemeName(Number(schemeId))}?`)) return
+    run(async () => {
+      const r = await api(`/api/admin/students/set-scheme?scheme_id=${schemeId}&batch_year=${b.batch_year}&semester=${b.semester}`, { method: 'POST' })
+      toast(`${r.updated} student(s) updated`)
+    })
+  }
+
   const doMove = () => {
     if (!window.confirm(`Move all semester ${move.from} students to semester ${move.to}?`)) return
     run(async () => {
@@ -453,7 +482,7 @@ export function AdminStudentsPage() {
       <div className="card flex flex-wrap justify-between items-center gap-3">
         <div>
           <h3 className="mb-0">Students</h3>
-          <small className="mut">Add, edit or remove a student's semester, branch, USN, phone and email. {total} match.</small>
+          <small className="mut">Students cannot edit their own details. Add, edit or remove a student's scheme, semester, branch, USN, name, phone and email here. {total} match.</small>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
           <label className="btn g s cursor-pointer">
@@ -461,11 +490,36 @@ export function AdminStudentsPage() {
             <input type="file" accept=".csv" className="hidden" onChange={importCsv} />
           </label>
           <button type="button" className="btn g s" onClick={exportCsv}>Export CSV</button>
-          <button type="button" className="btn s" onClick={() => setForm({ ...blankStudent, branch: branches[0]?.code || '' })}>+ Add student</button>
+          <button type="button" className="btn s" onClick={() => setForm({ ...blankStudent, branch: branches[0]?.code || '', scheme_id: schemes.find((x) => x.kind === 'VTU')?.id || '' })}>+ Add student</button>
         </div>
       </div>
 
-      <div className="card grid gap-2 md:grid-cols-3">
+      <div className="card grid gap-3">
+        <div className="flex justify-between items-center flex-wrap gap-2">
+          <h3 className="mb-0">Batches</h3>
+          <small className="mut">When a new semester starts, move the batch up. Set each batch's scheme (VTU 2022 or Autonomous 2025).</small>
+        </div>
+        {batches.length === 0 && <small className="mut">No students yet.</small>}
+        {batches.map((b) => (
+          <div key={`${b.batch_year}-${b.scheme_id}-${b.semester}`} className="flex flex-wrap justify-between items-center gap-2 text-sm">
+            <span><b>Batch {b.batch_year}</b> · Semester {b.semester} <span className="mut">({b.students} students)</span></span>
+            <span className="flex flex-wrap gap-2 items-center">
+              <select value={b.scheme_id || ''} onChange={(e) => setBatchScheme(b, e.target.value)} title="Scheme">
+                {schemes.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              </select>
+              <button type="button" className="btn s" disabled={b.semester >= 8} onClick={() => promoteBatch(b)}>
+                {b.semester >= 8 ? 'Final semester' : `Move to semester ${b.semester + 1}`}
+              </button>
+            </span>
+          </div>
+        ))}
+      </div>
+
+      <div className="card grid gap-2 md:grid-cols-4">
+        <select value={schemeFilter} onChange={(e) => setSchemeFilter(e.target.value)}>
+          <option value="">All schemes</option>
+          {schemes.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.students})</option>)}
+        </select>
         <select value={sem} onChange={(e) => setSem(e.target.value)}>
           <option value="">All semesters</option>
           {sems.map((s) => <option key={s.semester} value={s.semester}>Semester {s.semester} ({s.students})</option>)}
@@ -482,6 +536,7 @@ export function AdminStudentsPage() {
         cols={[
           ['USN', (r) => r.usn],
           ['Name', (r) => r.name],
+          ['Scheme', (r) => schemeName(r.scheme_id)],
           ['Sem', (r) => r.semester],
           ['Branch', (r) => r.branch],
           ['Phone', (r) => r.phone],
@@ -539,6 +594,10 @@ export function AdminStudentsPage() {
               <input type="text" required list="branch-codes" placeholder="Branch" {...F('branch')} />
               <input type="number" required title="Batch year" {...F('batch_year')} />
             </div>
+            <select required value={form.scheme_id || ''} onChange={(e) => setForm({ ...form, scheme_id: e.target.value })} title="Scheme">
+              <option value="">Scheme</option>
+              {schemes.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
             <datalist id="branch-codes">{branches.map((b) => <option key={b.id} value={b.code} />)}</datalist>
             <input type="tel" required placeholder="Phone" {...F('phone')} />
             <input type="email" required placeholder="Email" {...F('email')} />

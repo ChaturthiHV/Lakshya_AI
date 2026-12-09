@@ -9,6 +9,7 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 from sqlalchemy.orm import Session
 
+from ..core.config import SCHEMES
 from ..models import (
     Branch,
     CalendarEvent,
@@ -18,6 +19,7 @@ from ..models import (
     Module,
     NoteResource,
     QuestionPaper,
+    Scheme,
     SkillPrerequisite,
     StudentSubjectState,
     Subject,
@@ -27,6 +29,51 @@ from ..models import (
 )
 
 limiter = Limiter(key_func=get_remote_address)
+
+
+def ensure_schemes(db: Session) -> dict[str, Scheme]:
+    """Make sure exactly the two college schemes exist (VTU 2022, Autonomous 2025). Returns them keyed by kind.
+
+    An older sample "Autonomous 2023 Scheme" is renamed to the 2025 scheme rather than duplicated."""
+    out: dict[str, Scheme] = {}
+    changed = False
+    for spec in SCHEMES:
+        row = db.query(Scheme).filter(
+            Scheme.kind == spec["kind"], Scheme.scheme_year == spec["scheme_year"], Scheme.is_deleted == False  # noqa: E712
+        ).first()
+        if not row:
+            row = db.query(Scheme).filter(Scheme.kind == spec["kind"], Scheme.is_deleted == False).order_by(Scheme.id).first()  # noqa: E712
+            if row and spec["kind"] == "Autonomous":
+                row.name, row.scheme_year = spec["name"], spec["scheme_year"]
+            elif not row or spec["kind"] != "VTU":
+                row = Scheme(name=spec["name"], kind=spec["kind"], scheme_year=spec["scheme_year"])
+                db.add(row)
+            else:
+                row.name, row.scheme_year = spec["name"], spec["scheme_year"]
+            changed = True
+        out[spec["kind"]] = row
+    if changed:
+        db.flush()
+    return out
+
+
+def default_scheme_id(db: Session) -> Optional[int]:
+    row = ensure_schemes(db).get("VTU")
+    return row.id if row else None
+
+
+def resolve_scheme_branch(db: Session, scheme_id: Optional[int], branch_code: str):
+    """The (scheme_id, Branch) a roster row maps to. Creates the branch under that scheme if it is new."""
+    scheme_id = scheme_id or default_scheme_id(db)
+    code = (branch_code or "").strip().upper()
+    branch = db.query(Branch).filter(
+        Branch.scheme_id == scheme_id, Branch.code == code, Branch.is_deleted == False  # noqa: E712
+    ).first()
+    if not branch and scheme_id and code:
+        branch = Branch(scheme_id=scheme_id, code=code, name=code)
+        db.add(branch)
+        db.flush()
+    return scheme_id, branch
 
 
 def log_edit(

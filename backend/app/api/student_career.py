@@ -872,7 +872,6 @@ def list_on_campus_drives(user: User = Depends(get_current_user), db: Session = 
 
     drive_cards = []
     goal_match_count = 0
-    pkg_match_count = 0
     eligible_count = 0
 
     for d in drives:
@@ -895,8 +894,6 @@ def list_on_campus_drives(user: User = Depends(get_current_user), db: Session = 
 
         if d.goal_id and d.goal_id in _selected_goal_ids(prof):
             goal_match_count += 1
-        if prof.target_package_lpa and d.package_lpa and d.package_lpa >= prof.target_package_lpa:
-            pkg_match_count += 1
         if eligible:
             eligible_count += 1
 
@@ -923,14 +920,13 @@ def list_on_campus_drives(user: User = Depends(get_current_user), db: Session = 
 
     summary_text = (
         f"{goal_match_count} of {len(drives)} drives match your goal, "
-        f"{pkg_match_count} meet your target package, and you are eligible for {eligible_count}."
+        f"and you are eligible for {eligible_count}."
     )
 
     return {
         "campus_fit": {
             "total_drives": len(drives),
             "goal_matches": goal_match_count,
-            "package_matches": pkg_match_count,
             "eligible_count": eligible_count,
             "summary": summary_text,
             "label": AI_LABEL,

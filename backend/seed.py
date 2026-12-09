@@ -103,7 +103,7 @@ def seed_all(db: Session | None = None, demo_users: bool = False) -> None:
         db.flush()
 
         s_vtu = Scheme(name="VTU 2022 Scheme", kind="VTU", scheme_year=2022)
-        s_auto = Scheme(name="Autonomous 2023 Scheme", kind="Autonomous", college_id=c2.id, scheme_year=2023)
+        s_auto = Scheme(name="Autonomous 2025 Scheme", kind="Autonomous", college_id=c2.id, scheme_year=2025)
         db.add_all([s_vtu, s_auto])
         db.flush()
 
@@ -191,13 +191,11 @@ def seed_all(db: Session | None = None, demo_users: bool = False) -> None:
                     semester=4,
                     section="A",
                     lab_batch="B1",
-                    preferred_language="Kannada",
                     weekly_study_hours=24,
                     cgpa=8.1,
                     backlogs=0,
                     placement_mode="both",
                     career_goal_id=g_da.id,
-                    target_package_lpa=6.0,
                     ics_token=secrets.token_urlsafe(24),
                 )
             )

@@ -27,6 +27,36 @@ def test_student_crud_and_sync(db_and_client):
     assert client.get("/api/admin/students?q=1XX24CS001", headers=h).json()["total"] == 0
 
 
+def test_batch_promotion_and_schemes(db_and_client):
+    client, _ = db_and_client
+    h = _admin(client)
+    schemes = client.get("/api/admin/schemes", headers=h).json()
+    assert sorted((x["name"], x["scheme_year"]) for x in schemes) == [("Autonomous 2025 Scheme", 2025), ("VTU 2022 Scheme", 2022)]
+    vtu = next(x for x in schemes if x["kind"] == "VTU")["id"]
+    auto = next(x for x in schemes if x["kind"] == "Autonomous")["id"]
+    for i in range(3):
+        r = client.post("/api/admin/students", headers=h, json={
+            "batch_year": 2031, "semester": 3, "branch": "CSE", "usn": f"4CB31CS00{i}", "name": f"Kid {i}",
+            "phone": "9999999999", "email": f"kid{i}@example.com", "scheme_id": auto if i else None})
+        assert r.status_code == 200, r.text
+    assert client.post("/api/admin/students", headers=h, json={
+        "batch_year": 2031, "semester": 3, "branch": "CSE", "usn": "4CB31CS099", "name": "X", "phone": "9999999999",
+        "email": "x@example.com", "scheme_id": 12345}).status_code == 400
+    mine = [b for b in client.get("/api/admin/batches", headers=h).json() if b["batch_year"] == 2031]
+    assert sum(b["students"] for b in mine) == 3 and {b["scheme_id"] for b in mine} == {vtu, auto}
+
+    # promote the whole batch to the next semester
+    assert client.post("/api/admin/students/promote?batch_year=2031", headers=h).json() == {"promoted": 3, "already_final_semester": 0}
+    rows = client.get("/api/admin/students?batch_year=2031", headers=h).json()["students"]
+    assert {r["semester"] for r in rows} == {4}
+    # move the batch onto Autonomous 2025
+    assert client.post(f"/api/admin/students/set-scheme?scheme_id={auto}&batch_year=2031", headers=h).json()["updated"] == 3
+    assert client.get(f"/api/admin/students?scheme_id={auto}&batch_year=2031", headers=h).json()["total"] == 3
+    # semester 8 does not go further
+    client.post("/api/admin/students/bulk-move?batch_year=2031&to_semester=8", headers=h)
+    assert client.post("/api/admin/students/promote?batch_year=2031", headers=h).json() == {"promoted": 0, "already_final_semester": 3}
+
+
 def test_student_endpoints_need_admin(db_and_client):
     client, _ = db_and_client
     r = client.post("/api/auth/login", json={"email": "ananya@lakshya.edu", "password": "Student@123"})

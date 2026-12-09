@@ -80,7 +80,7 @@ python -m app.services.campus_recruiters_loader            # uses data/Campus_Re
 ### Profile (student and admin)
 The **Profile** link in the sidebar (and the Profile button at the top) opens a full page at `/profile`.
 - Everyone: edit name and phone, change password. Email (sign-in ID) and USN are read-only.
-- Students also edit scheme, branch, semester, section, lab batch, CGPA, backlogs, study hours, language, placement mode, target package and career goals, and can delete their account.
+- Students edit section, lab batch, CGPA, backlogs, study hours, placement mode and career goals, and can delete their account. Their name, phone, email, USN, scheme (VTU 2022 or Autonomous 2025), branch and semester are set by the admin only; when a new semester starts the admin moves each batch up (Admin > Students > Batches).
 
 ### Subject rules and priority
 `backend/app/services/subject_policy.py` holds both rules and runs on every backend start:

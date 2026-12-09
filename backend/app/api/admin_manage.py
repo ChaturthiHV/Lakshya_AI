@@ -44,7 +44,7 @@ from ..services.parsers import (
     extract_drive_file_id,
     extract_youtube_video_id,
 )
-from .deps import compute_dependents_summary, log_edit
+from .deps import compute_dependents_summary, default_scheme_id, ensure_schemes, log_edit, resolve_scheme_branch
 from .student_academic import _resource_urls
 
 router = APIRouter(prefix="/api/admin", tags=["admin-manage"])
@@ -58,6 +58,7 @@ class StudentReq(BaseModel):
     batch_year: int = Field(ge=2000, le=2100)
     semester: int = Field(ge=1, le=8)
     branch: str = Field(min_length=1, max_length=20)
+    scheme_id: Optional[int] = None  # VTU 2022 (default) or Autonomous 2025
     usn: str = Field(min_length=3, max_length=20)
     name: str = Field(min_length=1, max_length=150)
     phone: str = Field(min_length=5, max_length=20)
@@ -68,6 +69,7 @@ class StudentPatch(BaseModel):
     batch_year: Optional[int] = Field(default=None, ge=2000, le=2100)
     semester: Optional[int] = Field(default=None, ge=1, le=8)
     branch: Optional[str] = Field(default=None, max_length=20)
+    scheme_id: Optional[int] = None
     usn: Optional[str] = Field(default=None, max_length=20)
     name: Optional[str] = Field(default=None, max_length=150)
     phone: Optional[str] = Field(default=None, max_length=20)
@@ -77,6 +79,7 @@ class StudentPatch(BaseModel):
 def _student_out(r: StudentRoster) -> dict:
     return {
         "id": r.id, "batch_year": r.batch_year, "semester": r.semester, "branch": r.branch,
+        "scheme_id": r.scheme_id,
         "usn": r.usn, "name": r.name, "phone": r.phone, "email": r.email,
         "registered": r.registered_user_id is not None,
     }
@@ -104,16 +107,61 @@ def _sync_profile(db: Session, r: StudentRoster) -> None:
     prof = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
     if prof:
         prof.semester = r.semester
-        br = _branch_row(db, r.branch)
+        scheme_id, br = resolve_scheme_branch(db, r.scheme_id, r.branch)
+        r.scheme_id = scheme_id
+        prof.scheme_id = scheme_id
         if br:
             prof.branch_id = br.id
-            prof.scheme_id = br.scheme_id
+
+
+def _valid_scheme(db: Session, scheme_id: Optional[int]) -> int:
+    """One of the two college schemes; VTU 2022 when none is given."""
+    if scheme_id is None:
+        return default_scheme_id(db)
+    ids = {s.id for s in ensure_schemes(db).values()}
+    if scheme_id not in ids:
+        raise HTTPException(status_code=400, detail="Scheme must be VTU 2022 or Autonomous 2025.")
+    return scheme_id
+
+
+@router.get("/schemes")
+def list_schemes(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """The two college schemes, with how many students are on each."""
+    schemes = ensure_schemes(db)
+    db.commit()
+    counts = dict(db.query(StudentRoster.scheme_id, func.count(StudentRoster.id)).group_by(StudentRoster.scheme_id).all())
+    return [
+        {"id": s.id, "name": s.name, "kind": s.kind, "scheme_year": s.scheme_year, "students": counts.get(s.id, 0)}
+        for s in schemes.values()
+    ]
+
+
+@router.get("/batches")
+def list_batches(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Every (batch year, scheme, semester) group in the college list, so the admin can promote a batch."""
+    schemes = {s.id: s for s in ensure_schemes(db).values()}
+    db.commit()
+    rows = (
+        db.query(StudentRoster.batch_year, StudentRoster.scheme_id, StudentRoster.semester, func.count(StudentRoster.id))
+        .group_by(StudentRoster.batch_year, StudentRoster.scheme_id, StudentRoster.semester)
+        .order_by(StudentRoster.batch_year.desc(), StudentRoster.semester)
+        .all()
+    )
+    return [
+        {
+            "batch_year": by, "scheme_id": sid, "scheme_name": schemes[sid].name if sid in schemes else None,
+            "semester": sem, "students": n,
+        }
+        for by, sid, sem, n in rows
+    ]
 
 
 @router.get("/students")
 def list_students(
     semester: Optional[int] = Query(None),
     branch: Optional[str] = Query(None),
+    batch_year: Optional[int] = Query(None),
+    scheme_id: Optional[int] = Query(None),
     q: str = Query("", max_length=80),
     limit: int = Query(500, ge=1, le=3000),
     admin: User = Depends(require_admin),
@@ -122,6 +170,10 @@ def list_students(
     query = db.query(StudentRoster)
     if semester is not None:
         query = query.filter(StudentRoster.semester == semester)
+    if batch_year is not None:
+        query = query.filter(StudentRoster.batch_year == batch_year)
+    if scheme_id is not None:
+        query = query.filter(StudentRoster.scheme_id == scheme_id)
     if branch and branch.strip().upper() != "ALL":
         query = query.filter(StudentRoster.branch == branch.strip().upper())
     q = q.strip()
@@ -146,6 +198,7 @@ def add_student(req: StudentReq, admin: User = Depends(require_admin), db: Sessi
         raise HTTPException(status_code=409, detail="A student with this USN already exists.")
     r = StudentRoster(
         batch_year=req.batch_year, semester=req.semester, branch=req.branch.strip().upper(),
+        scheme_id=_valid_scheme(db, req.scheme_id),
         usn=usn, name=req.name.strip(), phone=req.phone.strip(), email=email,
     )
     db.add(r)
@@ -177,6 +230,8 @@ def update_student(student_id: int, req: StudentPatch, admin: User = Depends(req
         r.usn = usn
     if data.get("branch"):
         r.branch = data["branch"].strip().upper()
+    if data.get("scheme_id") is not None:
+        r.scheme_id = _valid_scheme(db, data["scheme_id"])
     for k in ("batch_year", "semester", "name", "phone"):
         if data.get(k) not in (None, ""):
             setattr(r, k, data[k].strip() if isinstance(data[k], str) else data[k])
@@ -209,24 +264,89 @@ def remove_student(
     return {"deleted": True, "account_deactivated": bool(old["registered"] and delete_account)}
 
 
+def _batch_query(db: Session, semester, batch_year, branch, scheme_id):
+    q = db.query(StudentRoster)
+    if semester is not None:
+        q = q.filter(StudentRoster.semester == semester)
+    if batch_year is not None:
+        q = q.filter(StudentRoster.batch_year == batch_year)
+    if scheme_id is not None:
+        q = q.filter(StudentRoster.scheme_id == scheme_id)
+    if branch and branch.upper() != "ALL":
+        q = q.filter(StudentRoster.branch == branch.strip().upper())
+    return q
+
+
 @router.post("/students/bulk-move")
 def bulk_move_students(
-    from_semester: int = Query(..., ge=1, le=8),
     to_semester: int = Query(..., ge=1, le=8),
+    from_semester: Optional[int] = Query(None, ge=1, le=8),
+    batch_year: Optional[int] = Query(None),
+    scheme_id: Optional[int] = Query(None),
     branch: Optional[str] = Query(None),
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    """Promote / move a whole semester (optionally one branch) at once."""
-    q = db.query(StudentRoster).filter(StudentRoster.semester == from_semester)
-    if branch and branch.upper() != "ALL":
-        q = q.filter(StudentRoster.branch == branch.strip().upper())
-    rows = q.all()
+    """Move a group of students to a semester. Pick the group by batch year, scheme, branch and/or current semester."""
+    if from_semester is None and batch_year is None:
+        raise HTTPException(status_code=400, detail="Give a batch year or a current semester.")
+    rows = _batch_query(db, from_semester, batch_year, branch, scheme_id).all()
     for r in rows:
+        old = _student_out(r)
         r.semester = to_semester
         _sync_profile(db, r)
+        log_edit(db, "student_roster", r.id, "edit", admin.id, old, _student_out(r))
     db.commit()
     return {"moved": len(rows)}
+
+
+@router.post("/students/promote")
+def promote_batch(
+    batch_year: int = Query(...),
+    branch: Optional[str] = Query(None),
+    scheme_id: Optional[int] = Query(None),
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Grant a batch the next semester (each student's semester + 1, up to 8). Used when a new semester starts."""
+    rows = _batch_query(db, None, batch_year, branch, scheme_id).all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="No students found for that batch.")
+    moved = skipped = 0
+    for r in rows:
+        if r.semester >= 8:
+            skipped += 1
+            continue
+        old = _student_out(r)
+        r.semester += 1
+        _sync_profile(db, r)
+        log_edit(db, "student_roster", r.id, "edit", admin.id, old, _student_out(r))
+        moved += 1
+    db.commit()
+    return {"promoted": moved, "already_final_semester": skipped}
+
+
+@router.post("/students/set-scheme")
+def set_batch_scheme(
+    scheme_id: int = Query(...),
+    batch_year: Optional[int] = Query(None),
+    semester: Optional[int] = Query(None, ge=1, le=8),
+    branch: Optional[str] = Query(None),
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Put a batch (and optionally one branch / semester) on VTU 2022 or Autonomous 2025."""
+    scheme_id = _valid_scheme(db, scheme_id)
+    if batch_year is None and semester is None and not branch:
+        raise HTTPException(status_code=400, detail="Give a batch year, semester or branch.")
+    rows = _batch_query(db, semester, batch_year, branch, None).all()
+    for r in rows:
+        old = _student_out(r)
+        r.scheme_id = scheme_id
+        _sync_profile(db, r)
+        log_edit(db, "student_roster", r.id, "edit", admin.id, old, _student_out(r))
+    db.commit()
+    return {"updated": len(rows)}
 
 
 @router.delete("/students")
@@ -958,15 +1078,17 @@ _STUDENT_COLS = ["batch_year", "semester", "branch", "usn", "name", "phone", "em
 def export_students(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(_STUDENT_COLS)
+    w.writerow(_STUDENT_COLS + ["scheme"])
+    names = {s.id: s.name for s in ensure_schemes(db).values()}
     for r in db.query(StudentRoster).order_by(StudentRoster.semester, StudentRoster.branch, StudentRoster.usn).all():
-        w.writerow([r.batch_year, r.semester, r.branch, r.usn, r.name, r.phone, r.email])
+        w.writerow([r.batch_year, r.semester, r.branch, r.usn, r.name, r.phone, r.email, names.get(r.scheme_id, "")])
     return {"filename": "students.csv", "csv": buf.getvalue()}
 
 
 @router.post("/students/import")
 async def import_students(file: UploadFile = File(...), admin: User = Depends(require_admin), db: Session = Depends(get_db)):
-    """Upload a CSV with columns batch_year,semester,branch,usn,name,phone,email. Existing students (same email or USN) are updated."""
+    """Upload a CSV with columns batch_year,semester,branch,usn,name,phone,email and an optional scheme column
+    ("VTU 2022" or "Autonomous 2025"; blank = VTU 2022). Existing students (same email or USN) are updated."""
     text = (await file.read()).decode("utf-8-sig", errors="replace")
     reader = csv.DictReader(io.StringIO(text))
     missing = [c for c in _STUDENT_COLS if c not in (reader.fieldnames or [])]
@@ -974,8 +1096,18 @@ async def import_students(file: UploadFile = File(...), admin: User = Depends(re
         raise HTTPException(status_code=400, detail=f"Missing column(s): {', '.join(missing)}")
     added = updated = 0
     errors: list[str] = []
+    by_kind = {s.kind: s.id for s in ensure_schemes(db).values()}
     for i, row in enumerate(reader, start=2):
         try:
+            label = (row.get("scheme") or "").strip().lower()
+            if not label:
+                row_scheme = None  # keep the student's current scheme (new students get VTU 2022)
+            elif "vtu" in label or "2022" in label:
+                row_scheme = by_kind["VTU"]
+            elif "auto" in label or "2025" in label:
+                row_scheme = by_kind["Autonomous"]
+            else:
+                raise ValueError("scheme must be VTU 2022 or Autonomous 2025")
             email = _clean_email(row["email"])
             usn = row["usn"].strip().upper()
             sem, year = int(row["semester"]), int(row["batch_year"])
@@ -988,11 +1120,13 @@ async def import_students(file: UploadFile = File(...), admin: User = Depends(re
             db.query(StudentRoster).filter(func.upper(StudentRoster.usn) == usn).first()
         if r:
             r.batch_year, r.semester, r.branch = year, sem, row["branch"].strip().upper()
+            if row_scheme:
+                r.scheme_id = row_scheme
             r.usn, r.name, r.phone, r.email = usn, row["name"].strip(), row["phone"].strip(), email
             _sync_profile(db, r)
             updated += 1
         else:
-            db.add(StudentRoster(batch_year=year, semester=sem, branch=row["branch"].strip().upper(), usn=usn,
+            db.add(StudentRoster(batch_year=year, semester=sem, branch=row["branch"].strip().upper(), usn=usn, scheme_id=row_scheme or by_kind["VTU"],
                                  name=row["name"].strip(), phone=row["phone"].strip(), email=email))
             added += 1
         db.flush()

@@ -31,6 +31,21 @@ async def lifespan(_app: FastAPI):
                 conn.execute(text("ALTER TABLE student_profiles ADD COLUMN profile_completed BOOLEAN NOT NULL DEFAULT 0"))
             if "career_goal_ids" not in cols:
                 conn.execute(text("ALTER TABLE student_profiles ADD COLUMN career_goal_ids JSON NOT NULL DEFAULT '[]'"))
+    if "student_profiles" in insp.get_table_names():
+        # Preferred language, tech-terms switch and target package were removed from the profile.
+        cols = {c["name"] for c in insp.get_columns("student_profiles")}
+        for gone in ("preferred_language", "keep_tech_terms_english", "target_package_lpa"):
+            if gone in cols:
+                try:
+                    with engine.begin() as conn:
+                        conn.execute(text(f"ALTER TABLE student_profiles DROP COLUMN {gone}"))
+                except Exception:
+                    logging.exception("Could not drop student_profiles.%s (harmless; the column is ignored)", gone)
+    if "student_roster" in insp.get_table_names():
+        rcols = {c["name"] for c in insp.get_columns("student_roster")}
+        if "scheme_id" not in rcols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE student_roster ADD COLUMN scheme_id INTEGER REFERENCES schemes(id)"))
     if "subjects" in insp.get_table_names():
         scols = {c["name"] for c in insp.get_columns("subjects")}
         if "priority" not in scols:
@@ -94,6 +109,17 @@ async def lifespan(_app: FastAPI):
     yield
 
 
+def _ensure_schemes_and_roster(db):
+    """Keep exactly the VTU 2022 and Autonomous 2025 schemes; give roster rows without a scheme VTU 2022."""
+    from .api.deps import ensure_schemes
+    from .models import StudentRoster
+
+    schemes = ensure_schemes(db)
+    vtu = schemes["VTU"]
+    db.query(StudentRoster).filter(StudentRoster.scheme_id.is_(None)).update({"scheme_id": vtu.id}, synchronize_session=False)
+    db.commit()
+
+
 def _startup_seed():
     backend_dir = str(Path(__file__).resolve().parents[1])
     if backend_dir not in sys.path:
@@ -103,6 +129,7 @@ def _startup_seed():
         from seed import ensure_roster_branches, seed_all
         seed_all(db)  # catalog content only; no demo accounts
         ensure_roster_branches(db)
+        _ensure_schemes_and_roster(db)
         # Load the CSV catalog (skills, career goals, goal skills, prerequisites) so students can pick from all of it.
         # Add-only: rows that already exist (including admin edits, hidden or deleted rows) are never overwritten.
         try:

@@ -103,7 +103,11 @@ EVENT_TYPES = [
     "special working day",
     "other",
 ]
-SUPPORTED_LANGUAGES = ["English", "Kannada", "Hindi", "Tamil", "Telugu", "Malayalam"]
+# The only two schemes the college runs. Admin assigns one to every student batch.
+SCHEMES = [
+    {"name": "VTU 2022 Scheme", "kind": "VTU", "scheme_year": 2022},
+    {"name": "Autonomous 2025 Scheme", "kind": "Autonomous", "scheme_year": 2025},
+]
 
 
 @lru_cache

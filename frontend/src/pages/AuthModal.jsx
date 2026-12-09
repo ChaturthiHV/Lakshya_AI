@@ -15,12 +15,9 @@ export function AuthModal({ onClose }) {
     scheme_id: p.scheme_id || '',
     branch_id: p.branch_id || '',
     semester: p.semester || 4,
-    preferred_language: p.preferred_language || 'English',
-    keep_tech_terms_english: p.keep_tech_terms_english ?? true,
     weekly_study_hours: p.weekly_study_hours || 24,
     placement_mode: p.placement_mode || 'both',
     career_goal_ids: p.career_goal_ids?.length ? p.career_goal_ids : p.career_goal_id ? [p.career_goal_id] : [],
-    target_package_lpa: p.target_package_lpa ?? '',
   })
 
   const toggleGoal = (gid) => {
@@ -39,15 +36,9 @@ export function AuthModal({ onClose }) {
       await api('/api/auth/profile', {
         method: 'PUT',
         body: {
-          scheme_id: profForm.scheme_id ? Number(profForm.scheme_id) : null,
-          branch_id: profForm.branch_id ? Number(profForm.branch_id) : null,
-          semester: Number(profForm.semester),
-          preferred_language: profForm.preferred_language,
-          keep_tech_terms_english: profForm.keep_tech_terms_english,
           weekly_study_hours: Number(profForm.weekly_study_hours),
           placement_mode: profForm.placement_mode,
           career_goal_ids: profForm.career_goal_ids,
-          target_package_lpa: profForm.target_package_lpa === '' ? null : Number(profForm.target_package_lpa),
         },
       })
       await refreshMe()
@@ -99,33 +90,15 @@ export function AuthModal({ onClose }) {
           <div className="grid sm:grid-cols-2 gap-3">
             <label className="grid gap-1 text-sm font-semibold">
               Scheme
-              <select value={profForm.scheme_id} onChange={(e) => setProfForm({ ...profForm, scheme_id: e.target.value })}>
-                <option value="">Select scheme</option>
-                {meta.schemes.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name} ({s.kind})</option>
-                ))}
-              </select>
+              <input type="text" value={(meta.schemes || []).find((x) => x.id === p.scheme_id)?.name || 'Not assigned yet'} disabled readOnly />
             </label>
             <label className="grid gap-1 text-sm font-semibold">
               Branch
-              <select value={profForm.branch_id} onChange={(e) => setProfForm({ ...profForm, branch_id: e.target.value })}>
-                <option value="">Select branch</option>
-                {meta.branches.map((b) => (
-                  <option key={b.id} value={b.id}>{b.code} — {b.name}</option>
-                ))}
-              </select>
+              <input type="text" value={(meta.branches || []).find((x) => x.id === p.branch_id)?.name || 'Not assigned yet'} disabled readOnly />
             </label>
             <label className="grid gap-1 text-sm font-semibold">
-              Semester (1-8)
-              <input type="number" min={1} max={8} value={profForm.semester} onChange={(e) => setProfForm({ ...profForm, semester: e.target.value })} />
-            </label>
-            <label className="grid gap-1 text-sm font-semibold">
-              Preferred language
-              <select value={profForm.preferred_language} onChange={(e) => setProfForm({ ...profForm, preferred_language: e.target.value })}>
-                {(meta.languages || ['English', 'Kannada', 'Hindi']).map((l) => (
-                  <option key={l}>{l}</option>
-                ))}
-              </select>
+              Semester
+              <input type="text" value={p.semester ? `Semester ${p.semester}` : 'Not assigned yet'} disabled readOnly />
             </label>
             <label className="grid gap-1 text-sm font-semibold">
               Weekly study hours
@@ -138,10 +111,6 @@ export function AuthModal({ onClose }) {
                 <option value="on-campus">On-campus only</option>
                 <option value="off-campus">Off-campus only</option>
               </select>
-            </label>
-            <label className="grid gap-1 text-sm font-semibold">
-              Target package (LPA)
-              <input type="number" step="0.5" min={0} value={profForm.target_package_lpa} onChange={(e) => setProfForm({ ...profForm, target_package_lpa: e.target.value })} />
             </label>
           </div>
 

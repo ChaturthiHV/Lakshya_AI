@@ -6,6 +6,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from ..api.deps import default_scheme_id
 from ..models import EditHistory, StudentRoster
 
 ROSTER_CSV = Path(__file__).resolve().parents[3] / "data" / "csv" / "05_student_roster.csv"
@@ -29,6 +30,7 @@ def load_roster(db: Session, path: Path = ROSTER_CSV) -> int:
         if old.get("usn"):
             existing_usn.add(str(old["usn"]).strip().upper())
     added = 0
+    vtu_id = default_scheme_id(db)  # every student starts on VTU 2022; the admin moves a batch to Autonomous 2025
     with open(path, newline="", encoding="utf-8") as f:
         for r in csv.DictReader(f):
             email = r["email"].strip().lower()
@@ -37,7 +39,7 @@ def load_roster(db: Session, path: Path = ROSTER_CSV) -> int:
                 continue
             db.add(StudentRoster(
                 batch_year=int(r["batch_year"]), semester=int(r["semester"]), branch=r["branch"],
-                usn=usn, name=r["name"], phone=r["phone"], email=email,
+                usn=usn, scheme_id=vtu_id, name=r["name"], phone=r["phone"], email=email,
             ))
             existing.add(email)
             existing_usn.add(usn.upper())
