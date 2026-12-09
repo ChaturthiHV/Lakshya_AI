@@ -225,6 +225,46 @@ def _ensure_personal_timetable(db: Session, user: User, prof: StudentProfile) ->
     db.flush()
 
 
+def _when(days: int) -> str:
+    return "today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days"
+
+
+def _deadline_alerts(my_events: list[dict[str, Any]], upcoming_drives: list[dict[str, Any]], regs: set[int]) -> list[dict[str, Any]]:
+    """Live alerts for exams, internal tests, submissions and placement drives that are coming up soon."""
+    today = today_ist()
+    out: list[dict[str, Any]] = []
+    for e in upcoming(my_events, today):
+        dl = e["days_left"]
+        et = e["event_type"]
+        if et in EXAM_TYPES and dl <= 7:
+            label, route = "Exam", "/calendar"
+        elif et in CIE_TYPES and dl <= 5:
+            label, route = "Internal test", "/calendar"
+        elif et not in EXAM_TYPES and et not in CIE_TYPES and dl <= 3:
+            label, route = "Submission" if et == "submission" else "Deadline", "/calendar"
+        else:
+            continue
+        out.append({
+            "id": f"due_{et}_{e['date']}_{e['title']}"[:120],
+            "title": f"{label} {_when(dl)}: {e['title']}",
+            "message": f"{e['date']}" + (f" · {e['subject_code']}" if e.get("subject_code") else ""),
+            "kind": "deadline", "is_read": False, "derived": True,
+            "severity": "high" if dl <= 2 else "medium", "route": "/calendar", "days_left": dl,
+        })
+    for d in upcoming_drives:
+        dl = d["days_left"]
+        if dl <= 7:
+            out.append({
+                "id": f"due_drive_{d['id']}_{d['drive_date']}",
+                "title": f"Placement drive {_when(dl)}: {d['company']}",
+                "message": f"{d['role']} · {d['drive_date']}" + ("" if d["id"] in regs else " · you have not registered yet"),
+                "kind": "deadline", "is_read": False, "derived": True,
+                "severity": "high" if dl <= 2 else "medium", "route": "/jobs", "days_left": dl,
+            })
+    out.sort(key=lambda x: x["days_left"])
+    return out
+
+
 def _dashboard_context(db: Session, user: User) -> dict[str, Any]:
     prof = _get_profile(db, user)
     today = today_ist()
@@ -332,13 +372,37 @@ def _dashboard_context(db: Session, user: User) -> dict[str, Any]:
             for t in today_tasks
         ],
         "week_streak": week_days,
-        "notices": [{"id": n.id, "title": n.title, "message": n.message, "kind": n.kind, "is_read": n.is_read} for n in notices],
+        "notices": _deadline_alerts(my_events, upcoming_drives, regs) + [
+            {"id": n.id, "title": n.title, "message": n.message, "kind": n.kind, "is_read": n.is_read} for n in notices
+        ],
     }
 
 
 @router.get("/dashboard")
 def get_home_dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return _dashboard_context(db, user)
+
+
+@router.get("/notices")
+def get_notices(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Light version of the dashboard's notices (a handful of queries) for the alerts bell and the alarms."""
+    prof = _get_profile(db, user)
+    my_events = student_academic_events(db, user.id)
+    today = today_ist()
+    drives = db.query(Drive).filter(Drive.is_deleted == False, Drive.status == "Published").all()  # noqa: E712
+    regs = {r.drive_id for r in db.query(StudentDriveRegistration).filter(StudentDriveRegistration.user_id == user.id).all()}
+    upcoming_drives = [
+        {"id": d.id, "company": d.company_name, "role": d.role, "drive_date": d.drive_date, "days_left": days_until(d.drive_date, today)}
+        for d in drives
+        if d.drive_date and (days_until(d.drive_date, today) or -1) >= 0
+    ]
+    upcoming_drives.sort(key=lambda x: x["days_left"])
+    rows = db.query(InAppNotice).filter(
+        (InAppNotice.user_id == user.id) | (InAppNotice.college_id == prof.college_id)
+    ).order_by(InAppNotice.created_at.desc()).limit(10).all()
+    return {"notices": _deadline_alerts(my_events, upcoming_drives, regs) + [
+        {"id": n.id, "title": n.title, "message": n.message, "kind": n.kind, "is_read": n.is_read} for n in rows
+    ]}
 
 
 @router.post("/notices/read-all")

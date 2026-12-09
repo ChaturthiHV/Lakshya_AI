@@ -39,7 +39,7 @@ const STUDENT = [
 ]
 const ADMIN = [
   { items: [['/admin', 'Overview', 'grid']] },
-  { label: 'Manage', items: [['/admin/data', 'Content', 'file'], ['/admin/students', 'Students', 'users'], ['/admin/career', 'Career & calendar', 'target'], ['/admin/reports', 'Reports inbox', 'inbox']] },
+  { label: 'Manage', items: [['/admin/data', 'Content', 'file'], ['/admin/students', 'Students', 'users'], ['/admin/career', 'Career', 'target'], ['/admin/reports', 'Reports inbox', 'inbox']] },
 ]
 const ONBOARDING = [{ items: [['/onboarding', 'Complete profile', 'user']] }]
 

@@ -41,9 +41,9 @@ export function AlarmManager() {
   const fired = useRef(null)
   const snoozed = useRef([])
 
-  const fire = (id, title, sub, spoken) => {
+  const fire = (id, title, sub, spoken, route = '/day', noticeId = null) => {
     const s = getAlarmSettings()
-    setActive((a) => (a.some((x) => x.id === id) ? a : [...a, { id, title, sub, spoken }]))
+    setActive((a) => (a.some((x) => x.id === id) ? a : [...a, { id, title, sub, spoken, route, noticeId }]))
     if (s.sound) startRing()
     if (s.speak) speak(spoken)
     try {
@@ -51,13 +51,23 @@ export function AlarmManager() {
         const n = new Notification(title, { body: sub, tag: id, requireInteraction: true })
         n.onclick = () => {
           window.focus()
-          navigate('/day')
+          navigate(route)
           n.close()
         }
       }
       navigator.vibrate?.([300, 150, 300])
     } catch {
       /* notifications are optional */
+    }
+  }
+
+  const notices = useRef([])
+  const loadNotices = async () => {
+    try {
+      const d = await api('/api/student/planning/notices')
+      notices.current = d.notices || []
+    } catch {
+      /* try again on the next refresh */
     }
   }
 
@@ -76,7 +86,8 @@ export function AlarmManager() {
     window.addEventListener('keydown', unlock, { once: true })
 
     loadPlan()
-    const refresh = setInterval(loadPlan, 60000)
+    loadNotices()
+    const refresh = setInterval(() => { loadPlan(); loadNotices() }, 180000)
     const onChange = () => loadPlan()
     const onTest = () => fire(`test-${Date.now()}`, 'Test alarm', 'This is how your alarm will look and sound.', 'This is a test alarm')
     window.addEventListener('lakshya:plan-changed', onChange)
@@ -106,10 +117,19 @@ export function AlarmManager() {
           }
         }
       }
+      // Alarm for deadlines coming up (exams, tests, submissions, placement drives) and for admin replies
+      for (const n of notices.current) {
+        if (n.is_read) continue
+        const key = `notice|${n.id}`
+        if (fired.current.set.has(key)) continue
+        fired.current.set.add(key)
+        saveFired(date, fired.current.set)
+        fire(key, n.title, n.message, n.title, n.route || '/day', n.derived ? null : n.id)
+      }
       const due = snoozed.current.filter((x) => sec >= x.at)
       if (due.length) {
         snoozed.current = snoozed.current.filter((x) => sec < x.at)
-        due.forEach((x) => fire(`snooze-${x.id}-${sec}`, x.title, x.sub, x.spoken))
+        due.forEach((x) => fire(`snooze-${x.id}-${sec}`, x.title, x.sub, x.spoken, x.route, x.noticeId))
       }
     }
     const tick = setInterval(check, 5000)
@@ -126,6 +146,8 @@ export function AlarmManager() {
   }, [])
 
   const close = (id) => {
+    const item = active.find((x) => x.id === id)
+    if (item?.noticeId) api(`/api/student/planning/notices/${item.noticeId}/read`, { method: 'POST' }).catch(() => { })
     setActive((a) => {
       const rest = a.filter((x) => x.id !== id)
       if (!rest.length) stopRing()
@@ -134,7 +156,7 @@ export function AlarmManager() {
   }
 
   const snooze = (a) => {
-    snoozed.current.push({ id: a.id, at: istNow().sec + 300, title: a.title, sub: a.sub, spoken: a.spoken })
+    snoozed.current.push({ id: a.id, at: istNow().sec + 300, title: a.title, sub: a.sub, spoken: a.spoken, route: a.route, noticeId: a.noticeId })
     close(a.id)
   }
 
@@ -159,10 +181,10 @@ export function AlarmManager() {
               className="btn s g"
               onClick={() => {
                 close(a.id)
-                navigate('/day')
+                navigate(a.route || '/day')
               }}
             >
-              Open plan
+              {a.route && a.route !== '/day' ? 'Open' : 'Open plan'}
             </button>
           </div>
         </div>

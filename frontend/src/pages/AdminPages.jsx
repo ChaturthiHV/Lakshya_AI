@@ -20,7 +20,7 @@ function AdminGuard({ children }) {
 }
 
 export function AdminOverviewPage() {
-  const { user, toast } = useApp()
+  const { user } = useApp()
   const [data, setData] = useState(null)
 
   const load = async () => {
@@ -33,156 +33,55 @@ export function AdminOverviewPage() {
     load()
   }, [user])
 
-  const runLinkCheck = async () => {
-    const res = await api('/api/admin/link-checker', { method: 'POST' })
-    toast(`Checked ${res.checked} link(s): ${res.broken_count} broken`)
-    load()
-  }
-
-  const undoLast = async () => {
-    const res = await api('/api/admin/history/undo-last', { method: 'POST' })
-    toast(res.undone ? `Undid last edit on ${res.table_name}` : res.message)
-    load()
-  }
-
   return (
     <AdminGuard>
       {!data ? (
         <div className="card">Loading anonymous analytics...</div>
       ) : (
         <div className="grid gap-6">
-          <div className="card flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="mb-0 text-xl">Admin Control Center</h2>
-              <small className="mut">
-                Anonymous platform health, curriculum coverage, placement readiness, and pending actions (no student PII is exposed).
-              </small>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" className="btn s" onClick={runLinkCheck}>
-                Run link checker
-              </button>
-              <button type="button" className="btn s g" onClick={undoLast}>
-                Undo last edit
-              </button>
-            </div>
-          </div>
-
-          <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid md:grid-cols-3 gap-4">
             <div className="card grid gap-2 content-between">
-              <Stat
-                t="Students (anonymous)"
-                v={data.counts.students_anonymous}
-                d={`Roster: ${data.counts.roster_total ?? data.counts.students_anonymous} · ${data.counts.branches_count ?? 0} branch(es)`}
-              />
+              <Stat t="Total students" v={data.counts.roster_total ?? data.counts.students_anonymous} d={`${data.counts.students_anonymous} registered on the app`} />
               <Link className="btn s g w-fit" to="/admin/students">Manage Students &rarr;</Link>
             </div>
             <div className="card grid gap-2 content-between">
-              <Stat
-                t="Curriculum Coverage"
-                v={`${data.curriculum_coverage?.coverage_pct ?? 0}%`}
-                d={`${data.curriculum_coverage?.modules_total ?? 0} modules · ${data.curriculum_coverage?.notes_total ?? 0} notes · ${(data.curriculum_coverage?.resources_total ?? 0) + (data.curriculum_coverage?.videos_total ?? 0) + (data.curriculum_coverage?.papers_total ?? 0)} links/videos`}
-              />
+              <Stat t="Total subjects" v={data.counts.subjects_total ?? 0} d="Unique subject codes" />
               <Link className="btn s g w-fit" to="/admin/data">Manage Subjects &rarr;</Link>
             </div>
             <div className="card grid gap-2 content-between">
-              <Stat
-                t="Placement & Career"
-                v={`${data.counts.upcoming_drives} drives`}
-                d={`${data.counts.goals_total ?? 0} career goals · ${data.counts.skills_total ?? 0} skills · ${data.counts.projects_total ?? 0} projects`}
-              />
+              <Stat t="Total companies" v={data.counts.companies_total ?? 0} d="On-campus companies" />
               <Link className="btn s g w-fit" to="/admin/career">Manage Career &rarr;</Link>
             </div>
-            <div className="card grid gap-2 content-between">
-              <Stat
-                t="Action Queue"
-                v={(data.counts.open_reports || 0) + (data.counts.pending_reviews || 0) + (data.counts.broken_links || 0)}
-                d={`${data.counts.open_reports || 0} reports · ${data.counts.pending_reviews || 0} drafts · ${data.counts.broken_links || 0} broken`}
-                chipTone={data.counts.broken_links || data.counts.open_reports ? 'bad' : 'ok'}
-                chip={data.counts.broken_links || data.counts.open_reports ? 'Action' : 'Clear'}
-              />
-              <Link className="btn s g w-fit" to="/admin/reports">Open Inbox &rarr;</Link>
-            </div>
           </div>
 
-          <div className="grid g2">
-            <div className="card grid gap-3">
-              <div>
-                <h3 className="mb-0">Top Student Skill Gaps (anonymous)</h3>
-                <small className="mut">Percentage of active student profiles below proficiency threshold.</small>
-              </div>
-              <div className="h-[220px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.common_missing_skills}>
-                    <XAxis dataKey="skill" />
-                    <YAxis unit="%" />
-                    <Tooltip />
-                    <RBar dataKey="pct_students" fill="#2f4bff" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-              {(data.unknown_jd_skills?.length || 0) > 0 && (
-                <div className="pt-2 border-t border-[var(--ln)]">
-                  <small className="mut block mb-1 font-semibold">Unmapped terms from student-pasted JDs (consider adding as Skills):</small>
-                  <div className="flex flex-wrap gap-1.5">
-                    {data.unknown_jd_skills.map((u) => (
-                      <span key={u.keyword} className="clean-chip warn">
-                        {u.keyword} ({u.mentions})
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
+          <div className="card grid gap-3">
+            <div>
+              <h3 className="mb-0">Students registered per company</h3>
+              <small className="mut">Students who registered for each company's drive.</small>
             </div>
-
-            <div className="card grid gap-3 content-start">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="mb-0">Drive Readiness ({data.drive_readiness.length})</h3>
-                  <small className="mut">Anonymous CGPA/backlog eligibility vs required skill match.</small>
-                </div>
-                <Link className="btn s g" to="/admin/career">Drives &rarr;</Link>
-              </div>
-              {!data.drive_readiness.length && (
-                <p className="mut text-sm">No active placement drives yet. Add drives under Career &rarr; Drives.</p>
-              )}
-              {data.drive_readiness.map((d) => (
-                <div key={d.drive_id} className="grid gap-1 pb-2 border-b border-[var(--ln)] last:border-b-0">
-                  <div className="flex justify-between gap-2 text-sm">
-                    <b>
-                      {d.company} · {d.role}
-                    </b>
-                    <span className="mut">
-                      Eligible {d.eligible_pct}% · Ready {d.role_ready_pct}%
-                    </span>
-                  </div>
-                  <Bar pct={d.role_ready_pct} color="var(--ok)" />
-                  {d.missing_skills?.length > 0 && (
-                    <small className="mut">Key skills: {d.missing_skills.slice(0, 5).join(', ')}</small>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="card grid gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="mb-0">Curriculum &amp; Review Priority List</h3>
-                <small className="mut">Missing modules, notes, and pending draft approvals across the catalog.</small>
-              </div>
-              <Link className="btn s g" to="/admin/data">Fix in Content &rarr;</Link>
-            </div>
-            {!data.todo.length && <p className="mut text-sm mb-0">All subjects, notes, and reviews are covered.</p>}
-            <div className="grid md:grid-cols-2 gap-2">
-              {data.todo.map((t, i) => (
-                <div key={i} className="task car">
-                  <span className="dot c" />
-                  <span className="flex-1 text-sm">{t.message}</span>
-                  <span className="chip">{t.type}</span>
-                </div>
-              ))}
-            </div>
+            {!(data.company_registrations || []).length && (
+              <p className="mut text-sm mb-0">No companies added yet. Add them under Career &rarr; Drives.</p>
+            )}
+            {(data.company_registrations || []).map((c) => (
+              <details key={c.drive_id} className="pb-2 border-b border-[var(--ln)] last:border-b-0">
+                <summary className="cursor-pointer text-sm">
+                  <b>{c.company} · {c.role}</b>
+                  <span className="mut"> — {c.students.length} registered</span>
+                </summary>
+                {c.students.length === 0 ? (
+                  <p className="mut text-sm mt-2 mb-0">No students registered yet.</p>
+                ) : (
+                  <Table
+                    rows={c.students}
+                    cols={[
+                      ['Name', (r) => r.name],
+                      ['USN', (r) => r.usn || '—'],
+                      ['Email', (r) => r.email],
+                    ]}
+                  />
+                )}
+              </details>
+            ))}
           </div>
         </div>
       )}
@@ -544,20 +443,17 @@ export function AdminCareerPage() {
   const { user, refreshMeta, toast } = useApp()
   const [tab, setTab] = useState(0)
   const [data, setData] = useState(null)
-  const [calEvents, setCalEvents] = useState([])
   const EMPTY_DRIVE = { company_name: '', domain: '', role: '', jd_text: '', skills: '', other_skills: '', drive_date: '', package_lpa: '', min_cgpa: '', max_backlogs: '', registration_link: '', status: 'Published' }
   const [driveForm, setDriveForm] = useState(EMPTY_DRIVE)
   const [editingDrive, setEditingDrive] = useState(null)
   const [skillForm, setSkillForm] = useState({ name: '', category: 'Technical', estimated_hours_per_level: 10, prerequisite_ids: [] })
   const [goalForm, setGoalForm] = useState({ name: '', description: '', skill_ids: [], required_level: 3 })
   const [editingGoalId, setEditingGoalId] = useState(null)
-  const [calForm, setCalForm] = useState({ title: '', event_type: 'holiday', start_date: '', end_date: '' })
 
   const load = async () => {
     if (!user || !['college_admin', 'super_admin'].includes(user.role)) return
-    const [c, cal] = await Promise.all([api('/api/admin/career/all'), api('/api/admin/calendar')])
+    const c = await api('/api/admin/career/all')
     setData(c)
-    setCalEvents(cal)
   }
 
   useEffect(() => {
@@ -723,20 +619,6 @@ export function AdminCareerPage() {
     load()
   }
 
-  const reviewQuiz = async (id, st) => {
-    await api(`/api/admin/career/diagnostic-questions/${id}/status?status_val=${st}`, { method: 'PUT' })
-    toast(`Diagnostic question marked ${st}`)
-    load()
-  }
-
-  const publishCalEvent = async (e) => {
-    e.preventDefault()
-    await api('/api/admin/calendar/publish', { method: 'POST', body: { events: [calForm] } })
-    setCalForm({ title: '', event_type: 'holiday', start_date: '', end_date: '' })
-    toast('College calendar published & students notified')
-    load()
-  }
-
   return (
     <AdminGuard>
       {!data ? (
@@ -744,7 +626,7 @@ export function AdminCareerPage() {
       ) : (
         <div className="grid gap-6">
           <div className="tabs">
-            {['Drives', 'Skills & goals', 'Quiz review', 'Courses & job feed', 'College calendar'].map((t, i) => (
+            {['Drives', 'Skills & goals'].map((t, i) => (
               <button key={t} type="button" className={tab === i ? 'on' : ''} onClick={() => setTab(i)}>
                 {t}
               </button>
@@ -1010,73 +892,6 @@ export function AdminCareerPage() {
                   )}
                 />
               </div>
-            </div>
-          )}
-
-          {tab === 2 && (
-            <div className="card">
-              <h3>Diagnostic quiz review (Draft → Published)</h3>
-              {data.diagnostic_questions.map((q) => (
-                <div key={q.id} className="task">
-                  <div className="flex-1">
-                    <b>L{q.level} ({q.q_type})</b>: {q.prompt}
-                  </div>
-                  <span className={`chip ${q.status === 'Published' ? 'ok' : 'warn'}`}>{q.status}</span>
-                  <button type="button" className="btn s" onClick={() => reviewQuiz(q.id, 'Published')}>
-                    Approve
-                  </button>
-                  <button type="button" className="btn s g" onClick={() => reviewQuiz(q.id, 'Hidden')}>
-                    Hide
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {tab === 3 && (
-            <div className="grid gap-4">
-              <div className="card">
-                <h3>Adzuna Job Feed Settings</h3>
-                <p className="text-sm mut">
-                  Goals tracked: {data.job_feed_settings.goals.join(', ')} · Monthly API calls remaining:{' '}
-                  <b>{data.job_feed_settings.calls_remaining}</b>
-                </p>
-              </div>
-              <Table
-                rows={data.courses}
-                cols={[
-                  ['Course', (r) => r.title],
-                  ['Platform', (r) => r.platform],
-                  ['Hours', (r) => r.duration_hours],
-                  ['Link', (r) => <span className={`chip ${r.link_healthy ? 'ok' : 'bad'}`}>{r.link_healthy ? 'Healthy' : 'Broken'}</span>],
-                ]}
-              />
-            </div>
-          )}
-
-          {tab === 4 && (
-            <div className="grid lg:grid-cols-[320px_1fr] gap-6 items-start">
-              <form className="card grid gap-2" onSubmit={publishCalEvent}>
-                <h3>Publish college calendar event</h3>
-                <input type="text" required placeholder="Title" value={calForm.title} onChange={(e) => setCalForm({ ...calForm, title: e.target.value })} />
-                <select value={calForm.event_type} onChange={(e) => setCalForm({ ...calForm, event_type: e.target.value })}>
-                  <option value="holiday">holiday</option>
-                  <option value="internal test">internal test</option>
-                  <option value="theory exam">theory exam</option>
-                  <option value="submission">submission</option>
-                </select>
-                <input type="date" required value={calForm.start_date} onChange={(e) => setCalForm({ ...calForm, start_date: e.target.value, end_date: e.target.value })} />
-                <button className="btn s">Publish & notify students</button>
-              </form>
-              <Table
-                rows={calEvents}
-                cols={[
-                  ['Event', (r) => r.title],
-                  ['Type', (r) => r.event_type],
-                  ['Start', (r) => r.start_date],
-                  ['Status', (r) => r.status],
-                ]}
-              />
             </div>
           )}
         </div>

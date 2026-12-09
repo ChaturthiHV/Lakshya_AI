@@ -9,12 +9,15 @@ duplicating them. The load is all-or-nothing: any bad row or cycle aborts before
 """
 from __future__ import annotations
 
+import logging
+
 import csv
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
 CSV_DIR = Path(__file__).resolve().parents[3] / "data" / "csv"
+log = logging.getLogger(__name__)
 LEGACY_SKILL_NAMES = {"git": "Git & GitHub"}  # old seed name -> name used in 01_skills.csv
 VALID_STATUS = {"draft": "Draft", "published": "Published", "hidden": "Hidden"}
 
@@ -210,17 +213,25 @@ def load_catalog(db, csv_dir: Path | str | None = None, update_existing: bool = 
                                       lambda gid=gid, sid=sid, values=values: GoalSkillReq(goal_id=gid, skill_id=sid, **values), values)
 
         edges = {(x.skill_id, x.prerequisite_skill_id): x for x in db.query(SkillPrerequisite).all()}
+        skill_ids = [s.id for s in skills.values()]
+        # prerequisite -> skill arrows that are live right now (what is already in the database)
+        live = {(pid, sid) for (sid, pid), e in edges.items() if not e.is_deleted}
+        if has_cycle(skill_ids, list(live)):
+            raise ValueError("The prerequisites already in the database contain a cycle; fix them in Admin > Career > Skills first")
         for r in data["prerequisites"]:
             sid, pid = skills[r["skill"].lower()].id, skills[r["prerequisite"].lower()].id
+            if (sid, pid) not in edges and has_cycle(skill_ids, list(live | {(pid, sid)})):
+                # This CSV edge clashes with prerequisites already saved (e.g. added by an admin): skip just this one
+                # instead of aborting the whole catalog load.
+                log.warning("Skipped prerequisite %r -> %r: it would create a cycle with existing prerequisites", r["prerequisite"], r["skill"])
+                stats["prerequisites"]["skipped"] = stats["prerequisites"].get("skipped", 0) + 1
+                continue
             values = {"status": r["status"]}
             edges[(sid, pid)] = upsert("prerequisites", edges.get((sid, pid)),
                                        lambda sid=sid, pid=pid, values=values: SkillPrerequisite(skill_id=sid, prerequisite_skill_id=pid, **values), values)
+            if not edges[(sid, pid)].is_deleted:
+                live.add((pid, sid))
         db.flush()
-
-        # Final guard: the combined graph (existing DB edges + CSV edges) must stay acyclic.
-        live = [(pid, sid) for (sid, pid), e in edges.items() if not e.is_deleted]
-        if has_cycle([s.id for s in skills.values()], live):
-            raise ValueError("Prerequisite cycle: the CSV edges conflict with prerequisites already in the database")
         db.commit()
     except Exception:
         db.rollback()

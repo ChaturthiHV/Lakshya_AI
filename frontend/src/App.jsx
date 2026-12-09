@@ -33,7 +33,7 @@ const TITLES = {
   '/admin': 'Admin overview',
   '/admin/data': 'Subjects, notes & papers',
   '/admin/students': 'Students, branches & semesters',
-  '/admin/career': 'Drives, goals, courses & calendar',
+  '/admin/career': 'Drives, skills & goals',
   '/admin/reports': 'Reports inbox',
 }
 
@@ -60,7 +60,7 @@ function AppInner() {
         .catch(() => { })
       return
     }
-    api('/api/student/planning/dashboard')
+    api('/api/student/planning/notices')
       .then((d) => setNotices(d.notices || []))
       .catch(() => { })
   }, [user, pathname, isAdminAccount])
@@ -218,8 +218,8 @@ function AppInner() {
           <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
             <small className="mut">
               {isAdminAccount
-                ? 'Live counts of open student reports, pending skill/goal approvals, draft questions, and broken links.'
-                : 'Schedule updates, moved tasks, college calendar announcements, and exam reminders.'}
+                ? 'New skill and career goal requests from students, and open student reports. They clear once you accept or resolve them.'
+                : 'Exam, test, submission and placement drive reminders, admin replies on your requests and reports, and schedule updates.'}
             </small>
             {!isAdminAccount && unreadNoticesCount > 0 && (
               <button type="button" className="btn s g" onClick={markAllStudentNoticesRead}>

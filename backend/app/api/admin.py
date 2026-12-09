@@ -198,8 +198,37 @@ def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(g
     projects_total = db.query(Project).filter(Project.is_deleted == False, Project.status == "Published").count()  # noqa: E712
     coverage_pct = round(codes_with_mods * 100 / max(1, unique_sub_codes))
 
+    # Students registered per company (drive)
+    from ..models import StudentDriveRegistration
+    drive_ids = [d.id for d in drives]
+    regs_by_drive: dict[int, list] = {}
+    if drive_ids:
+        rows = (
+            db.query(StudentDriveRegistration, User)
+            .join(User, User.id == StudentDriveRegistration.user_id)
+            .filter(StudentDriveRegistration.drive_id.in_(drive_ids))
+            .order_by(StudentDriveRegistration.registered_at)
+            .all()
+        )
+        for reg, u in rows:
+            regs_by_drive.setdefault(reg.drive_id, []).append({"id": u.id, "name": u.name, "usn": u.usn, "email": u.email})
+    company_registrations = [
+        {
+            "drive_id": d.id,
+            "company": d.company_name,
+            "role": d.role,
+            "drive_date": d.drive_date,
+            "students": regs_by_drive.get(d.id, []),
+        }
+        for d in drives
+    ]
+    companies_total = len({(d.company_name or "").strip().lower() for d in drives})
+
     return {
+        "company_registrations": company_registrations,
         "counts": {
+            "companies_total": companies_total,
+            "subjects_total": unique_sub_codes,
             "students_anonymous": student_count,
             "roster_total": roster_total,
             "branches_count": branches_count,
@@ -230,72 +259,32 @@ def admin_overview(admin: User = Depends(require_admin), db: Session = Depends(g
 
 @router.get("/alerts")
 def admin_alerts(admin: User = Depends(require_admin), db: Session = Depends(get_db)):
-    """Actionable admin alerts shown in the global topbar Alerts drawer."""
+    """Admin alerts: only open student reports and student-proposed skills / career goals.
+
+    Each item disappears as soon as the admin accepts/rejects the request or resolves the report."""
     alerts: list[dict] = []
     open_reps = (
         db.query(StudentReport)
         .filter(StudentReport.status == "open")
         .order_by(StudentReport.created_at.desc())
-        .limit(6)
+        .limit(50)
         .all()
     )
     for r in open_reps:
+        if r.target_type == "skill_request":
+            kind, title, route = "skill_request", f"New skill request: {r.summary.replace('New skill request: ', '')[:90]}", "/admin/career"
+        elif r.target_type == "goal_request":
+            kind, title, route = "goal_request", f"New career goal request: {r.summary.replace('New career goal request: ', '')[:90]}", "/admin/career"
+        else:
+            kind, title, route = "report", f"Student report ({r.target_type}): {r.summary[:90]}", "/admin/reports"
         alerts.append({
             "id": f"rep_{r.id}",
-            "kind": "report",
-            "severity": "high",
-            "title": f"Student report ({r.target_type}): {r.summary[:90]}",
-            "message": r.details or "Needs admin review in Reports.",
-            "route": "/admin/reports",
+            "kind": kind,
+            "severity": "high" if kind == "report" else "medium",
+            "title": title,
+            "message": r.details or ("Accept or reject it in Career → Skills & goals." if route == "/admin/career" else "Needs admin review in Reports."),
+            "route": route,
         })
-
-    draft_skills = db.query(Skill).filter(Skill.is_deleted == False, Skill.status == "Draft").count()  # noqa: E712
-    draft_goals = db.query(CareerGoal).filter(CareerGoal.is_deleted == False, CareerGoal.status == "Draft").count()  # noqa: E712
-    if draft_skills or draft_goals:
-        alerts.append({
-            "id": "draft_career_reqs",
-            "kind": "career_request",
-            "severity": "medium",
-            "title": f"{draft_skills} skill(s) & {draft_goals} career goal(s) awaiting approval",
-            "message": "Review student-proposed career goals and skills in Career → Skills & goals.",
-            "route": "/admin/career",
-        })
-
-    draft_quiz = db.query(DiagnosticQuestion).filter(DiagnosticQuestion.is_deleted == False, DiagnosticQuestion.status == "Draft").count()  # noqa: E712
-    draft_qp = db.query(QuestionItem).filter(QuestionItem.is_deleted == False, QuestionItem.status == "Draft").count()  # noqa: E712
-    if draft_quiz:
-        alerts.append({
-            "id": "draft_quiz",
-            "kind": "review",
-            "severity": "low",
-            "title": f"{draft_quiz} diagnostic quiz question(s) in Draft",
-            "message": "Approve and publish quiz questions under Career → Diagnostic quiz.",
-            "route": "/admin/career",
-        })
-    if draft_qp:
-        alerts.append({
-            "id": "draft_qp",
-            "kind": "review",
-            "severity": "low",
-            "title": f"{draft_qp} extracted exam question(s) awaiting publish",
-            "message": "Review and publish extracted question paper items under Content.",
-            "route": "/admin/data",
-        })
-
-    broken_notes = db.query(NoteResource).filter(NoteResource.is_deleted == False, NoteResource.link_healthy == False).count()  # noqa: E712
-    broken_yt = db.query(YouTubeLink).filter(YouTubeLink.is_deleted == False, YouTubeLink.link_healthy == False).count()  # noqa: E712
-    broken_courses = db.query(Course).filter(Course.is_deleted == False, Course.link_healthy == False).count()  # noqa: E712
-    broken_total = broken_notes + broken_yt + broken_courses
-    if broken_total:
-        alerts.append({
-            "id": "broken_links",
-            "kind": "broken_link",
-            "severity": "high",
-            "title": f"{broken_total} broken link(s) detected ({broken_notes} notes, {broken_yt} videos, {broken_courses} courses)",
-            "message": "Replace or re-check broken resource links in Content & Career.",
-            "route": "/admin/data",
-        })
-
     return {"alerts": alerts, "count": len(alerts)}
 
 
@@ -368,6 +357,13 @@ def resolve_report(report_id: int, admin: User = Depends(require_admin), db: Ses
     if not rep:
         raise HTTPException(status_code=404, detail="Report not found")
     rep.status = "resolved"
+    if rep.user_id:
+        db.add(InAppNotice(
+            user_id=rep.user_id,
+            title="Your report was resolved",
+            message=f"Admin resolved your report: {rep.summary[:150]}",
+            kind="report_resolved",
+        ))
     db.commit()
     return {"resolved": True}
 
@@ -936,6 +932,22 @@ def create_skill(req: SkillReq, admin: User = Depends(require_admin), db: Sessio
     return {"id": sk.id}
 
 
+def _notify_request_result(db: Session, target_type: str, target_id: int, name: str, label: str, accepted: bool) -> None:
+    """Tell the student who proposed a skill / career goal whether the admin accepted it."""
+    uids = {
+        r.user_id
+        for r in db.query(StudentReport).filter(StudentReport.target_type == target_type, StudentReport.target_id == target_id).all()
+        if r.user_id
+    }
+    for uid in uids:
+        db.add(InAppNotice(
+            user_id=uid,
+            title=f"Your {label} request was {'accepted' if accepted else 'declined'}",
+            message=f"'{name}' was {'accepted by admin. It is now available to all students.' if accepted else 'declined by admin.'}",
+            kind="request_accepted" if accepted else "request_declined",
+        ))
+
+
 @router.put("/career/skills/{skill_id}/review")
 def review_student_skill(
     skill_id: int,
@@ -953,6 +965,7 @@ def review_student_skill(
     else:
         sk.status = "Hidden"
         sk.is_deleted = True
+    _notify_request_result(db, "skill_request", skill_id, sk.name, "skill", status_val == "Published")
     db.query(StudentReport).filter(
         StudentReport.target_type == "skill_request", StudentReport.target_id == skill_id
     ).update({"status": "resolved"})
@@ -1027,6 +1040,7 @@ def review_student_goal(
     else:
         g.status = "Hidden"
         g.is_deleted = True
+    _notify_request_result(db, "goal_request", goal_id, g.name, "career goal", status_val == "Published")
     db.query(StudentReport).filter(
         StudentReport.target_type == "goal_request", StudentReport.target_id == goal_id
     ).update({"status": "resolved"})

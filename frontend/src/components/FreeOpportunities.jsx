@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api'
-import { Modal } from './ui'
+import { Modal } from '../ui'
 import { useApp } from '../context/AppContext'
 import { starKey, toggleStar, useStarKeys, useStarredList } from '../stars'
 
