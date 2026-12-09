@@ -275,9 +275,8 @@ export function CalendarPage() {
       </div>
 
       {/* At-a-glance counts */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
         {[
-          ['sun', 'Holidays ahead', calData.events.filter((e) => ['holiday', 'fest'].includes(e.event_type) && daysFromToday(e.start_date) >= 0).length, TYPE_COLORS.holiday],
           ['clipboard', 'CIEs and exams ahead', calData.events.filter((e) => ['internal test', 'theory exam', 'practical exam', 'lab exam'].includes(e.event_type) && daysFromToday(e.start_date) >= 0).length, TYPE_COLORS['theory exam']],
           ['upload', 'Submissions ahead', calData.events.filter((e) => ['submission', 'project review'].includes(e.event_type) && daysFromToday(e.start_date) >= 0).length, TYPE_COLORS.submission],
           ['briefcase', 'Campus drives', calData.drives.filter((d) => d.start_date && daysFromToday(d.start_date) >= 0).length, TYPE_COLORS.drive],
