@@ -724,7 +724,7 @@ export function DayPlanPage() {
         <div>
           <h3 className="mb-0">{longDate(dateStr)}</h3>
           <small className="mut flex flex-wrap gap-x-3">
-            {dateStr === today && <b>Today</b>}
+            <b>{relDay(dateStr, today)}</b>
             {noClassReason ? <span>{noClassReason}</span> : timeline.has_classes ? <span>Class day</span> : <span>No classes scheduled</span>}
             {timeline.day_marks
               .filter((m) => !['holiday', 'fest'].includes(m.event_type))
@@ -755,7 +755,7 @@ export function DayPlanPage() {
       {/* Wheel first, controls beside it */}
       <div className="dp-split">
         <div className="dp-wheel">
-          <DayWheel timeline={timeline} selected={sel} onSelect={setSel} onMove={moveTaskOnWheel} onExtend={extendTask} onRoutineResize={resizeRoutine} onEmptyClick={(m) => setSel({ kind: 'free', start: m, end: Math.min(1440, m + 60) })} nowMin={timeline.now_minutes} />
+          <DayWheel timeline={timeline} selected={sel} onSelect={setSel} onMove={moveTaskOnWheel} onExtend={extendTask} onRoutineResize={resizeRoutine} onEmptyClick={dateStr < today ? undefined : (m) => setSel({ kind: 'free', start: m, end: Math.min(1440, m + 60) })} nowMin={timeline.now_minutes} pastMode={dateStr < today ? 'all' : dateStr === today ? 'now' : null} dayLabel={dateStr === today ? null : relDay(dateStr, today)} />
         </div>
 
         <div className="dp-side">

@@ -1,19 +1,7 @@
 import { useEffect, useState, useMemo } from 'react'
-import { Calendar, dateFnsLocalizer } from 'react-big-calendar'
-import 'react-big-calendar/lib/css/react-big-calendar.css'
-import { format, parse, startOfWeek, getDay } from 'date-fns'
-import { enIN } from 'date-fns/locale'
 import { api } from '../api'
 import { useApp } from '../context/AppContext'
 import { Bar, Empty, Icon, Modal } from '../ui'
-
-const localizer = dateFnsLocalizer({
-  format,
-  parse,
-  startOfWeek: (d) => startOfWeek(d, { weekStartsOn: 1 }),
-  getDay,
-  locales: { 'en-IN': enIN },
-})
 
 const TYPE_COLORS = {
   holiday: '#059669',
@@ -67,6 +55,9 @@ const TYPE_ICON = {
 const COMMENCE_RE = /commencement|commence\b|classes?\s+(begin|start)|reopening/i
 const LWD_RE = /last\s+working\s+day|last\s+day\s+of\s+(instruction|classes)|end\s+of\s+classes/i
 
+const isoOf = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const MAX_CHIPS = 3
 const toDate = (iso) => new Date(`${iso}T00:00:00`)
 const pretty = (iso) => toDate(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 const prettyShort = (iso) => toDate(iso).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
@@ -76,45 +67,13 @@ const daysText = (n) => (n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : `in ${n} day
 export function CalendarPage() {
   const { user, toast } = useApp()
   const [calData, setCalData] = useState(null)
-  const [filterType, setFilterType] = useState('all')
+  const [viewDate, setViewDate] = useState(() => new Date())
   const [form, setForm] = useState({ title: '', event_type: 'other', start_date: '', end_date: '', subject_code: '' })
   const [review, setReview] = useState(null) // { rows, window, window_note, dropped_before_commencement }
   const [picked, setPicked] = useState({})
   const [uploading, setUploading] = useState(false)
   const [editing, setEditing] = useState(null) // saved event being edited
   const [showAll, setShowAll] = useState(false)
-  const [advisor, setAdvisor] = useState(null)
-  const [advisorBusy, setAdvisorBusy] = useState(false)
-  const [applyingId, setApplyingId] = useState('')
-
-  const loadAdvisor = async (force = false) => {
-    setAdvisorBusy(true)
-    try {
-      const res = await api('/api/student/planning/calendar/ai-suggestions', { method: force ? 'POST' : 'GET' })
-      setAdvisor(res)
-    } catch {
-      /* optional advisor */
-    } finally {
-      setAdvisorBusy(false)
-    }
-  }
-
-  const applySuggestion = async (s) => {
-    if (!s.action_type) return
-    setApplyingId(s.id)
-    try {
-      const res = await api('/api/student/planning/calendar/ai-suggestions/apply', {
-        method: 'POST',
-        body: { action_type: s.action_type, action_payload: s.action_payload || {} },
-      })
-      toast(res.note || 'Suggestion applied!')
-      await Promise.all([load(), loadAdvisor(false)])
-    } catch (err) {
-      toast(err.message)
-    } finally {
-      setApplyingId('')
-    }
-  }
 
   const load = async () => {
     if (!user) return
@@ -123,7 +82,6 @@ export function CalendarPage() {
 
   useEffect(() => {
     load()
-    if (user) loadAdvisor(false)
   }, [user])
 
   const events = useMemo(() => {
@@ -147,11 +105,9 @@ export function CalendarPage() {
         allDay: true,
       })),
     ]
-    if (filterType === 'academic') return combined.filter((x) => IMPORTANT.includes(x.type))
-    if (filterType === 'career') return combined.filter((x) => x.type === 'drive')
-    if (filterType === 'study') return combined.filter((x) => x.type === 'study')
-    return combined
-  }, [calData, filterType])
+    // study tasks live on the Daily plan page, so the calendar shows only academic dates and campus drives
+    return combined.filter((x) => x.type !== 'study')
+  }, [calData])
 
   // Class period (commencement -> last working day) from the saved calendar
   const period = useMemo(() => {
@@ -340,44 +296,13 @@ export function CalendarPage() {
       <div className="grid xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)] gap-6 items-start">
         <div className="card grid gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="tabs mb-0">
-              {[
-                ['all', 'All'],
-                ['academic', 'Academic'],
-                ['career', 'Drives'],
-                ['study', 'Study plan'],
-              ].map(([k, lbl]) => (
-                <button key={k} type="button" className={filterType === k ? 'on' : ''} onClick={() => setFilterType(k)}>
-                  {lbl}
-                </button>
-              ))}
-            </div>
+            <small className="mut">Only today and upcoming days are active. Past days are locked.</small>
             <a className="btn s g" href="/api/student/planning/calendar/export.ics" target="_blank" rel="noreferrer">
               Export .ics
             </a>
           </div>
 
-          <div className="cal-scroll">
-          <Calendar
-            localizer={localizer}
-            events={events}
-            views={['month', 'week']}
-            style={{ height: 700 }}
-            popup
-            showAllEvents={false}
-            dayLayoutAlgorithm="no-overlap"
-            eventPropGetter={(e) => ({
-              style: {
-                background: TYPE_COLORS[e.type] || '#8a8fb8',
-                color: '#fff',
-                border: 'none',
-                fontWeight: 600,
-                fontSize: 12,
-              },
-            })}
-            onSelectEvent={openEdit}
-          />
-          </div>
+          <MonthGrid events={events} viewDate={viewDate} setViewDate={setViewDate} onOpen={openEdit} />
 
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             {LEGEND.map(([name, color]) => (
@@ -390,53 +315,6 @@ export function CalendarPage() {
         </div>
 
         <div className="grid gap-6">
-          <div className="card grid gap-3" style={{ borderLeft: '6px solid var(--ac)' }}>
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="mb-0">AI Calendar Advisor</h3>
-                <small className="mut">Analyzes your exams, weak subjects, drives, sleep, commute & overload</small>
-              </div>
-              <button type="button" className="btn s g" disabled={advisorBusy} onClick={() => loadAdvisor(true)}>
-                {advisorBusy ? 'Checking...' : 'Refresh'}
-              </button>
-            </div>
-            {!advisor ? (
-              <small className="mut">{advisorBusy ? 'Scanning your calendar and workload...' : 'Tap Refresh to get personalized calendar suggestions.'}</small>
-            ) : (
-              <>
-                <p className="text-sm mb-0">{advisor.summary}</p>
-                {(advisor.problems || []).length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {advisor.problems.map((p) => (
-                      <span key={p.id} className={`clean-chip ${p.severity === 'high' ? 'bad' : p.severity === 'medium' ? 'warn' : ''}`} title={p.detail}>
-                        {p.title}
-                      </span>
-                    ))}
-                  </div>
-                )}
-                <div className="grid gap-2">
-                  {(advisor.suggestions || []).map((s) => (
-                    <div key={s.id} className="p-2.5 rounded-xl border-2 border-[var(--ln)] bg-[var(--pa)] grid gap-1.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <b className="text-sm">{s.title}</b>
-                        <span className={`clean-chip ${s.severity === 'high' ? 'bad' : s.severity === 'medium' ? 'warn' : 'ok'}`}>{s.category}</span>
-                      </div>
-                      <small className="mut">{s.reason}</small>
-                      {s.action_type && (
-                        <div>
-                          <button type="button" className="btn s" disabled={applyingId === s.id} onClick={() => applySuggestion(s)}>
-                            {applyingId === s.id ? 'Applying...' : s.action_label || 'Apply suggestion'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-                <small className="mut">{advisor.label}</small>
-              </>
-            )}
-          </div>
-
           <div className="card grid gap-2">
             <h3 className="mb-0">Coming up</h3>
             {!upcoming.length && (
@@ -665,6 +543,117 @@ export function CalendarPage() {
           </div>
         )}
       </Modal>
+    </div>
+  )
+}
+
+
+// Own month grid: every day is a normal block and its events stack inside it, so nothing can sit on top of anything else.
+function MonthGrid({ events, viewDate, setViewDate, onOpen }) {
+  const [openDay, setOpenDay] = useState(null)
+  const todayIso = isoOf(new Date())
+  const year = viewDate.getFullYear()
+  const month = viewDate.getMonth()
+  const first = new Date(year, month, 1)
+  const daysInMonth = new Date(year, month + 1, 0).getDate()
+  const lead = (first.getDay() + 6) % 7 // Monday first
+  const isCurrentMonth = year === new Date().getFullYear() && month === new Date().getMonth()
+
+  // day -> events on that day, with where each one sits in its run (first day, middle, last day)
+  const byDay = useMemo(() => {
+    const map = {}
+    for (const e of events) {
+      const startIso = isoOf(e.start)
+      const endIso = isoOf(e.end < e.start ? e.start : e.end)
+      const d = new Date(e.start)
+      for (let i = 0; i < 62; i += 1) {
+        const k = isoOf(d)
+        if (k > endIso) break
+        ;(map[k] = map[k] || []).push({ e, cont_prev: k > startIso, cont_next: k < endIso })
+        d.setDate(d.getDate() + 1)
+      }
+    }
+    return map
+  }, [events])
+
+  const cells = []
+  for (let i = 0; i < lead; i += 1) cells.push(null)
+  for (let d = 1; d <= daysInMonth; d += 1) cells.push(new Date(year, month, d))
+  while (cells.length % 7) cells.push(null)
+
+  const go = (delta) => {
+    setOpenDay(null)
+    setViewDate(new Date(year, month + delta, 1))
+  }
+
+  return (
+    <div className="cal2">
+      <div className="cal2-bar">
+        <button type="button" className="btn s g" disabled={isCurrentMonth} onClick={() => go(-1)} aria-label="Previous month">
+          ‹ Back
+        </button>
+        <b className="cal2-title">{first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</b>
+        <div className="flex gap-2">
+          {!isCurrentMonth && (
+            <button type="button" className="btn s g" onClick={() => { setOpenDay(null); setViewDate(new Date()) }}>
+              Today
+            </button>
+          )}
+          <button type="button" className="btn s g" onClick={() => go(1)} aria-label="Next month">
+            Next ›
+          </button>
+        </div>
+      </div>
+
+      <div className="cal2-grid cal2-head">
+        {WEEKDAYS.map((w) => (
+          <div key={w}>{w}</div>
+        ))}
+      </div>
+
+      <div className="cal2-grid">
+        {cells.map((d, i) => {
+          if (!d) return <div key={`b${i}`} className="cal2-cell cal2-blank" />
+          const k = isoOf(d)
+          const past = k < todayIso
+          const list = byDay[k] || []
+          const expanded = openDay === k
+          const shown = expanded ? list : list.slice(0, MAX_CHIPS)
+          const hidden = list.length - shown.length
+          return (
+            <div key={k} className={`cal2-cell${past ? ' cal2-past' : ''}${k === todayIso ? ' cal2-today' : ''}`}>
+              <span className="cal2-num">{d.getDate()}</span>
+              <div className="cal2-events">
+                {shown.map(({ e, cont_prev, cont_next }, j) => (
+                  <button
+                    key={`${e.id || e.title}-${j}`}
+                    type="button"
+                    disabled={past}
+                    className="cal2-chip"
+                    style={{ background: TYPE_COLORS[e.type] || '#8a8fb8' }}
+                    title={e.title}
+                    onClick={() => onOpen(e)}
+                  >
+                    <span className="cal2-arrow">{cont_prev ? '‹' : ''}</span>
+                    <span className="cal2-text">{e.title}</span>
+                    <span className="cal2-arrow">{cont_next ? '›' : ''}</span>
+                  </button>
+                ))}
+                {hidden > 0 && (
+                  <button type="button" className="cal2-more" disabled={past} onClick={() => setOpenDay(k)}>
+                    +{hidden} more
+                  </button>
+                )}
+                {expanded && list.length > MAX_CHIPS && (
+                  <button type="button" className="cal2-more" onClick={() => setOpenDay(null)}>
+                    Show less
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }

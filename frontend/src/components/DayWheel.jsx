@@ -194,7 +194,7 @@ export function stretchOf() {
   return null
 }
 
-export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStretch, onRoutineResize, onEmptyClick, nowMin }) {
+export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStretch, onRoutineResize, onEmptyClick, nowMin, pastMode, dayLabel }) {
   const svgRef = useRef(null)
   const [drag, setDrag] = useState(null) // { id, s, e, mode } for study tasks
   const [stretch, setStretch] = useState(null) // { key, s, e, delta } preview for sleep / routine / free time
@@ -267,6 +267,8 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
     return (deg / 360) * 1440
   }
   const snap = (m) => Math.round(m / SNAP) * SNAP
+  // time that has gone is fully locked: yesterday, and today before now. No select, drag, resize or add.
+  const isLocked = (b) => pastMode === 'all' || (pastMode === 'now' && nowMin != null && b.end_min <= nowMin)
 
   const beginDrag = (e, b, mode) => {
     if (!b.task_id) return
@@ -275,6 +277,7 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
       onSelect({ kind: 'task', id: b.task_id }) // a finished task can be opened, just not moved
       return
     }
+    if (isLocked(b)) return
     setTip(null)
     e.currentTarget.setPointerCapture?.(e.pointerId)
     const sp = spans[b.task_id]
@@ -289,11 +292,18 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
     let loName = ''
     let hiName = ''
     for (const x of blocks) {
-      if (!HARD.has(x.layer) || x.task_id === b.task_id || x.non_blocking) continue
+      // a finished task or a task split around a meal is a wall; a normal task is pushed along instead (see the ripple below)
+      const wallTask = x.task_id && x.task_id !== b.task_id && (x.task_status === 'done' || (spans[x.task_id]?.n || 1) > 1)
+      if (!(HARD.has(x.layer) || wallTask) || x.task_id === b.task_id || x.non_blocking) continue
       if (x.layer === 'L2_routine' && x.title === 'Wake up') continue
       if (x.layer === 'L5_calendar' && /^holiday/i.test(x.title || '')) continue
       if (x.end_min <= ts && x.end_min > lo) { lo = x.end_min; loName = x.title }
       if (x.start_min >= te && x.start_min < hi) { hi = x.start_min; hiName = x.title }
+    }
+    // today: time that has already gone is locked, a task that has already started keeps its own start
+    if (pastMode === 'now' && nowMin != null) {
+      const floor = Math.min(Math.ceil(nowMin / SNAP) * SNAP, ts)
+      if (floor > lo) { lo = floor; loName = 'now' }
     }
     // If the task sits against midnight (no evening sleep/blocker before 24:00) and tomorrow has a late bedtime (e.g. 00:30 AM),
     // dragging the end handle clockwise past 24:00 carries smoothly into the next day up to bedtime!
@@ -301,19 +311,31 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
       hi = 1440 + lateNext
       hiName = `bedtime ${hhmm(lateNext)}`
     }
+    // other tasks get pushed along, never onto each other or onto a fixed block: leave room for them
+    const push = Object.entries(spans)
+      .filter(([id, sp]) => Number(id) !== b.task_id && sp.n === 1)
+      .map(([id, sp]) => ({ id: Number(id), s: sp.s, e: sp.e, d: sp.e - sp.s }))
+    if (mode !== 'start') {
+      const room = push.filter((x) => x.s >= te && x.e <= hi).reduce((n, x) => n + x.d, 0)
+      hi = Math.max(te, hi - room)
+    }
+    if (mode !== 'end') {
+      const room = push.filter((x) => x.e <= ts && x.s >= lo).reduce((n, x) => n + x.d, 0)
+      lo = Math.min(ts, lo + room)
+    }
     dragRef.current = {
-      lo, hi, loName, hiName,
+      lo, hi, loName, hiName, push,
       isSplit: isSplit && mode !== 'move',
       id: b.task_id, mode, s0: ts, e0: te,
       m0: minuteAt(e.clientX, e.clientY), moved: false, x: e.clientX, y: e.clientY,
     }
-    setDrag({ id: b.task_id, s: ts, e: te, mode })
+    setDrag({ id: b.task_id, s: ts, e: te, mode, push, s0: ts, e0: te })
   }
 
   // drag either end of sleep / bath / meals / free time
   const beginRoutine = (e, b, mode) => {
     const ed = routineEditOf(b)
-    if (!ed) return
+    if (!ed || isLocked(b)) return
     e.stopPropagation()
     setTip(null)
     e.currentTarget.setPointerCapture?.(e.pointerId)
@@ -406,7 +428,7 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
       if (want !== s) limited = 'free time only'
     }
     d.cur = { s, e: en }
-    setDrag({ id: d.id, s, e: en, mode: d.mode, limited })
+    setDrag({ id: d.id, s, e: en, mode: d.mode, limited, push: d.push, s0: d.s0, e0: d.e0 })
   }
 
   const onPointerUp = () => {
@@ -453,7 +475,7 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
           ? { a: `${selOther.start_hhmm || hhmm(selOther.start_min)} – ${selOther.end_hhmm || hhmm(selOther.end_min)}`, b: clip(String(selOther.title || 'Free time').replace(/\(cont\.\)/, ''), 18) }
           : nowMin != null
             ? { a: hhmm(nowMin), b: 'now' }
-            : { a: timeline.weekday.slice(0, 3), b: timeline.date.slice(5) }
+            : { a: dayLabel || timeline.weekday.slice(0, 3), b: dayLabel ? `${timeline.weekday.slice(0, 3)} ${timeline.date.slice(5)}` : timeline.date.slice(5) }
 
   const labelFor = (b, a0, a1, rIn, rOut, small) => {
     const dur = b.end_min - b.start_min
@@ -484,12 +506,34 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
     )
   }
 
+  // while a task is dragged or stretched, the tasks next to it slide out of its way (live preview of what the plan will do)
+  const ripple = useMemo(() => {
+    const out = {}
+    if (!drag || !drag.push) return out
+    let cur = drag.e
+    for (const x of drag.push.filter((x) => x.s >= drag.e0).sort((a, b) => a.s - b.s)) {
+      if (x.s >= cur) break
+      out[x.id] = { s: cur, e: cur + x.d }
+      cur += x.d
+    }
+    cur = drag.s
+    for (const x of drag.push.filter((x) => x.e <= drag.s0).sort((a, b) => b.e - a.e)) {
+      if (x.e <= cur) break
+      out[x.id] = { s: cur - x.d, e: cur }
+      cur -= x.d
+    }
+    return out
+  }, [drag])
+
   const renderBlock = (b, i) => {
     const isDragged = drag && drag.id === b.task_id
     if (isDragged && spans[b.task_id]?.n > 1 && drag.mode === 'move' && b.start_min !== spans[b.task_id].s) return null
     const isStretched = stretch && stretch.key === blockKey(b) && b.key0 == null
-    const s = isDragged ? (drag.mode === 'end' && spans[b.task_id]?.n > 1 ? b.start_min : drag.s) : isStretched ? stretch.s : b.start_min
-    const rawE = isDragged ? (drag.mode === 'start' && spans[b.task_id]?.n > 1 ? b.end_min : drag.e) : isStretched ? stretch.e : b.end_min
+    const s1 = isDragged ? (drag.mode === 'end' && spans[b.task_id]?.n > 1 ? b.start_min : drag.s) : isStretched ? stretch.s : b.start_min
+    const rawE1 = isDragged ? (drag.mode === 'start' && spans[b.task_id]?.n > 1 ? b.end_min : drag.e) : isStretched ? stretch.e : b.end_min
+    const rp = !isDragged && drag && ripple[b.task_id]
+    const s = rp ? rp.s : s1
+    const rawE = rp ? rp.e : rawE1
     const e = Math.min(1440, rawE)
     const overMidnight = isDragged && rawE > 1440 ? rawE - 1440 : 0
     const a0 = minToDeg(s)
@@ -502,6 +546,7 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
       (selected?.kind === 'free' && b.layer === 'L0_free' && selected.start === b.start_min) ||
       (selected?.kind === 'info' && blockKey(selected.block) === blockKey(b))
     const free = b.layer === 'L0_free'
+    const locked = isLocked(b)
     const rIn = R_BLOCK_IN
     const rOut = R_BLOCK
     return (
@@ -516,12 +561,12 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
           filter={isSel ? 'url(#lift)' : undefined}
           strokeDasharray={free && !isSel ? '3 4' : undefined}
           strokeLinejoin="round"
-          style={{ cursor: task && !done ? (isSel ? 'grab' : 'pointer') : 'pointer', touchAction: 'none' }}
-          onPointerDown={task ? (ev) => beginDrag(ev, b, 'move') : undefined}
+          style={{ cursor: locked ? 'not-allowed' : task && !done ? (isSel ? 'grab' : 'pointer') : 'pointer', touchAction: 'none' }}
+          onPointerDown={task && !locked ? (ev) => beginDrag(ev, b, 'move') : undefined}
           onPointerEnter={(ev) => ev.pointerType === 'mouse' && setTip({ x: ev.clientX, y: ev.clientY, data: tipOf(b) })}
           onPointerMove={(ev) => ev.pointerType === 'mouse' && setTip((t) => (t ? { ...t, x: ev.clientX, y: ev.clientY } : { x: ev.clientX, y: ev.clientY, data: tipOf(b) }))}
           onPointerLeave={() => setTip(null)}
-          onClick={!task ? () => (free ? onSelect({ kind: 'free', start: b.start_min, end: b.end_min }) : onSelect({ kind: 'info', block: b })) : undefined}
+          onClick={!task && !locked ? () => (free ? onSelect({ kind: 'free', start: b.start_min, end: b.end_min }) : onSelect({ kind: 'info', block: b })) : undefined}
         />
         {overMidnight > 0 && (
           <path
@@ -535,28 +580,28 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
           />
         )}
         {labelFor({ ...b, start_min: s, end_min: e }, a0, a1, rIn, rOut, false)}
-        {task && b.fixed && !isDragged && (
-          <circle cx={pt(R_BLOCK - 7, (a0 + a1) / 2)[0]} cy={pt(R_BLOCK - 7, (a0 + a1) / 2)[1]} r="3.2" fill="#fff" stroke="#1b2238" strokeWidth="1.2" style={{ pointerEvents: 'none' }} />
-        )}
       </g>
     )
   }
 
   // handles on the selected (or dragged) study task
-  const handleBlock = drag ? { s: drag.s, e: drag.e, b: blocks.find((x) => x.task_id === drag.id) } : selBlock && selBlock.task_status !== 'done' ? { s: spans[selBlock.task_id]?.s ?? selBlock.start_min, e: spans[selBlock.task_id]?.e ?? selBlock.end_min, b: selBlock } : null
+  const handleBlock = drag ? { s: drag.s, e: drag.e, b: blocks.find((x) => x.task_id === drag.id) } : selBlock && selBlock.task_status !== 'done' && !isLocked(selBlock) ? { s: spans[selBlock.task_id]?.s ?? selBlock.start_min, e: spans[selBlock.task_id]?.e ?? selBlock.end_min, b: selBlock } : null
 
   const handle = (key, mode, m, onDown, label, radius, color) => {
     const deg = minToDeg(((m % 1440) + 1440) % 1440)
     const [x, y] = pt(radius, deg)
-    const [x1, y1] = pt(R_BLOCK + 3, deg)
-    const [x2, y2] = pt(R_BLOCK_IN - 3, deg)
+    const [x1, y1] = pt(R_BLOCK, deg)
+    const [x2, y2] = pt(R_BLOCK_IN, deg)
+    const c = color || 'var(--ink)'
+    // a slim grip that sits on the edge of the block, with an arrow pointing the way it stretches
     return (
       <g key={key} style={{ cursor: 'ew-resize', touchAction: 'none' }} onPointerDown={onDown}>
-        <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="transparent" strokeWidth="30" />
-        <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#ffffff" strokeWidth="5" strokeLinecap="round" />
-        <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={color || 'var(--ink)'} strokeWidth="2" strokeLinecap="round" />
-        <circle cx={x} cy={y} r="14" fill="#ffffff" stroke={color || 'var(--ink)'} strokeWidth="3.5" filter="url(#lift)" />
-        <path d={mode === 'start' ? 'M2.5 -5 L-3 0 L2.5 5' : 'M-2.5 -5 L3 0 L-2.5 5'} transform={`translate(${x} ${y}) rotate(${deg})`} fill="none" stroke={color || 'var(--ink)'} strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+        <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="transparent" strokeWidth="28" />
+        <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#ffffff" strokeWidth="3" strokeLinecap="butt" />
+        <g transform={`translate(${x} ${y}) rotate(${deg})`} filter="url(#lift)">
+          <rect x="-9" y="-12" width="18" height="24" rx="6" fill="#ffffff" stroke={c} strokeWidth="2" />
+          <path d={mode === 'start' ? 'M2.5 -4.5 L-2.5 0 L2.5 4.5' : 'M-2.5 -4.5 L2.5 0 L-2.5 4.5'} fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        </g>
         <title>{label}</title>
       </g>
     )
@@ -621,12 +666,25 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
             stroke="rgba(120,135,175,.12)"
             strokeWidth={R_BLOCK - R_BLOCK_IN}
             style={{ cursor: onEmptyClick ? 'copy' : 'default' }}
-            onClick={(ev) => onEmptyClick && onEmptyClick(Math.min(1435, Math.floor(snap(minuteAt(ev.clientX, ev.clientY)) / SNAP) * SNAP))}
+            onClick={(ev) => {
+              if (!onEmptyClick) return
+              const m = Math.min(1435, Math.floor(snap(minuteAt(ev.clientX, ev.clientY)) / SNAP) * SNAP)
+              if (pastMode === 'all' || (pastMode === 'now' && nowMin != null && m < nowMin)) return
+              onEmptyClick(m)
+            }}
           >
             <title>Tap an empty part of the wheel to add a task there</title>
           </circle>
 
           {drawBlocks.map(renderBlock)}
+
+          {/* time that has already gone: all of yesterday, or today up to now. Tomorrow stays clear. */}
+          {pastMode === 'all' && (
+            <circle cx={CX} cy={CY} r={(R_BLOCK + R_BLOCK_IN) / 2} fill="none" stroke="#1e293b" strokeOpacity="0.72" strokeWidth={R_BLOCK - R_BLOCK_IN} style={{ pointerEvents: 'none' }} />
+          )}
+          {pastMode === 'now' && nowMin != null && nowMin > 0 && (
+            <path d={arcPath(0, minToDeg(Math.min(1439, nowMin)), R_BLOCK_IN, R_BLOCK)} fill="#1e293b" fillOpacity="0.72" style={{ pointerEvents: 'none' }} />
+          )}
 
           {/* hour numbers sit on the hour lines: 0/24 at the top line, then 1, 2, 3 ... */}
           {Array.from({ length: 24 }).map((_, h) => {
@@ -660,7 +718,7 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
             )}
 
           {/* same for a routine block (sleep, bath, meals, free time): handles only while it is selected */}
-          {!handleBlock && selRoutine && (() => {
+          {!handleBlock && selRoutine && !isLocked(selRoutine) && (() => {
             const ed = routineEditOf(selRoutine)
             const live = stretch && stretch.key === blockKey(selRoutine)
             const sM = live ? stretch.s : selRoutine.start_min
