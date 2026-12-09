@@ -188,7 +188,11 @@ export function Table({ cols, rows, act }) {
               {cols.map((c) => (
                 <td key={c[0]}>{c[1](r)}</td>
               ))}
-              {act && <td className="flex gap-2 justify-end flex-wrap">{act(r)}</td>}
+              {act && (
+                <td className="acts-cell">
+                  <div className="acts">{act(r)}</div>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
