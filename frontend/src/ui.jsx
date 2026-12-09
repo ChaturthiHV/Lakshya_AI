@@ -172,31 +172,33 @@ export function Modal({ open, onClose, title, children }) {
 
 export function Table({ cols, rows, act }) {
   return (
-    <div className="card overflow-x-auto">
-      <table>
-        <thead>
-          <tr>
-            {cols.map((c) => (
-              <th key={c[0]}>{c[0]}</th>
-            ))}
-            {act && <th />}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.id} className={r.status === 'Hidden' ? 'hid' : ''}>
+    <div className="card tbl-card">
+      <div className="tbl-scroll">
+        <table>
+          <thead>
+            <tr>
               {cols.map((c) => (
-                <td key={c[0]}>{c[1](r)}</td>
+                <th key={c[0]}>{c[0]}</th>
               ))}
-              {act && (
-                <td className="acts-cell">
-                  <div className="acts">{act(r)}</div>
-                </td>
-              )}
+              {act && <th className="acts-cell" />}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id} className={r.status === 'Hidden' ? 'hid' : ''}>
+                {cols.map((c) => (
+                  <td key={c[0]}>{c[1](r)}</td>
+                ))}
+                {act && (
+                  <td className="acts-cell">
+                    <div className="acts">{act(r)}</div>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

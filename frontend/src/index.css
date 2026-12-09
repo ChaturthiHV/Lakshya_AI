@@ -719,10 +719,32 @@ td {
 
 /* Action buttons live in a div inside the cell so the <td> stays a real table cell
    (a flex <td> breaks row height/borders and overlaps neighbouring rows). */
+/* The card keeps its own padding; only the inner wrapper scrolls, so nothing is clipped
+   by the card's rounded corners / shadow, and the action column stays pinned in view. */
+.tbl-card {
+  padding: 0;
+  overflow: visible;
+}
+
+.tbl-scroll {
+  overflow-x: auto;
+  padding: 20px;
+  border-radius: inherit;
+}
+
+th.acts-cell,
 td.acts-cell {
   white-space: nowrap;
   width: 1%;
   overflow-wrap: normal;
+  position: sticky;
+  right: 0;
+  background: var(--pa);
+  z-index: 1;
+}
+
+td.acts-cell {
+  box-shadow: -10px 0 8px -8px rgba(14, 26, 79, 0.18);
 }
 
 .acts {
