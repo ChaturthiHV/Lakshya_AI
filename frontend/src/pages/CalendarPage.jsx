@@ -342,61 +342,61 @@ export function CalendarPage() {
         </div>
       </div>
 
-      <div className="grid md:grid-cols-3 gap-5 items-start">
-          <div className="card grid gap-2 min-w-0">
-            <h3 className="mb-0">{period ? 'Replace calendar' : 'Upload calendar'}</h3>
-            <p className="mut text-sm mb-1">PDF, Word, Excel, CSV, ICS, or a photo/scan (printed or handwritten). Crop out names and IDs first. The file is discarded after reading and you review every row.</p>
-            <input type="file" accept=".pdf,.docx,.xlsx,.xls,.csv,.ics,.png,.jpg,.jpeg,.webp,.heic,.heif,image/*" onChange={handleUpload} disabled={uploading} />
-            {uploading && <small className="mut">Reading your calendar...</small>}
-          </div>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(280px,100%),1fr))] gap-5 items-start">
+        <div className="card grid grid-cols-1 gap-2 min-w-0">
+          <h3 className="mb-0">{period ? 'Replace calendar' : 'Upload calendar'}</h3>
+          <p className="mut text-sm mb-1">PDF, Word, Excel, CSV, ICS, or a photo/scan (printed or handwritten). Crop out names and IDs first. The file is discarded after reading and you review every row.</p>
+          <input type="file" className="w-full min-w-0" accept=".pdf,.docx,.xlsx,.xls,.csv,.ics,.png,.jpg,.jpeg,.webp,.heic,.heif,image/*" onChange={handleUpload} disabled={uploading} />
+          {uploading && <small className="mut">Reading your calendar...</small>}
+        </div>
 
-          <details className="card" open={showAll} onToggle={(e) => setShowAll(e.currentTarget.open)}>
-            <summary className="font-bold cursor-pointer">My saved events ({calData.events.filter((e) => e.scope === 'student').length})</summary>
-            <div className="grid gap-1 mt-3 max-h-80 overflow-auto pr-1">
-              {calData.events
-                .filter((e) => e.scope === 'student')
-                .sort((a, b) => a.start_date.localeCompare(b.start_date))
-                .map((e) => (
-                  <div key={e.id} className="clean-row">
-                    <div className="flex-1 min-w-[120px]">
-                      <b className="text-sm block">{e.title}</b>
-                      <small className="mut">
-                        {pretty(e.start_date)}
-                        {e.end_date && e.end_date !== e.start_date ? ` to ${pretty(e.end_date)}` : ''} · {TYPE_LABEL[e.event_type] || e.event_type}
-                      </small>
-                    </div>
-                    <button type="button" className="btn s g" onClick={() => openEdit(e)}>
-                      Edit
-                    </button>
+        <details className="card" open={showAll} onToggle={(e) => setShowAll(e.currentTarget.open)}>
+          <summary className="font-bold cursor-pointer">My saved events ({calData.events.filter((e) => e.scope === 'student').length})</summary>
+          <div className="grid gap-1 mt-3 max-h-80 overflow-auto pr-1">
+            {calData.events
+              .filter((e) => e.scope === 'student')
+              .sort((a, b) => a.start_date.localeCompare(b.start_date))
+              .map((e) => (
+                <div key={e.id} className="clean-row">
+                  <div className="flex-1 min-w-[120px]">
+                    <b className="text-sm block">{e.title}</b>
+                    <small className="mut">
+                      {pretty(e.start_date)}
+                      {e.end_date && e.end_date !== e.start_date ? ` to ${pretty(e.end_date)}` : ''} · {TYPE_LABEL[e.event_type] || e.event_type}
+                    </small>
                   </div>
-                ))}
-              {!calData.events.some((e) => e.scope === 'student') && <p className="mut text-sm mb-0">No saved events yet.</p>}
-            </div>
-          </details>
+                  <button type="button" className="btn s g" onClick={() => openEdit(e)}>
+                    Edit
+                  </button>
+                </div>
+              ))}
+            {!calData.events.some((e) => e.scope === 'student') && <p className="mut text-sm mb-0">No saved events yet.</p>}
+          </div>
+        </details>
 
-          <details className="card">
-            <summary className="font-bold cursor-pointer">Add an event yourself</summary>
-            <form className="grid gap-3 mt-3" onSubmit={addEvent}>
-              <input type="text" required placeholder="Title (e.g. DBMS assignment 2)" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
-              <select value={form.event_type} onChange={(e) => setForm({ ...form, event_type: e.target.value })}>
-                {(calData.event_types || ['holiday', 'submission', 'internal test', 'theory exam', 'other']).map((t) => (
-                  <option key={t}>{t}</option>
-                ))}
-              </select>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="text-xs font-semibold">
-                  Date
-                  <input type="date" required value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} />
-                </label>
-                <label className="text-xs font-semibold">
-                  Until (optional)
-                  <input type="date" value={form.end_date} onChange={(e) => setForm({ ...form, end_date: e.target.value })} />
-                </label>
-              </div>
-              <input type="text" placeholder="Subject code (optional)" value={form.subject_code} onChange={(e) => setForm({ ...form, subject_code: e.target.value })} />
-              <button className="btn">Save event</button>
-            </form>
-          </details>
+        <details className="card">
+          <summary className="font-bold cursor-pointer">Add an event yourself</summary>
+          <form className="grid gap-3 mt-3" onSubmit={addEvent}>
+            <input type="text" required placeholder="Title (e.g. DBMS assignment 2)" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
+            <select value={form.event_type} onChange={(e) => setForm({ ...form, event_type: e.target.value })}>
+              {(calData.event_types || ['holiday', 'submission', 'internal test', 'theory exam', 'other']).map((t) => (
+                <option key={t}>{t}</option>
+              ))}
+            </select>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-xs font-semibold">
+                Date
+                <input type="date" required value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} />
+              </label>
+              <label className="text-xs font-semibold">
+                Until (optional)
+                <input type="date" value={form.end_date} onChange={(e) => setForm({ ...form, end_date: e.target.value })} />
+              </label>
+            </div>
+            <input type="text" placeholder="Subject code (optional)" value={form.subject_code} onChange={(e) => setForm({ ...form, subject_code: e.target.value })} />
+            <button className="btn">Save event</button>
+          </form>
+        </details>
       </div>
 
       {/* Edit a saved event */}
@@ -571,7 +571,7 @@ function MonthGrid({ events, viewDate, setViewDate, onOpen }) {
       for (let i = 0; i < 62; i += 1) {
         const k = isoOf(d)
         if (k > endIso) break
-        ;(map[k] = map[k] || []).push({ e, cont_prev: k > startIso, cont_next: k < endIso })
+          ; (map[k] = map[k] || []).push({ e, cont_prev: k > startIso, cont_next: k < endIso })
         d.setDate(d.getDate() + 1)
       }
     }
