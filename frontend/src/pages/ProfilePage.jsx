@@ -14,10 +14,6 @@ function academicFormFrom(p = {}) {
     scheme_id: p.scheme_id || '',
     branch_id: p.branch_id || '',
     semester: p.semester || 1,
-    section: p.section || '',
-    lab_batch: p.lab_batch || '',
-    cgpa: p.cgpa ?? '',
-    backlogs: p.backlogs ?? 0,
     preferred_language: p.preferred_language || 'English',
     keep_tech_terms_english: p.keep_tech_terms_english ?? true,
     weekly_study_hours: p.weekly_study_hours || 24,
@@ -82,10 +78,6 @@ export function ProfilePage() {
             scheme_id: acad.scheme_id ? Number(acad.scheme_id) : null,
             branch_id: acad.branch_id ? Number(acad.branch_id) : null,
             semester: Number(acad.semester),
-            section: acad.section.trim() || null,
-            lab_batch: acad.lab_batch.trim() || null,
-            cgpa: acad.cgpa === '' ? null : Number(acad.cgpa),
-            backlogs: acad.backlogs === '' ? 0 : Number(acad.backlogs),
             preferred_language: acad.preferred_language,
             keep_tech_terms_english: acad.keep_tech_terms_english,
             weekly_study_hours: Number(acad.weekly_study_hours),
@@ -215,22 +207,6 @@ export function ProfilePage() {
               <label className={field}>
                 Semester (1-8)
                 <input type="number" min={1} max={8} value={acad.semester} onChange={(e) => setAcad({ ...acad, semester: e.target.value })} />
-              </label>
-              <label className={field}>
-                Section
-                <input type="text" maxLength={10} placeholder="e.g. A" value={acad.section} onChange={(e) => setAcad({ ...acad, section: e.target.value })} />
-              </label>
-              <label className={field}>
-                Lab batch
-                <input type="text" maxLength={10} placeholder="e.g. B1" value={acad.lab_batch} onChange={(e) => setAcad({ ...acad, lab_batch: e.target.value })} />
-              </label>
-              <label className={field}>
-                CGPA
-                <input type="number" step="0.01" min={0} max={10} value={acad.cgpa} onChange={(e) => setAcad({ ...acad, cgpa: e.target.value })} />
-              </label>
-              <label className={field}>
-                Active backlogs
-                <input type="number" min={0} max={30} value={acad.backlogs} onChange={(e) => setAcad({ ...acad, backlogs: e.target.value })} />
               </label>
               <label className={field}>
                 Weekly study hours

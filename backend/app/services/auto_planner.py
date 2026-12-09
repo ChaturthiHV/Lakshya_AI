@@ -24,6 +24,8 @@ from .scheduler import PlannerConfig, compute_subject_priority
 
 CRUNCH_TYPES = {"internal test", "theory exam", "practical exam", "lab exam"}
 MIN_SESSION = 25  # a study task shorter than this is not worth starting
+MAX_ONE_SUBJECT_CRUNCH = 240  # the week of a test lets the subject with the test take a long task
+MAX_ONE_SUBJECT = 150  # longest single task for one subject when there is more time than subjects
 CRUNCH_PAUSE_SKILLS_DAYS = 7  # skills stop completely this close to a test: the week before an internal is subjects only
 AI_PRIORITY = {"crunch": 6.9, "academic": 6.5, "skill": 4.5}  # below 7.0, so the student's own tasks always come first
 
@@ -138,6 +140,26 @@ def _split(minutes: int, session: int) -> list[int]:
     return [m for m in out if m >= MIN_SESSION]
 
 
+def _share_minutes(total: int, weights: list[float], cap: int) -> list[int]:
+    """Split `total` minutes between subjects in proportion to `weights`; nobody gets more than `cap` (the rest goes to the others)."""
+    out = [0] * len(weights)
+    open_ = list(range(len(weights)))
+    left = total
+    while open_ and left >= MIN_SESSION:
+        w = sum(weights[i] for i in open_)
+        capped = [i for i in open_ if out[i] + left * weights[i] / w > cap]
+        if not capped:
+            for i in open_:
+                out[i] += left * weights[i] / w
+            left = 0
+            break
+        for i in capped:
+            left -= cap - out[i]
+            out[i] = cap
+            open_.remove(i)
+    return [_floor5(m) for m in out]
+
+
 class _Syllabus:
     """Walks through a subject's pending chapters across the days, so each day continues where the last one stopped."""
 
@@ -174,6 +196,7 @@ def build_plan(
     plan_days: list[dict[str, Any]] = []
     notes: list[str] = []
     alerts: list[dict[str, Any]] = []
+    last_subjects: set[int] = set()  # subjects that got time on the previous planned day: they sit out a turn when another one can take it
     pending_move: dict[int, dict[str, Any]] = {}  # skill id -> what is waiting to move because of a test or a full day
     if not subjects:
         notes.append("No subjects were found for your semester, so there is no academic plan. Check your profile.")
@@ -274,12 +297,25 @@ def build_plan(
                     else:
                         w *= 0.4  # no test soon in this subject: it waits until the test is over
                 weights[s.id] = w
-            count: dict[int, int] = {}
             by_id = {s.id: s for s in subjects}
-            for mins in _split(academic_min, session):
-                sid = max(weights, key=lambda i: weights[i] / (1 + 0.9 * count.get(i, 0)))
+            # One task per subject per day: the same subject never appears twice. When there is more time than subjects,
+            # each subject's task gets longer instead (up to MAX_ONE_SUBJECT minutes).
+            pieces = _split(academic_min, session)
+            n = min(len(pieces), len(subjects))
+            if len(pieces) > n:
+                pieces = [-1] * n  # sized below in proportion to how much each subject needs
+            # subjects that studied yesterday step back a little so the day does not look like the one before
+            ranked = sorted(weights, key=lambda i: -(weights[i] * (0.7 if i in last_subjects and mode not in ("crunch", "exam") else 1.0)))
+            today_subjects: set[int] = set()
+            chosen = ranked[: len(pieces)]
+            if pieces and pieces[0] == -1:
+                pieces = _share_minutes(academic_min, [weights[i] for i in chosen], MAX_ONE_SUBJECT_CRUNCH if mode in ("crunch", "exam") else MAX_ONE_SUBJECT)
+                chosen = [i for i, m in zip(chosen, pieces) if m >= MIN_SESSION]
+                pieces = [m for m in pieces if m >= MIN_SESSION]
+            today_subjects: set[int] = set()
+            for mins, sid in zip(pieces, chosen):
                 s = by_id[sid]
-                count[sid] = count.get(sid, 0) + 1
+                today_subjects.add(sid)
                 sd = subj_test[sid]
                 pressing = mode in ("crunch", "exam") and sd is not None and sd <= 7
                 w_ = walk[sid]
@@ -294,14 +330,13 @@ def build_plan(
                     title = f"{s.name}: {mod['title']}"
                     module_id = mod["id"]
                     w_.spend(mins)
-                if any(t["title"] == title[:200] for t in entry["tasks"]):
-                    title = f"{title} (part 2)"
                 why = f"{s.name} test {_when(sd)}" if pressing and sd is not None else f"Priority {s.priority}/10"
                 entry["tasks"].append({
                     "title": title[:200], "kind": "academic", "minutes": mins, "subject_id": sid, "module_id": module_id, "target_id": None,
                     "priority_score": AI_PRIORITY["crunch"] if pressing else AI_PRIORITY["academic"], "why": why,
                 })
                 entry["academic_min"] += mins
+            last_subjects = today_subjects
 
         # ---- skills: the goals that need the most time per day ----
         if skills_min >= MIN_SESSION:

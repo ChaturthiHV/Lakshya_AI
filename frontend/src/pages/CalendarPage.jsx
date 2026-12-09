@@ -293,7 +293,7 @@ export function CalendarPage() {
       </div>
 
       {/* 2. Calendar + side column */}
-      <div className="grid xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)] gap-6 items-start">
+      <div className="grid xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)] gap-6">
         <div className="card grid gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <small className="mut">Only today and upcoming days are active. Past days are locked.</small>
@@ -314,8 +314,8 @@ export function CalendarPage() {
           </div>
         </div>
 
-        <div className="grid gap-6">
-          <div className="card grid gap-2">
+        <div className="relative min-w-0">
+          <div className="card flex flex-col gap-2 max-h-96 overflow-auto xl:max-h-none xl:absolute xl:inset-0">
             <h3 className="mb-0">Coming up</h3>
             {!upcoming.length && (
               <p className="mut text-sm mb-0">
@@ -339,8 +339,11 @@ export function CalendarPage() {
               )
             })}
           </div>
+        </div>
+      </div>
 
-          <div className="card grid gap-2">
+      <div className="grid md:grid-cols-3 gap-5 items-start">
+          <div className="card grid gap-2 min-w-0">
             <h3 className="mb-0">{period ? 'Replace calendar' : 'Upload calendar'}</h3>
             <p className="mut text-sm mb-1">PDF, Word, Excel, CSV, ICS, or a photo/scan (printed or handwritten). Crop out names and IDs first. The file is discarded after reading and you review every row.</p>
             <input type="file" accept=".pdf,.docx,.xlsx,.xls,.csv,.ics,.png,.jpg,.jpeg,.webp,.heic,.heif,image/*" onChange={handleUpload} disabled={uploading} />
@@ -394,7 +397,6 @@ export function CalendarPage() {
               <button className="btn">Save event</button>
             </form>
           </details>
-        </div>
       </div>
 
       {/* Edit a saved event */}

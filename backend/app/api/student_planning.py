@@ -60,6 +60,8 @@ from ..services.upload_pipeline import calendar_rows_from_upload, timetable_from
 from ..services.planner_nlu import interpret as planner_interpret_text, parse_new_task, split_task_commands
 from ..services import auto_planner
 from ..services.day_filler import fill_day
+from ..services.topic_key import topic_key
+from ..services.day_flow import _backward, _forward, fit
 from ..services.student_dates import (
     CIE_TYPES, EXAM_TYPES, next_date_for_subject, student_academic_events, upcoming,
 )
@@ -921,6 +923,19 @@ def resize_routine_item(req: RoutineResizeReq, user: User = Depends(get_current_
         raise HTTPException(status_code=400, detail="Bad date")
     if req.end_min - req.start_min < 1 and not req.title.startswith("Sleep"):
         raise HTTPException(status_code=400, detail="The end has to be after the start.")
+    if req.title.startswith("Sleep"):
+        morning = req.title.startswith("Sleep (morning)")
+        edge = req.end_min if morning else req.start_min
+        moves = [b for b in get_day_timeline(req.date_str, user=user, db=db)["blocks"] if (b["layer"] == "L2_routine" and b["title"] != "Wake up") or b["layer"] == "L3_travel"]
+        if morning and 120 <= edge <= 720:
+            hit = min((b for b in moves if b["start_min"] < edge), key=lambda b: b["start_min"], default=None)
+            if hit:
+                _flow_day(db, user, req.date_str, hit["title"], edge, edge + hit["duration_min"])
+        elif not morning and edge >= 960:
+            hit = max((b for b in moves if b["end_min"] > edge), key=lambda b: b["end_min"], default=None)
+            if hit:
+                _flow_day(db, user, req.date_str, hit["title"], edge - hit["duration_min"], edge)
+        db.flush()
     row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == req.date_str).first()
     ov = dict(row.overrides) if row else {}
 
@@ -928,19 +943,13 @@ def resize_routine_item(req: RoutineResizeReq, user: User = Depends(get_current_
         return f"{m // 60:02d}:{m % 60:02d}"
 
     s_min, e_min, title = req.start_min, req.end_min, req.title
-    if title in _ROUTINE_ITEMS or title == "Free time":
-        start_key, mins_key = (_ROUTINE_ITEMS[title][0], _ROUTINE_ITEMS[title][1]) if title in _ROUTINE_ITEMS else ("free_time_start", "free_time_mins")
-        mins = e_min - s_min
-        if mins < 5:
-            raise HTTPException(status_code=400, detail="That would make it shorter than 5 minutes.")
-        if mins > 300:
+    if title in _ROUTINE_ITEMS or title in ("Free time", "Travel to college", "Travel home"):
+        if e_min - s_min > 300:
             raise HTTPException(status_code=400, detail="That is longer than 5 hours.")
-        if s_min >= 1440:
-            raise HTTPException(status_code=400, detail="It has to start before midnight.")
-        ov[start_key] = hm(s_min)
-        ov[mins_key] = mins
-        note = f"{title} is now {hm(s_min)} to {hm(e_min % 1440 if e_min < 1440 else 1439)} today."
-    elif title.startswith("Sleep (morning)"):
+        extra = _flow_day(db, user, req.date_str, title, s_min, e_min)
+        db.commit()
+        return {"saved": True, "note": f"{title} is now {e_min - s_min} min. Everything around it moved to match.{extra}"}
+    if title.startswith("Sleep (morning)"):
         if e_min < 120 or e_min > 12 * 60:
             raise HTTPException(status_code=400, detail="Wake-up time has to stay between 02:00 and 12:00.")
         ov["wake_time"] = hm(e_min)
@@ -959,22 +968,6 @@ def resize_routine_item(req: RoutineResizeReq, user: User = Depends(get_current_
             ov["sleep_time"] = hm(s_min)
             ov["wake_time"] = hm(e_min)
             note = f"Bedtime {ov['sleep_time']}, wake-up {ov['wake_time']} today."
-    elif title == "Travel to college":
-        mins = e_min - s_min
-        if mins < 5 or mins > 240:
-            raise HTTPException(status_code=400, detail="Travel has to be between 5 minutes and 4 hours.")
-        ov["leave_home_time"] = hm(s_min)
-        ov["travel_to_mins"] = mins
-        note = f"You leave home at {hm(s_min)} and reach college at {hm(min(e_min, 1439))} today."
-    elif title == "Travel home":
-        mins = e_min - s_min
-        if mins < 5 or mins > 240:
-            raise HTTPException(status_code=400, detail="Travel has to be between 5 minutes and 4 hours.")
-        if e_min >= 1440:
-            raise HTTPException(status_code=400, detail="You have to be home before midnight.")
-        ov["back_home_time"] = hm(e_min)
-        ov["travel_from_mins"] = mins
-        note = f"You leave college at {hm(s_min)} and reach home at {hm(e_min)} today."
     elif title == "Still awake (late night)":
         if e_min < 5 or e_min >= 240:
             raise HTTPException(status_code=400, detail="A bedtime after midnight has to stay between 00:05 and 03:59.")
@@ -1337,13 +1330,80 @@ def get_day_view(date_str: str, user: User = Depends(get_current_user), db: Sess
     return tl
 
 
-def _fill_blocks(db: Session, user: User, tl: dict[str, Any]) -> list[dict[str, Any]]:
-    if not tl["routine_saved"] or not any(b["layer"] == "L1_sleep" for b in tl["blocks"]):
-        return []  # without the student's sleep and meal times, filling would put study into the night
-    prof = _get_profile(db, user)
-    sp = _study_pref(db, user.id)
-    target = date.fromisoformat(tl["date"])
+@router.post("/day/{date_str}/reschedule")
+def reschedule_day(date_str: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The refresh button: meals and travel go back to their usual times and every unfinished task is laid out again,
+    one after another, in the current order."""
+    target = date.fromisoformat(date_str)
+    if target < today_ist():
+        raise HTTPException(status_code=400, detail="That day is already over.")
+    shown = get_day_timeline(date_str, user=user, db=db)
+    order: dict[int, int] = {}
+    for b in shown["blocks"]:
+        if b.get("task_id"):
+            order.setdefault(b["task_id"], b["start_min"])
+    tasks = [
+        t for t in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date == date_str).all()
+        if t.status not in ("done", "skipped") and not (t.fixed and t.start_time == "00:00")  # carried over from last night
+    ]
+    tasks.sort(key=lambda t: (order.get(t.id, 1440), t.id))
+    # the planner never gives one subject or skill twice in a day: older plans that did are merged into one task
+    seen: dict[str, TaskItem] = {}
+    merged = 0
+    for t in list(tasks):
+        key = topic_key(t.title)
+        first = seen.get(key)
+        if first is not None and t.source == "ai" and first.source == "ai":
+            first.duration_minutes = min(150, int(first.duration_minutes) + int(t.duration_minutes))
+            tasks.remove(t)
+            db.delete(t)
+            merged += 1
+        else:
+            seen.setdefault(key, t)
+    row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == date_str).first()
+    if row:  # lengths you chose are kept; only the shifted clock times are reset
+        moved = {v[0] for v in _ROUTINE_ITEMS.values()} | {"free_time_start", "leave_home_time", "back_home_time", "wake_time", "sleep_time"}
+        row.overrides = {k: v for k, v in row.overrides.items() if k not in moved}
+    for t in tasks:
+        t.fixed, t.start_time, t.end_time = False, None, None
+    db.flush()
 
+    tl = get_day_timeline(date_str, user=user, db=db)
+    walls = sorted(
+        (b["start_min"], b["end_min"]) for b in tl["blocks"]
+        if (not b.get("task_id") or b.get("task_status") == "done" or b.get("fixed"))
+        and b["layer"] != "L2_latenight" and not b["title"].startswith("Holiday:")
+    )
+    sleep = [b for b in tl["blocks"] if b["layer"] == "L1_sleep"]
+    cursor = max((b["end_min"] for b in sleep if b["start_min"] < 720), default=360)
+    day_end = min((b["start_min"] for b in sleep if b["start_min"] >= 720), default=1440 if sleep else 1320)
+    if tl["now_minutes"] is not None:
+        cursor = max(cursor, -(-tl["now_minutes"] // 5) * 5)
+    rest = _study_pref(db, user.id).break_minutes
+    left = 0
+    tomorrow = (target + timedelta(days=1)).isoformat()
+    full = False
+    for t in tasks:
+        dur = t.duration_minutes
+        at = _forward(cursor, dur, walls)
+        if full or at + dur > day_end:
+            full = True  # whatever does not fit before bedtime goes to tomorrow, in the same order
+            left += 1
+            t.scheduled_date, t.fixed, t.start_time, t.end_time = tomorrow, False, None, None
+            continue
+        t.fixed, t.start_time, t.end_time = True, _hhmm(at), _hhmm(at + dur)
+        cursor = at + dur + rest
+    db.commit()
+    note = f"Day rescheduled: {len(tasks) - left} task(s) laid out again."
+    if merged:
+        note += f" {merged} repeated subject(s) were merged into one task."
+    if left:
+        note += f" {left} task(s) did not fit before bedtime and moved to tomorrow."
+    return {"note": note}
+
+
+def _topic_pools(db: Session, user: User, prof: Any) -> tuple[list[str], list[str]]:
+    """(next chapter or revision of each subject, skill goals): what a free slot can be used for."""
     academics: list[str] = []
     states = {st.subject_id: st for st in db.query(StudentSubjectState).filter(StudentSubjectState.user_id == user.id).all()}
     for sub in sorted(_my_subjects(db, prof), key=lambda x: -int(x.priority or 5)):
@@ -1352,10 +1412,22 @@ def _fill_blocks(db: Session, user: User, tl: dict[str, Any]) -> list[dict[str, 
         nxt = next((m for m in mods if m.id not in done), None)
         academics.append((f"{sub.name}: Module {nxt.module_number}" if nxt else f"Revise {sub.name}")[:200])
     skills = [k.title[:200] for k in _planning_skills(db, prof, user, today_ist())]
+    return academics, skills
+
+
+def _fill_blocks(db: Session, user: User, tl: dict[str, Any]) -> list[dict[str, Any]]:
+    if not tl["routine_saved"] or not any(b["layer"] == "L1_sleep" for b in tl["blocks"]):
+        return []  # without the student's sleep and meal times, filling would put study into the night
+    prof = _get_profile(db, user)
+    sp = _study_pref(db, user.id)
+    target = date.fromisoformat(tl["date"])
+    academics, skills = _topic_pools(db, user, prof)
+    # a subject or skill the day already has a task for is not suggested again
+    have = [b["title"] for b in tl["blocks"] if b.get("task_id")] + [u["title"] for u in tl["unplaced_tasks"] if u.get("title")]
 
     spans = [TimeBlock(b["start_min"], b["end_min"], b["title"], b["layer"], {"non_blocking": b["layer"] == "L5_calendar" and b["title"].startswith("Holiday:")}) for b in tl["blocks"]]
     unwell = any(l["kind"] == "unwell" and l["start_date"] <= tl["date"] <= (l["end_date"] or l["start_date"]) for l in tl["life_events"])
-    pieces = fill_day(spans, academics, skills, target.toordinal(), sp.session_minutes, sp.break_minutes, unwell)
+    pieces = fill_day(spans, academics, skills, target.toordinal(), sp.session_minutes, sp.break_minutes, unwell, avoid=have)
     layers = {"academic": "L7_fill_academic", "skill": "L7_fill_skill", "break": "L7_fill_break"}
     return [
         {
@@ -1475,6 +1547,7 @@ def get_day_timeline(date_str: str, user: User = Depends(get_current_user), db: 
     return {
         "plan_notes": plan_notes,
         "routine_saved": day_info["routine_saved"],
+        "break_minutes": sp.break_minutes,
         "late_bedtime_min": late_today,
         "next_day_late_bedtime_min": late_next,
         "hidden_items": list((override_row.overrides if override_row else {}).get("hidden_items") or []),
@@ -1563,7 +1636,7 @@ def _check_window(db: Session, user: User, date_str: str, s_m: int, e_m: int, ta
     for b in tl["blocks"]:
         if b.get("task_id") == task_id and task_id is not None:
             continue
-        what = HARD_LAYERS.get(b["layer"])
+        what = HARD_LAYERS.get(b["layer"]) if b["layer"] in EXTEND_STOPS | {"L1_sleep"} else None
         if what and b["start_min"] < e_m and s_m < b["end_min"]:
             raise HTTPException(status_code=400, detail=f"That overlaps {what} ({b['title']}, {b['start_hhmm']}-{b['end_hhmm']}). Pick a free time.")
 
@@ -1594,8 +1667,7 @@ def _ripple_note(task_id: int, before: tuple[dict[int, int], set[int]], after: t
     return " ".join(parts), {"later": later, "earlier": earlier, "no_longer_fit": out, "now_fit": back}
 
 
-SHIFT_BLOCKERS = set(HARD_LAYERS)  # a neighbouring task is never pushed onto these
-EXTEND_STOPS = set(HARD_LAYERS)  # a task being extended stops at sleep, meals, classes and everything else that is fixed
+EXTEND_STOPS = {"L4_classes", "L5_calendar", "L6_life"}  # meals, bath, travel and sleep move out of the way
 
 
 def _task_span(tl: dict[str, Any], task_id: int) -> Optional[tuple[int, int, int, int]]:
@@ -1606,121 +1678,302 @@ def _task_span(tl: dict[str, Any], task_id: int) -> Optional[tuple[int, int, int
     return min(b["start_min"] for b in bs), max(b["end_min"] for b in bs), len(bs), sum(b["end_min"] - b["start_min"] for b in bs)
 
 
-def _reflow_fixed_peers(db: Session, user: User, t: TaskItem, old: tuple[int, int], new: tuple[int, int]) -> None:
-    """Other tasks the student has already put at an exact time move out of the way of t's new window.
+def _flow_day(db: Session, user: User, date_str: str, key: Any, s_m: int, e_m: int) -> str:
+    """Put one block (a task id, or a routine / travel title) at s_m-e_m and postpone or prepone all the others."""
+    if e_m - s_m < 5:
+        raise HTTPException(status_code=400, detail="A block needs at least 5 minutes")
+    tl = get_day_timeline(date_str, user=user, db=db)
+    now = tl["now_minutes"]
+    items: dict[Any, tuple[int, int]] = {}
+    mins: dict[int, int] = {}
+    walls: list[tuple[int, int]] = []
+    for b in tl["blocks"]:
+        tid, span = b.get("task_id"), (b["start_min"], b["end_min"])
+        if span[1] == 1439:  # midnight is saved as 23:59
+            span = (span[0], 1440)
+        name = tid or b["title"]
+        movable = (tid and b.get("task_status") != "done") or (b["layer"] == "L2_routine" and b["title"] != "Wake up") or b["layer"] == "L3_travel"
+        if movable and (name == key or now is None or span[1] > now):
+            if tid:  # a task split around a meal is joined back into one piece
+                mins[tid] = mins.get(tid, 0) + span[1] - span[0]
+                start = min(span[0], items[tid][0]) if tid in items else span[0]
+                items[tid] = (start, start + mins[tid])
+            else:
+                items[name] = span
+        elif tid or b["layer"] in ("L4_classes", "L6_life") or (b["layer"] == "L5_calendar" and not b["title"].startswith("Holiday:")):
+            walls.append(span)
+    old = items.get(key, (s_m, e_m))
+    items[key] = old
+    # a lunch that is already inside class hours is a break there: leave it where it is
+    for name in [n for n, (a, z) in items.items() if n != key and not isinstance(n, int) and any(a < v and u < z for u, v in walls)]:
+        del items[name]
+    for a, b in walls:  # dropping a block onto a class is refused; stretching into one slides the block the other way
+        if s_m >= a and e_m <= b:
+            raise HTTPException(status_code=400, detail="That time is taken by a class, exam, busy event or finished task.")
+    floor = 0 if now is None else min(now, old[0], s_m)
+    # An edit is never refused for lack of room: the day's last tasks go to tomorrow. Only when the block itself
+    # cannot be that long (classes on both sides, midnight) is it made as long as fits.
+    dur = e_m - s_m
+    while dur > 5 and fit({key: old}, key, s_m, s_m + dur, walls, floor) is None:
+        dur -= 5
+    extra = "" if dur == e_m - s_m else f" Only {dur} min fits there."
+    e_m = s_m + dur
+    bumped: list[int] = []
+    out = fit(items, key, s_m, e_m, walls, floor)
+    while out is None:
+        later = [k for k in items if isinstance(k, int) and k != key]
+        if not later:
+            raise HTTPException(status_code=400, detail="Meals and travel already fill the rest of this day. Shorten one of them first.")
+        last = max(later, key=lambda k: items[k])
+        del items[last]
+        bumped.append(last)
+        out = fit(items, key, s_m, e_m, walls, floor)
+    for tid in bumped:
+        t = db.query(TaskItem).filter(TaskItem.id == tid, TaskItem.user_id == user.id).first()
+        t.scheduled_date = (date.fromisoformat(date_str) + timedelta(days=1)).isoformat()
+        t.fixed, t.start_time, t.end_time = False, None, None
+        extra += f" {t.title} moved to tomorrow."
 
-    1. Tasks that touched the edge that moved travel with it (pushed later when t grows, pulled earlier when it shrinks).
-    2. Anything still overlapping is pushed past t (if it came after) or before t (if it came earlier), skipping classes,
-       meals, sleep and each other. A task that finds no room goes back to automatic placement.
-    Tasks that are not at an exact time need nothing here: the planner flows them around the fixed ones.
-    """
-    old_s, old_e = old
-    s, e = new
-    peers = [
-        x for x in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date == t.scheduled_date, TaskItem.fixed == True).all()  # noqa: E712
-        if x.id != t.id and x.status not in ("done", "skipped") and x.start_time and x.end_time
-    ]
-    if not peers:
-        return
-    tl = get_day_timeline(t.scheduled_date, user=user, db=db)
-    blockers = sorted((b["start_min"], b["end_min"]) for b in tl["blocks"] if b["layer"] in SHIFT_BLOCKERS)
-    win = {x.id: (_hm(x.start_time), _hm(x.end_time)) for x in peers}
-    placed: list[tuple[int, int]] = [(s, e)]
-
-    def hit(a: int, b: int, ivs: list[tuple[int, int]]) -> Optional[tuple[int, int]]:
-        for u, v in ivs:
-            if a < v and u < b:
-                return (u, v)
-        return None
-
-    def put(x: TaskItem, a: int, b: int) -> None:
-        x.start_time, x.end_time, x.duration_minutes = _hhmm(a), _hhmm(b), b - a
-        win[x.id] = (a, b)
-
-    moved: set[int] = set()
-    # 1. neighbours that were touching the moved edge travel with it
-    if e != old_e:
-        delta, cur = e - old_e, old_e
-        for x in sorted((x for x in peers if win[x.id][0] >= old_e), key=lambda x: win[x.id][0]):
-            a, b = win[x.id]
-            if a - cur > 5:
-                break
-            na, nb = a + delta, b + delta
-            if na < e or nb > 1440 or hit(na, nb, blockers):
-                break
-            cur = b
-            put(x, na, nb)
-            placed.append((na, nb))
-            moved.add(x.id)
-    if s != old_s:
-        delta, cur = s - old_s, old_s
-        for x in sorted((x for x in peers if win[x.id][1] <= old_s), key=lambda x: -win[x.id][1]):
-            a, b = win[x.id]
-            if cur - b > 5:
-                break
-            na, nb = a + delta, b + delta
-            if nb > s or na < 0 or hit(na, nb, blockers):
-                break
-            cur = a
-            put(x, na, nb)
-            placed.append((na, nb))
-            moved.add(x.id)
-
-    # 2. whatever still overlaps is pushed to the side it came from
-    mid = (old_s + old_e) / 2
-    rest = [x for x in peers if x.id not in moved]
-    later = sorted((x for x in rest if (win[x.id][0] + win[x.id][1]) / 2 >= mid), key=lambda x: win[x.id][0])
-    earlier = sorted((x for x in rest if x not in later), key=lambda x: -win[x.id][1])
-    for x in later:
-        a, b = win[x.id]
-        d = b - a
-        if not hit(a, b, placed):
-            placed.append((a, b))
+    row = db.query(PerDayOverride).filter(PerDayOverride.user_id == user.id, PerDayOverride.date_str == date_str).first()
+    ov = dict(row.overrides) if row else {}
+    changed = {k: v for k, v in out.items() if k == key or v != items[k]}
+    for name, (a, b) in changed.items():
+        if isinstance(name, int):
             continue
-        cand, ok = a, False
-        for _ in range(60):
-            c = hit(cand, cand + d, placed + blockers)
-            if not c:
-                ok = cand + d <= 1440
-                break
-            cand = c[1]
-        if ok:
-            put(x, cand, cand + d)
-            placed.append((cand, cand + d))
-        else:
-            x.fixed, x.start_time, x.end_time = False, None, None
-    for x in earlier:
-        a, b = win[x.id]
-        d = b - a
-        if not hit(a, b, placed):
-            placed.append((a, b))
+        if name in _ROUTINE_ITEMS or name == "Free time":
+            start_key, mins_key = _ROUTINE_ITEMS[name][:2] if name in _ROUTINE_ITEMS else ("free_time_start", "free_time_mins")
+            ov[start_key], ov[mins_key] = _hhmm(a), b - a
+        elif name == "Travel to college":
+            ov["leave_home_time"], ov["travel_to_mins"] = _hhmm(a), b - a
+        elif name == "Travel home":
+            ov["back_home_time"], ov["travel_from_mins"] = _hhmm(b), b - a
+    for b in tl["blocks"]:  # sleep gives way
+        if b["layer"] != "L1_sleep":
             continue
-        cand, ok = b, False
-        for _ in range(60):
-            c = hit(cand - d, cand, placed + blockers)
-            if not c:
-                ok = cand - d >= 0
-                break
-            cand = c[0]
-        if ok:
-            put(x, cand - d, cand)
-            placed.append((cand - d, cand))
+        first = min(a for a, _ in out.values())
+        last = max(z for _, z in out.values())
+        if b["start_min"] < 720 and first < b["end_min"]:
+            ov["wake_time"] = _hhmm(first)
+        if b["start_min"] >= 720 and last > b["start_min"]:
+            ov["sleep_time"] = _hhmm(min(last, 1439))
+    if ov:
+        if row:
+            row.overrides = ov
         else:
-            x.fixed, x.start_time, x.end_time = False, None, None
+            db.add(PerDayOverride(user_id=user.id, date_str=date_str, overrides=ov))
+
+    def put(tid: int) -> None:
+        t = db.query(TaskItem).filter(TaskItem.id == tid, TaskItem.user_id == user.id).first()
+        a, b = out[tid]
+        t.fixed, t.start_time, t.end_time, t.duration_minutes = True, _hhmm(a), _hhmm(b), b - a
+
+    for name in changed:
+        if isinstance(name, int):
+            put(name)
     db.flush()
+    # automatic tasks must not drift elsewhere because of this edit
+    for _ in range(2):
+        now_tl = get_day_timeline(date_str, user=user, db=db)
+        for tid in [k for k in out if isinstance(k, int)]:
+            span = _task_span(now_tl, tid)
+            if not span or (span[0], span[1]) != (out[tid][0], min(out[tid][1], span[1] if out[tid][1] == 1440 else out[tid][1])):
+                put(tid)
+        db.flush()
+    return extra
+
+
+SOFT_LAYERS = {"L2_routine", "L3_travel", "L1_sleep"}  # meals, bath, travel and bedtime give way to a task stretched into them
+
+
+def _free_gaps(lo: int, hi: int, taken: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    out, cur = [], lo
+    for a, b in sorted(taken):
+        if b <= cur or a >= hi:
+            continue
+        if a > cur:
+            out.append((cur, a))
+        cur = max(cur, b)
+    if cur < hi:
+        out.append((cur, hi))
+    return [(a, b) for a, b in out if b > a]
+
+
+def _extra_tasks_for(db: Session, user: User, date_str: str, gaps: list[tuple[int, int]], have: set[str], rest: int) -> list[str]:
+    """Time that a shortened task gave back is not left empty: a task waiting for tomorrow comes forward if it fits,
+    otherwise a new study task is made, always on a subject or skill that the day does not have yet."""
+    notes: list[str] = []
+    prof = _get_profile(db, user)
+    academics, skills = _topic_pools(db, user, prof)
+    pool: list[tuple[str, str]] = []
+    for i in range(max(len(academics), len(skills))):  # a subject, then a skill, then the next subject...
+        if i < len(academics):
+            pool.append(("academic", academics[i]))
+        if i < len(skills):
+            pool.append(("learning", skills[i]))
+    nxt = (date.fromisoformat(date_str) + timedelta(days=1)).isoformat()
+    waiting = sorted(
+        db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date == nxt, TaskItem.status == "pending", TaskItem.fixed == False, TaskItem.source == "ai").all(),  # noqa: E712
+        key=lambda x: (-float(x.priority_score or 0), x.id),
+    )
+    for a, b in gaps:
+        pos = a
+        while b - pos >= auto_planner.MIN_SESSION:
+            room = b - pos
+            pull = next((x for x in waiting if topic_key(x.title) not in have and int(x.duration_minutes) <= room), None)
+            if pull:
+                waiting.remove(pull)
+                dur = int(pull.duration_minutes)
+                pull.scheduled_date, pull.fixed, pull.start_time, pull.end_time = date_str, True, _hhmm(pos), _hhmm(pos + dur)
+                have.add(topic_key(pull.title))
+                notes.append(f"{pull.title} came forward from tomorrow.")
+            else:
+                pick = next(((k, x) for k, x in pool if topic_key(x) not in have), None)
+                if not pick:
+                    break
+                kind, title = pick
+                dur = min(room, 90) // 5 * 5
+                db.add(TaskItem(
+                    user_id=user.id, title=title, kind=kind, scheduled_date=date_str, duration_minutes=dur, fixed=True,
+                    start_time=_hhmm(pos), end_time=_hhmm(pos + dur), source="ai", priority_score=auto_planner.AI_PRIORITY["academic" if kind == "academic" else "skill"],
+                ))
+                have.add(topic_key(title))
+                notes.append(f"{title} ({dur} min) was added in the time that became free.")
+            pos += dur + rest
+    return notes
+
+
+def _resize_day(db: Session, user: User, t: TaskItem, ns: int, ne: int) -> Optional[str]:
+    """Stretch or shrink one task, and nothing else moves by surprise.
+
+    * Longer: tasks after it are pushed later, only as far as they must be. Whatever no longer fits before bedtime
+      goes to the start of tomorrow, in the same order.
+    * Shorter: nothing after it is pulled forward. The time it gave back is filled with extra study (see _extra_tasks_for).
+    * Every task is saved at an exact time, so reopening or refreshing the day shows exactly what was just done.
+    Returns the note, or None when the new window needs a meal or travel to move (the older flow handles that)."""
+    date_str = t.scheduled_date
+    tl = get_day_timeline(date_str, user=user, db=db)
+    now = tl["now_minutes"]
+    rows = [x for x in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date == date_str).all() if x.status not in ("done", "skipped")]
+    cont = {x.id for x in rows if x.fixed and x.start_time == "00:00" and x.id != t.id}  # carried over from last night: a wall
+    by_id = {x.id: x for x in rows}
+    walls: list[tuple[int, int, str]] = []
+    for b in tl["blocks"]:
+        tid = b.get("task_id")
+        if (tid and tid not in cont and b.get("task_status") != "done") or b["layer"] == "L2_latenight" or b["title"].startswith("Holiday:"):
+            continue
+        walls.append((b["start_min"], b["end_min"], b["layer"]))
+    walls.sort()
+    spans = {k: sp for k in by_id if k not in cont and (sp := _task_span(tl, k))}
+    if t.id not in spans:
+        return None
+    s0, e0, chunks, mins = spans[t.id]
+    if chunks > 1 and not t.fixed:
+        e0 = s0 + mins
+
+    for a, b, layer in walls:  # classes, exams, busy events, sleep and finished tasks are hard stops
+        if layer not in SOFT_LAYERS and a < ne and ns < b:
+            if a <= ns:
+                ns = b
+            else:
+                ne = a
+    if ne - ns < 5:
+        raise HTTPException(status_code=400, detail="There is no free time there: a class, event or finished task is in the way.")
+    if any(a < ne and ns < b for a, b, layer in walls if layer in SOFT_LAYERS):
+        return None
+    all_walls = [(a, b) for a, b, _ in walls]
+    sleeps = [b for b in tl["blocks"] if b["layer"] == "L1_sleep"]
+    day_end = min((b["start_min"] for b in sleeps if b["start_min"] >= 720), default=1440 if sleeps else 1320)
+    rest = _study_pref(db, user.id).break_minutes
+
+    order = sorted((k for k in spans if k != t.id), key=lambda k: spans[k][0])
+    before = [k for k in order if spans[k][0] < s0]
+    after = [k for k in order if spans[k][0] >= s0]
+    new_span: dict[int, tuple[int, int]] = {t.id: (ns, ne)}
+
+    def put(task: TaskItem, a: int, b: int) -> None:
+        task.fixed, task.start_time, task.end_time, task.duration_minutes = True, _hhmm(a), _hhmm(b), b - a
+
+    wake = max((b["end_min"] for b in sleeps if b["start_min"] < 720), default=0)
+    floor = max(wake, ((now + 4) // 5) * 5) if now is not None else wake
+    limit, prev_start = ns, s0
+    for k in reversed(before):  # starting earlier: the tasks before it are preponed, only as far as they must be
+        a, b, ch, _m = spans[k]
+        dur = (b - a) if ch == 1 else int(by_id[k].duration_minutes)
+        gap = prev_start - b
+        end = min(b, limit - (rest if gap >= rest else 0))
+        prev_start = a
+        if end >= b and ch == 1:
+            new_span[k] = (a, b)
+            by_id[k].fixed, by_id[k].start_time, by_id[k].end_time = True, _hhmm(a), _hhmm(b)
+            limit = a
+            continue
+        if end >= b:
+            new_span[k] = (a, b)
+            limit = a
+            continue
+        end = _backward(end, dur, all_walls)
+        if end - dur < floor:
+            return None  # no room above it: the older flow decides what gives way
+        put(by_id[k], end - dur, end)
+        new_span[k] = (end - dur, end)
+        limit = end - dur
+    put(t, ns, ne)
+
+    cursor, prev_old_end, overflow = ne, e0, False
+    tomorrow = (date.fromisoformat(date_str) + timedelta(days=1)).isoformat()
+    bumped: list[str] = []
+    for k in after:
+        a, b, ch, m = spans[k]
+        task = by_id[k]
+        dur = (b - a) if ch == 1 else int(task.duration_minutes)
+        gap = a - prev_old_end
+        prev_old_end = b
+        want = max(a, cursor + (rest if gap >= rest else 0))
+        if ch > 1 and want == a and not overflow:  # a task split around a meal that nothing pushes is left alone
+            new_span[k] = (a, b)
+            cursor = b
+            continue
+        at = _forward(want, dur, all_walls)
+        if overflow or at + dur > day_end:
+            overflow = True
+            task.scheduled_date, task.fixed, task.start_time, task.end_time = tomorrow, False, None, None
+            bumped.append(task.title)
+            continue
+        put(task, at, at + dur)
+        new_span[k] = (at, at + dur)
+        cursor = at + dur
+
+    parts: list[str] = []
+    if bumped:
+        parts.append(f"Moved to tomorrow because today ran out of time: {', '.join(bumped[:3])}" + (f" and {len(bumped) - 3} more." if len(bumped) > 3 else "."))
+    freed = _free_gaps(s0, e0, [(a, b) for a, b, _ in walls] + list(new_span.values()))
+    freed = [(max(a, ((now + 4) // 5) * 5) if now is not None else a, b) for a, b in freed]
+    freed = [(a, b) for a, b in freed if b - a >= auto_planner.MIN_SESSION]
+    db.flush()
+    if freed:
+        have = {topic_key(x.title) for x in by_id.values() if x.scheduled_date == date_str}
+        parts += _extra_tasks_for(db, user, date_str, freed, have, rest)
+    db.flush()
+    return " ".join(parts)
 
 
 def _apply_window(db: Session, user: User, t: TaskItem, s_m: int, e_m: int, lead: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """Put t at s_m-e_m and make every other task follow: fixed ones are pushed or pulled, the rest flow by themselves."""
-    _check_window(db, user, t.scheduled_date, s_m, e_m, t.id)
+    if e_m - s_m < 5:
+        raise HTTPException(status_code=400, detail="A task needs at least 5 minutes")
     tl0 = get_day_timeline(t.scheduled_date, user=user, db=db)
     span = _task_span(tl0, t.id)
     before = _plan_snapshot(user, db, t.scheduled_date)
     prev = {"start_time": t.start_time if t.fixed else None, "end_time": t.end_time if t.fixed else None, "fixed": bool(t.fixed), "duration_minutes": t.duration_minutes}
-    old = (_hm(t.start_time), _hm(t.end_time)) if (t.fixed and t.start_time and t.end_time) else ((span[0], span[1]) if span else (s_m, e_m))
-    t.fixed, t.start_time, t.end_time, t.duration_minutes = True, _hhmm(s_m), _hhmm(e_m), e_m - s_m
-    db.flush()
-    _reflow_fixed_peers(db, user, t, old, (s_m, e_m))
+    cur_len = (span[3] if span[2] > 1 and not t.fixed else span[1] - span[0]) if span else None
+    extra = None
+    if cur_len is not None and e_m - s_m != cur_len:  # stretched or shrunk: only the tasks after it are postponed, nothing else jumps around
+        extra = _resize_day(db, user, t, s_m, e_m)
+        if extra is not None:
+            extra = " " + extra if extra else ""
+    if extra is None:
+        extra = _flow_day(db, user, t.scheduled_date, t.id, s_m, e_m)
+    lead = f"{t.title} is now {t.start_time}-{t.end_time} ({t.duration_minutes} min).{extra}"
     note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, t.scheduled_date), lead)
     return note, shifts, prev
 
@@ -1755,8 +2008,8 @@ def create_task(req: CreateTaskReq, user: User = Depends(get_current_user), db: 
     note = "Task added."
     shifts: dict[str, Any] = {}
     if fixed:
-        _reflow_fixed_peers(db, user, t, (s_m, e_m), (s_m, e_m))
-        note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, date_str), f"Added at {t.start_time}-{t.end_time}.")
+        extra = _flow_day(db, user, date_str, t.id, s_m, e_m)
+        note, shifts = _ripple_note(t.id, before, _plan_snapshot(user, db, date_str), f"Added at {t.start_time}-{t.end_time}.{extra}")
         if over > 0:
             note += _carry_task_past_midnight(db, user, t, over, incremental=False)
     else:
@@ -1844,7 +2097,7 @@ def set_task_window(task_id: int, req: TaskWindowReq, user: User = Depends(get_c
     if 0 < e_m <= s_m:  # runs past midnight: the rest carries on the next day, up to bedtime
         over, e_m = e_m, 1440
     note, shifts, prev = _apply_window(db, user, t, s_m, e_m, f"{t.title} now {_hhmm(s_m)}-{_hhmm(e_m)}.")
-    if over > 0:
+    if over > 0 and t.end_time >= "23:59":
         note += _carry_task_past_midnight(db, user, t, over, incremental=False)
     elif e_m < 1439:
         _remove_midnight_continuation(db, user, t.scheduled_date, t.title)
@@ -2020,17 +2273,7 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
 
     tl_now = get_day_timeline(t.scheduled_date, user=user, db=db)
     span = _task_span(tl_now, t.id)
-    can_collapse_split = True
-    if span and span[2] > 1 and not t.fixed:
-        # Check if collapsing a split task into [s0, s0 + mins] would overlap a hard blocker (e.g. a meal or class)
-        s0_chk, _, _, mins_chk = span
-        e0_chk = s0_chk + mins_chk
-        for b in tl_now["blocks"]:
-            if b["layer"] in EXTEND_STOPS and b.get("task_id") != t.id and b["start_min"] < e0_chk and s0_chk < b["end_min"]:
-                can_collapse_split = False
-                break
-
-    if span and can_collapse_split and (t.fixed or req.side == "start" or (req.side == "end" and req.extra_minutes > 0 and span[1] >= 1439)):
+    if span:
         s0, e0, chunks, mins = span
         if req.side == "end" and req.extra_minutes > 0 and e0 >= 1439:
             e0 = 1440  # a task saved as ending 23:59 reaches midnight
@@ -2039,14 +2282,6 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
             e0 = s0 + mins
         ns, ne = (s0 - x, e0) if req.side == "start" else (s0, e0 + x)
         limit = ""
-        if x > 0:  # growing: stop only at things that cannot move (class, travel, calendar, busy) and sleep
-            for b in tl_now["blocks"]:
-                if b["layer"] not in EXTEND_STOPS or b.get("task_id") == t.id:
-                    continue
-                if req.side == "start" and b["end_min"] <= s0 and b["end_min"] > ns:
-                    ns, limit = b["end_min"], b["title"]
-                if req.side == "end" and b["start_min"] >= e0 and b["start_min"] < ne:
-                    ne, limit = b["start_min"], b["title"]
         over = (ne - 1440) if (req.side == "end" and x > 0 and not limit) else 0  # time that runs past midnight
         ns, ne = max(0, ns), min(1440, ne)
         if ne - ns < 5:
@@ -2063,7 +2298,8 @@ def extend_task_time(task_id: int, req: ExtendTaskReq, user: User = Depends(get_
             note, shifts = lead, {"later": [], "earlier": [], "no_longer_fit": []}
         else:
             note, shifts, _prev = _apply_window(db, user, t, ns, ne, lead)
-        if over > 0:
+            ns, ne = (_hm(t.start_time), _hm(t.end_time)) if t.start_time and t.end_time else (ns, ne)
+        if over > 0 and (not t.fixed or t.end_time >= "23:59"):
             note += _carry_task_past_midnight(db, user, t, over, incremental=True)
         elif ne < 1439:
             _remove_midnight_continuation(db, user, t.scheduled_date, t.title)
@@ -3494,8 +3730,14 @@ def auto_plan_apply(req: AutoPlanReq, user: User = Depends(get_current_user), db
     db.flush()
     break_tasks = _save_class_breaks(db, user, brk["items"])
     created: list[TaskItem] = []
+    have: dict[str, set[str]] = {}  # the student's own tasks (and finished ones) already cover these subjects and skills on that day
+    for x in db.query(TaskItem).filter(TaskItem.user_id == user.id, TaskItem.scheduled_date.in_(iso), TaskItem.status != "skipped").all():
+        have.setdefault(x.scheduled_date, set()).add(topic_key(x.title))
     for d in plan["days"]:
         for tk in d["tasks"]:
+            if topic_key(tk["title"]) in have.get(d["date"], set()):
+                continue
+            have.setdefault(d["date"], set()).add(topic_key(tk["title"]))
             t = TaskItem(
                 user_id=user.id, title=tk["title"], kind=tk["kind"], scheduled_date=d["date"], duration_minutes=tk["minutes"],
                 priority_score=tk["priority_score"], source="ai", subject_id=tk.get("subject_id"), module_id=tk.get("module_id"),

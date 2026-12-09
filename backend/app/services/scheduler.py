@@ -16,6 +16,7 @@ from .calendar_window import class_period
 
 IST = ZoneInfo("Asia/Kolkata")
 
+from .day_flow import untangle
 
 @dataclass
 class PlannerConfig:
@@ -379,6 +380,17 @@ def build_day_layers(
             if lbl not in hidden:
                 blocks.append(TimeBlock(tf_s, tf_s + t_from, lbl, "L3_travel"))
                 fixed_intervals.append((tf_s, tf_s + t_from))
+
+    # Meals, bath and travel never sit on each other; sleep gives way to whatever now starts earlier
+    untangle(blocks)
+    first_start = min((b.start_min for b in blocks if b.layer in ("L2_routine", "L3_travel") and b.title != "Wake up"), default=None)
+    if first_start is not None and first_start < wake_m and not bare:
+        wake_m = first_start
+        for b in blocks:
+            if b.title in ("Sleep (morning)",) or (late_bedtime and b.title == "Sleep (night)"):
+                b.end_min = wake_m
+        blocks = [b for b in blocks if b.title != "Wake up"]
+    fixed_intervals = [(b.start_min, b.end_min) for b in blocks if not b.meta.get("non_blocking")]
 
     # Layer 6: Life events
     for le in life_events:

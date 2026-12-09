@@ -243,3 +243,21 @@ def test_a_full_day_moves_only_skill_time_to_the_next_day_and_says_so():
 def test_skill_goal_reason_is_shown_on_the_task():
     plan = build_plan(_days(1, 240), _subjects(), [SkillIn(1, "Learn SQL (for Data Analyst)", 600, 10, why="Needed for Data Analyst")], [], [], TODAY)
     assert any(t["why"] == "Needed for Data Analyst" for t in plan["days"][0]["tasks"])
+
+
+def test_one_task_per_subject_per_day_and_none_repeated():
+    subs = _subjects()
+    plan = build_plan(_days(5, 360), subs, [SkillIn(id=1, title="Python course", remaining_min=2400, days_left=40)], [], [], TODAY)
+    for d in plan["days"]:
+        ids = [t["subject_id"] for t in d["tasks"] if t["kind"] == "academic"]
+        assert len(ids) == len(set(ids)), d  # a subject never appears twice in a day
+        titles = [t["title"] for t in d["tasks"]]
+        assert len(titles) == len(set(titles))
+        assert all(t["minutes"] <= 150 for t in d["tasks"] if t["kind"] == "academic")
+
+
+def test_subjects_take_turns_from_day_to_day():
+    subs = _subjects()
+    plan = build_plan(_days(4, 60), subs, [], [], [], TODAY)  # one session a day, several subjects
+    firsts = [d["tasks"][0]["subject_id"] for d in plan["days"] if d["tasks"]]
+    assert len(set(firsts)) > 1, "the same subject was planned every day"

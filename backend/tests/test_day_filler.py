@@ -32,3 +32,18 @@ def test_no_subjects_or_skills_still_fills_and_unwell_means_rest():
     _assert_no_gap_no_overlap(blocks, fill_day(blocks, [], [], day_number=3))
     rest = fill_day(blocks, ["Maths"], ["Python"], day_number=0, unwell=True)
     assert {p["title"] for p in rest} == {"Rest"}
+
+
+def test_no_subject_or_skill_is_suggested_twice_in_a_day():
+    blocks = [TimeBlock(0, 390, "Sleep (morning)", "L1_sleep"), TimeBlock(1350, 1440, "Sleep (night)", "L1_sleep")]
+    pieces = fill_day(blocks, ["Maths: Module 1", "Physics: Module 2"], ["Python", "SQL"], day_number=4)
+    titles = [p["title"] for p in pieces if p["fill_kind"] != "break"]
+    assert len(titles) == len(set(titles)) == 4  # four topics exist: each is used once, the rest of the day is free time
+    assert any(p["title"] == "Free time" for p in pieces)
+
+
+def test_a_subject_the_day_already_has_a_task_for_is_not_suggested():
+    blocks = [TimeBlock(0, 390, "Sleep (morning)", "L1_sleep"), TimeBlock(1350, 1440, "Sleep (night)", "L1_sleep")]
+    pieces = fill_day(blocks, ["Maths: Module 1", "Physics: Module 2"], ["Python"], day_number=0, avoid=["Revise Maths", "python"])
+    titles = {p["title"] for p in pieces}
+    assert "Maths: Module 1" not in titles and "Python" not in titles and "Physics: Module 2" in titles

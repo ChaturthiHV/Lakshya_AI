@@ -1,5 +1,6 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { reflow, resizePreview } from '../dayFlow'
 
 /**
  * 24-hour day wheel. 0 and 24 meet at the top line, then 1, 2, 3 ... clockwise (one hour per wedge).
@@ -165,6 +166,8 @@ const HARD = new Set(['L1_sleep', 'L2_routine', 'L3_travel', 'L4_classes', 'L5_c
 const MIN_DUR = 5
 const ROUTINE_TITLES = ['Bath & get ready', 'Breakfast', 'Lunch', 'Evening snacks', 'Dinner']
 
+const flows = (b) => (b.layer === 'L2_routine' && b.title !== 'Wake up') || b.layer === 'L3_travel'
+
 const clip = (s, n) => (s.length > n ? `${s.slice(0, Math.max(1, n - 1))}…` : s)
 
 /**
@@ -200,6 +203,8 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
   const [stretch, setStretch] = useState(null) // { key, s, e, delta } preview for sleep / routine / free time
   const [tip, setTip] = useState(null) // { x, y, data } hover card
   const dragRef = useRef(null)
+  const [pending, setPending] = useState({}) // new positions shown at once, until the saved day arrives
+  useEffect(() => setPending({}), [timeline])
 
   const blocks = useMemo(
     () =>
@@ -287,49 +292,16 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
     const te = isSplit && mode === 'move' ? sp.s + sp.mins : (sp ? sp.e : b.end_min)
     const lateNext = Number(timeline?.next_day_late_bedtime_min || 0)
 
-    let lo = 0
-    let hi = 1440
-    let loName = ''
-    let hiName = ''
-    for (const x of blocks) {
-      // a finished task or a task split around a meal is a wall; a normal task is pushed along instead (see the ripple below)
-      const wallTask = x.task_id && x.task_id !== b.task_id && (x.task_status === 'done' || (spans[x.task_id]?.n || 1) > 1)
-      if (!(HARD.has(x.layer) || wallTask) || x.task_id === b.task_id || x.non_blocking) continue
-      if (x.layer === 'L2_routine' && x.title === 'Wake up') continue
-      if (x.layer === 'L5_calendar' && /^holiday/i.test(x.title || '')) continue
-      if (x.end_min <= ts && x.end_min > lo) { lo = x.end_min; loName = x.title }
-      if (x.start_min >= te && x.start_min < hi) { hi = x.start_min; hiName = x.title }
-    }
-    // today: time that has already gone is locked, a task that has already started keeps its own start
-    if (pastMode === 'now' && nowMin != null) {
-      const floor = Math.min(Math.ceil(nowMin / SNAP) * SNAP, ts)
-      if (floor > lo) { lo = floor; loName = 'now' }
-    }
-    // If the task sits against midnight (no evening sleep/blocker before 24:00) and tomorrow has a late bedtime (e.g. 00:30 AM),
-    // dragging the end handle clockwise past 24:00 carries smoothly into the next day up to bedtime!
-    if (mode === 'end' && hi === 1440 && lateNext > 0) {
-      hi = 1440 + lateNext
-      hiName = `bedtime ${hhmm(lateNext)}`
-    }
-    // other tasks get pushed along, never onto each other or onto a fixed block: leave room for them
-    const push = Object.entries(spans)
-      .filter(([id, sp]) => Number(id) !== b.task_id && sp.n === 1)
-      .map(([id, sp]) => ({ id: Number(id), s: sp.s, e: sp.e, d: sp.e - sp.s }))
-    if (mode !== 'start') {
-      const room = push.filter((x) => x.s >= te && x.e <= hi).reduce((n, x) => n + x.d, 0)
-      hi = Math.max(te, hi - room)
-    }
-    if (mode !== 'end') {
-      const room = push.filter((x) => x.e <= ts && x.s >= lo).reduce((n, x) => n + x.d, 0)
-      lo = Math.min(ts, lo + room)
-    }
+    const lo = pastMode === 'now' && nowMin != null ? Math.min(Math.ceil(nowMin / SNAP) * SNAP, ts) : 0
+    // past 24:00 carries into the next day, up to a late bedtime
+    const hi = mode === 'end' && lateNext > 0 ? 1440 + lateNext : 1440
     dragRef.current = {
-      lo, hi, loName, hiName, push,
+      lo, hi, loName: 'now', hiName: 'end of day',
       isSplit: isSplit && mode !== 'move',
       id: b.task_id, mode, s0: ts, e0: te,
       m0: minuteAt(e.clientX, e.clientY), moved: false, x: e.clientX, y: e.clientY,
     }
-    setDrag({ id: b.task_id, s: ts, e: te, mode, push, s0: ts, e0: te })
+    setDrag({ id: b.task_id, s: ts, e: te, mode })
   }
 
   // drag either end of sleep / bath / meals / free time
@@ -343,12 +315,14 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
     let hi = 1440
     let loName = ''
     let hiName = ''
-    for (const x of blocks) {
-      if (x === b || x.filler || x.layer === 'L0_free' || x.layer === 'L7_buffer' || x.layer === 'L2_latenight') continue
-      if (x.layer.startsWith('L7_study') && !b.filler) continue // routine can push a task aside; a suggested slot stops at it
-      if (x.title === 'Wake up' || /^holiday/i.test(x.title || '') || x.non_blocking) continue
-      if (x.end_min <= b.start_min && x.end_min > lo) { lo = x.end_min; loName = x.title }
-      if (x.start_min >= b.end_min && x.start_min < hi) { hi = x.start_min; hiName = x.title }
+    // meals, bath, travel and free time push their neighbours; other blocks still stop at the next one
+    if (!flows(b) && !b.filler) {
+      for (const x of blocks) {
+        if (x === b || x.filler || x.non_blocking || ['L0_free', 'L7_buffer', 'L2_latenight'].includes(x.layer)) continue
+        if (x.title === 'Wake up' || /^holiday/i.test(x.title || '')) continue
+        if (x.end_min <= b.start_min && x.end_min > lo) { lo = x.end_min; loName = x.title }
+        if (x.start_min >= b.end_min && x.start_min < hi) { hi = x.start_min; hiName = x.title }
+      }
     }
     const t = String(b.title || '')
     let sB = [0, 1440]
@@ -428,13 +402,14 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
       if (want !== s) limited = 'free time only'
     }
     d.cur = { s, e: en }
-    setDrag({ id: d.id, s, e: en, mode: d.mode, limited, push: d.push, s0: d.s0, e0: d.e0 })
+    setDrag({ id: d.id, s, e: en, mode: d.mode, limited })
   }
 
   const onPointerUp = () => {
     const d = dragRef.current
     dragRef.current = null
     if (!d) return
+    if (d.moved) setPending(ripple)
     if (d.routine) {
       setStretch(null)
       if (d.moved && d.cur && (d.cur.s !== d.s0 || d.cur.e !== d.e0)) onRoutineResize?.(d.b, d.cur.s, d.cur.e)
@@ -506,24 +481,59 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
     )
   }
 
-  // while a task is dragged or stretched, the tasks next to it slide out of its way (live preview of what the plan will do)
+  // live preview: the same postpone / prepone rule the server applies on release
   const ripple = useMemo(() => {
-    const out = {}
-    if (!drag || !drag.push) return out
-    let cur = drag.e
-    for (const x of drag.push.filter((x) => x.s >= drag.e0).sort((a, b) => a.s - b.s)) {
-      if (x.s >= cur) break
-      out[x.id] = { s: cur, e: cur + x.d }
-      cur += x.d
+    const live = drag
+      ? { key: drag.id, s: drag.s, e: Math.min(1440, drag.e) }
+      : stretch && dragRef.current?.b && flows(dragRef.current.b)
+        ? { key: dragRef.current.b.title, s: stretch.s, e: stretch.e }
+        : null
+    if (!live) return {}
+    const items = {}
+    const walls = []
+    for (const x of blocks) {
+      const key = x.task_id || x.title
+      const past = nowMin != null && x.end_min <= nowMin && key !== live.key
+      if (!past && ((x.task_id && x.task_status !== 'done') || flows(x))) {
+        const sp = x.task_id ? spans[x.task_id] : null
+        items[key] = sp ? [sp.s, sp.s + sp.mins] : [x.start_min, x.end_min]
+      } else if (x.task_id || ['L4_classes', 'L6_life'].includes(x.layer) || (x.layer === 'L5_calendar' && !/^holiday/i.test(x.title || ''))) {
+        walls.push([x.start_min, x.end_min])
+      }
     }
-    cur = drag.s
-    for (const x of drag.push.filter((x) => x.e <= drag.s0).sort((a, b) => b.e - a.e)) {
-      if (x.e <= cur) break
-      out[x.id] = { s: cur - x.d, e: cur }
-      cur -= x.d
+    if (!items[live.key]) return {}
+    for (const [k, [a, z]] of Object.entries(items)) {
+      if (k !== String(live.key) && Number.isNaN(Number(k)) && walls.some(([u, v]) => a < v && u < z)) delete items[k]
     }
-    return out
-  }, [drag])
+    const floor = nowMin == null ? 0 : Math.min(nowMin, items[live.key][0], live.s)
+    // stretching or shrinking a task (no meal or bedtime in its way): the same rule the server uses, so the preview is what you get
+    const cur = items[live.key]
+    const soft = blocks.filter((x) => !x.task_id && ['L2_routine', 'L3_travel', 'L1_sleep'].includes(x.layer))
+    if (/^\d+$/.test(String(live.key)) && live.e - live.s !== cur[1] - cur[0] && !soft.some((x) => x.start_min < live.e && live.s < x.end_min)) {
+      const night = blocks.filter((x) => x.layer === 'L1_sleep' && x.start_min >= 720).map((x) => x.start_min)
+      const taskItems = Object.fromEntries(Object.entries(items).filter(([k]) => /^\d+$/.test(k)))
+      const allWalls = [...walls, ...soft.map((x) => [x.start_min, x.end_min])]
+      const r = resizePreview(taskItems, String(live.key), live.s, live.e, allWalls, timeline.break_minutes ?? 15, night.length ? Math.min(...night) : 1440, floor)
+      if (r) return r
+    }
+    return reflow(items, String(live.key), live.s, live.e, walls, floor) || {}
+  }, [drag, stretch, blocks, spans, nowMin, timeline.break_minutes])
+
+  const posOf = (b) => {
+    const key = b.task_id || (flows(b) ? b.title : '')
+    return ripple[key] || (drag || stretch ? undefined : pending[key])
+  }
+  // while blocks are on the move, shade whatever they leave open so the ring never shows a hole
+  const live = Object.keys(ripple).length > 0 || Object.keys(pending).length > 0
+  const gaps = []
+  if (live && timeline.fill_blocks?.length) {
+    let cur = 0
+    const taken = blocks.filter((b) => !b.filler && !b.non_blocking && !/^holiday/i.test(b.title || '')).map((b) => posOf(b) || [b.start_min, b.end_min]).sort((a, b) => a[0] - b[0])
+    for (const [s, e] of [...taken, [1440, 1440]]) {
+      if (s - cur >= 5) gaps.push([cur, s])
+      cur = Math.max(cur, e)
+    }
+  }
 
   const renderBlock = (b, i) => {
     const isDragged = drag && drag.id === b.task_id
@@ -531,9 +541,10 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
     const isStretched = stretch && stretch.key === blockKey(b) && b.key0 == null
     const s1 = isDragged ? (drag.mode === 'end' && spans[b.task_id]?.n > 1 ? b.start_min : drag.s) : isStretched ? stretch.s : b.start_min
     const rawE1 = isDragged ? (drag.mode === 'start' && spans[b.task_id]?.n > 1 ? b.end_min : drag.e) : isStretched ? stretch.e : b.end_min
-    const rp = !isDragged && drag && ripple[b.task_id]
-    const s = rp ? rp.s : s1
-    const rawE = rp ? rp.e : rawE1
+    const rp = posOf(b)
+    const keepRaw = isDragged && drag.e > 1440
+    const s = rp && !keepRaw ? rp[0] : s1
+    const rawE = rp && !keepRaw ? rp[1] : rawE1
     const e = Math.min(1440, rawE)
     const overMidnight = isDragged && rawE > 1440 ? rawE - 1440 : 0
     const a0 = minToDeg(s)
@@ -676,7 +687,10 @@ export function DayWheel({ timeline, selected, onSelect, onMove, onExtend, onStr
             <title>Tap an empty part of the wheel to add a task there</title>
           </circle>
 
-          {drawBlocks.map(renderBlock)}
+          {gaps.map(([s, e]) => (
+            <path key={s} d={arcPath(minToDeg(s), minToDeg(e), R_BLOCK_IN, R_BLOCK)} fill={WHEEL_COLORS.L7_fill_academic} stroke="var(--pa)" strokeWidth="2" />
+          ))}
+          {(live ? drawBlocks.filter((b) => !b.filler) : drawBlocks).map(renderBlock)}
 
           {/* time that has already gone: all of yesterday, or today up to now. Tomorrow stays clear. */}
           {pastMode === 'all' && (

@@ -363,8 +363,8 @@ def test_saved_routine_makes_sleep_meals_and_free_time_fixed_through_the_api(db_
         return client.post(f"{P}/tasks", headers=h, json={"title": "X", "scheduled_date": ds, "start_time": a, "end_time": b})
 
     r = add("19:40", "20:10")  # inside dinner
-    assert r.status_code == 400 and "routine" in r.json()["detail"]
+    assert r.status_code == 200, r.text  # the routine block moves out of the way
     r = add("23:00", "23:30")  # after bedtime
     assert r.status_code == 400 and "sleep" in r.json()["detail"]
-    assert add("21:05", "21:25").status_code == 400  # inside the free time
+    assert add("21:05", "21:25").status_code == 200  # free time moves out of the way
     assert add("18:00", "18:45").status_code == 200  # a really free gap

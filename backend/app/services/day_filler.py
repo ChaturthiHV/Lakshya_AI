@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from .topic_key import topic_key
+
 MIN_STUDY = 20  # anything shorter is just a breather
 CLASS_BREAK_ONLY = 30  # a gap this short between classes stays a break
 GENERIC_SKILLS = ["Aptitude practice", "Coding practice", "Communication practice", "Reading and current affairs"]
@@ -47,8 +49,12 @@ def fill_day(
     session_minutes: int = 60,
     break_minutes: int = 15,
     unwell: bool = False,
+    avoid: Optional[list[str]] = None,
 ) -> list[dict]:
-    """blocks: the day's TimeBlocks (fixed things and tasks). Returns the filler pieces for everything they do not cover."""
+    """blocks: the day's TimeBlocks (fixed things and tasks). Returns the filler pieces for everything they do not cover.
+
+    No subject or skill is suggested twice in one day, and none that the day already has a task for (`avoid`: titles of
+    the day's tasks). When every subject and skill is used up, the rest of the slot is left as free time."""
     # a holiday banner does not occupy time; the late-night "still awake" stretch is left as it is
     covered = [(b.start_min, b.end_min) for b in blocks if b.layer != "L5_calendar" or not (b.meta or {}).get("non_blocking")]
     classes = [(b.start_min, b.end_min) for b in blocks if b.layer == "L4_classes"]
@@ -56,7 +62,7 @@ def fill_day(
     last_class: Optional[int] = max((e for _, e in classes), default=None)
     skills = skills or GENERIC_SKILLS
     pools = [("academic", academics), ("skill", skills)] if academics else [("skill", skills)]
-    used = [0] * len(pools)
+    taken = {topic_key(a) for a in (avoid or [])}
     turn = day_number % len(pools)
     out: list[dict] = []
 
@@ -65,11 +71,18 @@ def fill_day(
 
     def study(s: int, e: int, why: str) -> None:
         nonlocal turn
-        i = turn % len(pools)
-        kind, pool = pools[i]
-        add(s, e, kind, pool[(day_number + used[i]) % len(pool)], why)
-        used[i] += 1
-        turn += 1
+        # next pool in turn that still has a topic the day has not used; rotate through the pool starting from today's offset
+        for step in range(len(pools)):
+            i = (turn + step) % len(pools)
+            kind, pool = pools[i]
+            for j in range(len(pool)):
+                title = pool[(day_number + j) % len(pool)]
+                if topic_key(title) not in taken:
+                    taken.add(topic_key(title))
+                    add(s, e, kind, title, why)
+                    turn = i + 1
+                    return
+        add(s, e, "break", "Free time", "Everything for today is already planned")
 
     for a, b in _gaps(covered):
         in_college = first_class is not None and a >= first_class and b <= last_class

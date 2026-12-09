@@ -405,7 +405,6 @@ export function DayPlanPage() {
     try {
       const res = await api(`/api/student/planning/tasks/${taskId}/extend`, { method: 'POST', body: { extra_minutes: minutes, side } })
       toast(res.note)
-      if (res.adaptive_prompt?.needed) openAdaptiveModal(res.adaptive_prompt)
     } catch (ex) {
       toast(ex.message)
     }
@@ -416,6 +415,17 @@ export function DayPlanPage() {
     try {
       await api(`/api/student/planning/tasks/${taskId}/move`, { method: 'POST', body: { to_date: addDays(dateStr, 1) } })
       toast('Moved to tomorrow')
+    } catch (ex) {
+      toast(ex.message)
+    }
+    load()
+  }
+
+  const rescheduleDay = async () => {
+    try {
+      const res = await api(`/api/student/planning/day/${dateStr}/reschedule`, { method: 'POST' })
+      setSel(null)
+      toast(res.note)
     } catch (ex) {
       toast(ex.message)
     }
@@ -445,7 +455,6 @@ export function DayPlanPage() {
       setLastMove({ id: taskId, previous: res.previous })
       setSel({ kind: 'task', id: taskId })
       toast(res.note)
-      if (res.adaptive_prompt?.needed) openAdaptiveModal(res.adaptive_prompt)
     } catch (ex) {
       toast(ex.message)
     }
@@ -746,6 +755,11 @@ export function DayPlanPage() {
           <button type="button" className="btn s g" onClick={() => setDateStr(addDays(dateStr, 1))}>
             {relDay(addDays(dateStr, 1), today)} →
           </button>
+          {dateStr >= today && (
+            <button type="button" className="btn s" onClick={rescheduleDay}>
+              ↻ Refresh schedule
+            </button>
+          )}
           <button type="button" className="btn s g" onClick={() => setRoutineModal(true)}>
             Settings
           </button>
