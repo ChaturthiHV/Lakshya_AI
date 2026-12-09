@@ -267,18 +267,24 @@ class ReportReq(BaseModel):
 
 
 def _project_subject_kind(sub: Subject) -> Optional[str]:
-    """Return 'mini' or 'major' when this subject is a semester Mini/Major Project course, else None."""
+    """Return 'mini' or 'major' when this subject is a semester Mini/Major Project course, else None.
+
+    Deliberately strict: a subject that merely has the word "project" in its name (for example
+    "Software Engineering & Project Management", "Project Management & Finance") is a normal theory
+    subject and must NOT be treated as the Mini/Major Project course.
+    """
     name_l = (sub.name or "").lower()
     code_u = (sub.code or "").upper()
-    stype_l = (sub.subject_type or "").lower()
-    if "mini" in name_l:
+    stype_l = (sub.subject_type or "").strip().lower()
+    sem = sub.semester or 0
+    if re.search(r"\bmini[\s\-]*project\b", name_l):
         return "mini"
-    if "major" in name_l or "phase" in name_l:
+    if re.search(r"\bmajor[\s\-]*project\b", name_l) or re.search(r"\bproject\s+phase\b", name_l):
         return "major"
-    if stype_l == "project" or re.search(r"\bproject\b", name_l):
-        return "mini" if (sub.semester or 0) <= 5 else "major"
-    if re.search(r"586$|685$|786$", code_u) and "project" in name_l:
-        return "mini" if (sub.semester or 0) <= 5 else "major"
+    if stype_l == "project":
+        return "mini" if sem <= 5 else "major"
+    if re.search(r"(586|685|786)$", code_u) and "project" in name_l:
+        return "mini" if sem <= 5 else "major"
     return None
 
 
@@ -1403,7 +1409,14 @@ def _find_or_create_project_subjects(db: Session, prof: StudentProfile) -> list[
         q = q.filter(Subject.branch_id == prof.branch_id)
     if prof.semester:
         q = q.filter(Subject.semester == prof.semester)
-    subs = [s for s in q.all() if _project_subject_kind(s) is not None]
+    subs = []
+    seen_kinds: set[str] = set()
+    for s in sorted(q.all(), key=lambda x: (x.id or 0)):
+        kind = _project_subject_kind(s)
+        if kind is None or kind in seen_kinds:
+            continue
+        seen_kinds.add(kind)
+        subs.append(s)
     if not subs and (prof.semester or 0) >= 5 and prof.scheme_id and prof.branch_id:
         # Ensure Sem 5-8 students always have an official Mini/Major Project subject to continue into
         sem = int(prof.semester)
