@@ -1,7 +1,7 @@
 # Lakshya AI — Academic and Career Balance Planner
 
-Student Email for Demo: chaturthihv285@gmail.com 
-Password: chat1234
+**Student Email for Demo:** chaturthihv285@gmail.com 
+**Password:** chat1234
 
 One app with two dashboards:
 - **Student Dashboard**: Auto-loaded subjects (VTU / Autonomous), embedded Google Drive notes & YouTube videos, AI concept explainer / quiz / regional translation (always on, with pseudonym ID privacy), question bank with repeat counts, claimed vs verified skills, NetworkX prerequisite graph, on-campus drives & Campus Fit, off-campus openings, paste-a-JD analyzer, top 10 free courses, project recommender, dynamic calendar (PDF/Image/ICS/CSV upload with review screen), 7-layer IST daily timetable, life-event rescheduling with preview & undo, time budget feasibility, and Copilot.
