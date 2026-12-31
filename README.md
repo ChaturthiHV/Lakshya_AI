@@ -1,6 +1,7 @@
 # Lakshya AI — Academic and Career Balance Planner
 
 **Student Email for Demo:** chaturthihv285@gmail.com 
+
 **Password:** chat1234
 
 One app with two dashboards:
